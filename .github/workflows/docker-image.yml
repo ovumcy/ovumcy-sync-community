@@ -173,7 +173,7 @@ jobs:
           verify linux/arm64 aarch64
 
       - name: Install Cosign
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       # Digest-preserving promote (skopeo --preserve-digests fails rather than
       # rewrite), under a holding tag no consumer pulls, then the signature.
@@ -219,7 +219,7 @@ jobs:
       # graph, over a distroless/static base whose package set is identical per
       # architecture.
       - name: Generate the SPDX image SBOM
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: ghcr.io/${{ github.repository }}@${{ steps.build.outputs.digest }}
           format: spdx-json
@@ -247,7 +247,7 @@ jobs:
       # time rather than converted from the document above — so each attested
       # document is one syft produced directly from the promoted digest.
       - name: Generate the CycloneDX image SBOM
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
           image: ghcr.io/${{ github.repository }}@${{ steps.build.outputs.digest }}
           format: cyclonedx-json
