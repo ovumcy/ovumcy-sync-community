@@ -195,6 +195,17 @@ Confidentiality of health data is a property of the client encryption — the se
 - How it is tested (mutation, fuzz, property, race, and supply-chain scanning): **[TESTING.md](TESTING.md)**.
 - Report a vulnerability privately: see [SECURITY.md](SECURITY.md).
 
+## Official Domains
+
+Ovumcy operates only these domains and their subdomains:
+
+- [ovumcy.com](https://ovumcy.com) — the main site and the self-hosted web tracker
+- [ovumcy.app](https://ovumcy.app) — the mobile app site
+- [ovumcy.cloud](https://ovumcy.cloud) — Ovumcy Cloud, the managed sync service
+- [ovumcy.org](https://ovumcy.org) — redirects to ovumcy.com
+
+The source code lives under [github.com/ovumcy](https://github.com/ovumcy). A site on any other domain is not run by Ovumcy, even if it uses the Ovumcy name. To report one that impersonates Ovumcy, email `security@ovumcy.app` (see [SECURITY.md](SECURITY.md#reporting-a-vulnerability)).
+
 ## Architecture & tech stack
 
 A single Go binary with a strict layering — transport never touches the database, services never touch HTTP:
