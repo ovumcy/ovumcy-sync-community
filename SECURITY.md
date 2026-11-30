@@ -21,6 +21,19 @@ We will acknowledge receipt within 72 hours and provide a remediation plan after
 
 Do not open public GitHub issues for unpatched security vulnerabilities.
 
+## Official Domains
+
+Ovumcy operates only these domains and their subdomains:
+
+- `ovumcy.com` — main site and the self-hosted web tracker
+- `ovumcy.app` — mobile app site
+- `ovumcy.cloud` — Ovumcy Cloud, the managed sync service
+- `ovumcy.org` — permanent (301) redirect to `ovumcy.com`
+
+Source code is published only under https://github.com/ovumcy. Any other
+domain that presents itself as Ovumcy is not operated by Ovumcy: do not enter
+a password or recovery phrase there, and report it to `security@ovumcy.app`.
+
 ## Scope and Data Boundary
 
 `ovumcy-sync-community` is a self-hosted, zero-knowledge sync backend for the
