@@ -13,7 +13,7 @@ Security fixes are provided for the `main` branch only.
 
 Please report security issues privately.
 
-- Email: `security@ovumcy.app`
+- Email: `security@ovumcy.com`
 - Subject: `SECURITY: <short summary>`
 - Include: impact, reproduction steps, affected endpoints/files, and suggested fix if available
 
@@ -32,7 +32,7 @@ Ovumcy operates only these domains and their subdomains:
 
 Source code is published only under https://github.com/ovumcy. Any other
 domain that presents itself as Ovumcy is not operated by Ovumcy: do not enter
-a password or recovery phrase there, and report it to `security@ovumcy.app`.
+a password or recovery phrase there, and report it to `security@ovumcy.com`.
 
 ## Scope and Data Boundary
 
