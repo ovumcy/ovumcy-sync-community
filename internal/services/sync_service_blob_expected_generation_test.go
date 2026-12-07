@@ -113,14 +113,17 @@ func TestPutBlobExpectedGenerationStillRequiresAnAdvance(t *testing.T) {
 	}
 }
 
-func TestPutBlobExpectedGenerationMustBePositive(t *testing.T) {
+func TestPutBlobExpectedGenerationMustNotBeNegative(t *testing.T) {
 	svc, accountID, sessionHash, input := newBlobGenerationFixture(t)
 	input.Generation = time.Now().UTC().UnixMilli()
-	for _, expected := range []int64{0, -1} {
+	for _, expected := range []int64{-1, -input.Generation} {
 		input.ExpectedGeneration = expectGeneration(expected)
 		if _, err := svc.PutBlob(context.Background(), accountID, sessionHash, input); !errors.Is(err, ErrInvalidBlob) {
 			t.Fatalf("expected_generation %d: expected ErrInvalidBlob, got %v", expected, err)
 		}
+	}
+	if _, err := svc.GetBlob(context.Background(), accountID); !errors.Is(err, ErrBlobNotFound) {
+		t.Fatalf("a refused write stored a blob: %v", err)
 	}
 }
 

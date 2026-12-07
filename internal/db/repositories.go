@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"strings"
 	"time"
 
@@ -23,6 +24,11 @@ var ErrConflict = errors.New("conflict")
 // the public stale-generation error and never pre-check via GetEncryptedBlob
 // (TOCTOU).
 var ErrStaleGeneration = errors.New("stale_generation")
+
+// ErrGenerationOutOfRange is returned by a blob write whose generation is
+// above the ceiling without being the exact successor of a stored generation
+// that is itself above it.
+var ErrGenerationOutOfRange = errors.New("generation_out_of_range")
 
 // ErrRecoveryKeyConflict is returned by ReplaceManagedRecoveryKeyPackageExpecting
 // when the stored package's fingerprint is not the expected one (or no package
@@ -2271,9 +2277,9 @@ func (s *Store) UpsertEncryptedBlobExpecting(
 }
 
 // writeEncryptedBlob is the blob write of UpsertEncryptedBlobExpecting inside
-// tx. A zero expectedGeneration (only the re-key route sends one) means "no
-// row stored yet": it inserts and never replaces. Zero rows written is
-// ErrStaleGeneration.
+// tx. A zero expectedGeneration means "no row stored yet": it inserts and
+// never replaces. Zero rows written is ErrStaleGeneration. A generation above
+// generationCeiling goes to advanceEncryptedBlobAboveCeiling.
 func writeEncryptedBlob(
 	ctx context.Context,
 	tx *sql.Tx,
@@ -2281,6 +2287,9 @@ func writeEncryptedBlob(
 	blob models.EncryptedBlob,
 	expectedGeneration *int64,
 ) error {
+	if blob.Generation > generationCeiling {
+		return advanceEncryptedBlobAboveCeiling(ctx, tx, generationCeiling, blob, expectedGeneration)
+	}
 	updatedAt := blob.UpdatedAt.UTC().Format(time.RFC3339Nano)
 	query := upsertEncryptedBlobSQL
 	args := []any{
@@ -2360,6 +2369,63 @@ UPDATE encrypted_blobs SET
   ciphertext_size = ?5,
   updated_at = ?6
 WHERE account_id = ?7 AND generation = ?8 AND (generation < ?2 OR generation > ?9)
+`
+
+// advanceEncryptedBlobAboveCeiling writes a generation above
+// generationCeiling only as the exact successor of a stored generation that
+// is itself above it (a pre-upgrade row): expectedGeneration must equal the
+// stored generation and blob.Generation must be expectedGeneration + 1, both
+// checked by the writing statement. A client whose anti-rollback floor sits
+// on such a row can keep writing; nothing can move a row above the ceiling
+// that was not already there. A different or missing stored row is
+// ErrStaleGeneration; anything else is ErrGenerationOutOfRange.
+func advanceEncryptedBlobAboveCeiling(
+	ctx context.Context,
+	tx *sql.Tx,
+	generationCeiling int64,
+	blob models.EncryptedBlob,
+	expectedGeneration *int64,
+) error {
+	if expectedGeneration == nil || *expectedGeneration <= generationCeiling ||
+		*expectedGeneration == math.MaxInt64 || blob.Generation != *expectedGeneration+1 {
+		return ErrGenerationOutOfRange
+	}
+	result, err := tx.ExecContext(ctx, advanceEncryptedBlobAboveCeilingSQL,
+		blob.SchemaVersion,
+		blob.Generation,
+		blob.ChecksumSHA256,
+		blob.Ciphertext,
+		blob.CiphertextSize,
+		blob.UpdatedAt.UTC().Format(time.RFC3339Nano),
+		blob.AccountID,
+		*expectedGeneration,
+		generationCeiling,
+	)
+	if err != nil {
+		return fmt.Errorf("advance blob above ceiling: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("advance blob above ceiling rows: %w", err) // codecov:ignore -- same RowsAffected deviation as writeEncryptedBlob's.
+	}
+	if affected == 1 {
+		return nil
+	}
+	return ErrStaleGeneration
+}
+
+// advanceEncryptedBlobAboveCeilingSQL: "generation > ?9" (the ceiling) is
+// implied by ?8 > ceiling, checked before the statement runs, and repeated
+// here so the predicate stands on its own.
+const advanceEncryptedBlobAboveCeilingSQL = `
+UPDATE encrypted_blobs SET
+  schema_version = ?1,
+  generation = ?2,
+  checksum_sha256 = ?3,
+  ciphertext = ?4,
+  ciphertext_size = ?5,
+  updated_at = ?6
+WHERE account_id = ?7 AND generation = ?8 AND generation > ?9 AND ?2 = generation + 1
 `
 
 func (s *Store) GetRecoveryKeyPackage(
