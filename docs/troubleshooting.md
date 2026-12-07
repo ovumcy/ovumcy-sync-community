@@ -111,6 +111,10 @@ running older process turns `503 not_ready` on `/readyz`.
 before the upgrade together with the older image. See "Upgrading And Rolling Back" in
 [self-hosting.md](self-hosting.md) and [upgrading.md](upgrading.md).
 
+v0.3.0 and earlier never show this error: started on a migrated database they serve on it. If
+you rolled back to v0.3.0 without restoring the pre-upgrade backup, stop it and restore that
+backup, or move forward to the newer image again.
+
 ## Browser or web client rejected: `403 origin_not_allowed`
 
 **Cause.** Any request (preflight or not) with an `Origin` header that is not in

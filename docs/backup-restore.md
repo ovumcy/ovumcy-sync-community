@@ -48,22 +48,37 @@ Pick one WAL-safe method:
   trusting the copy: if it's there, the file is not self-contained — close
   the other connection and stop the service again, or fall back to one of the
   service-running methods below.
-- **Service running.** Take a consistent snapshot without a bare copy — either
-  copy `.sqlite`, `.sqlite-wal`, and `.sqlite-shm` together, or produce a
-  single self-contained file with SQLite's online backup:
+- **Volume snapshot.** A filesystem or volume snapshot (LVM, ZFS, btrfs, a
+  cloud disk snapshot) that captures the whole `./data` directory at one
+  instant is consistent, the way the files are after a power cut: keep the
+  `.sqlite`, `-wal` and `-shm` files of that snapshot together and restore them
+  together. Copying the three files one after another from a running service
+  is **not** a snapshot — writes and checkpoints land between the copies, and
+  the result can be inconsistent.
+- **Service running.** Produce a single self-contained file with SQLite's
+  `VACUUM INTO`, opened read-only so the backup neither checkpoints the live
+  database nor creates sidecar files of its own:
 
   ```bash
-  sqlite3 ./data/ovumcy-sync-community.sqlite "VACUUM INTO './backup/ovumcy-sync-community.sqlite'"
+  sudo mkdir -p ./backup
+  sudo sqlite3 -readonly ./data/ovumcy-sync-community.sqlite \
+    "VACUUM INTO './backup/ovumcy-sync-community.sqlite'"
   ```
+
+  `sudo` because `./data` belongs to the container's user (uid 65532) with
+  mode 0700. The output is a consistent copy of the last committed state, with
+  no `-wal` or `-shm` to carry along; the target file must not exist yet.
+  It needs the `sqlite3` command-line tool (3.27 or newer) on the host; the
+  server image does not ship it.
 
 Store the backup with the same care you would use for other sensitive application metadata.
 
-Note which image tag was running when the backup was taken. A backup and the build that produced it are a pair: the database can be migrated forward onto a newer build, but a build can never be pointed at a database a *newer* build already migrated — it refuses to start rather than serve on a schema it does not embed (see [self-hosting.md](self-hosting.md#upgrading-and-rolling-back)). Taking the backup **before** running `migrate` on an upgrade is what keeps a rollback possible at all.
+Note which image tag was running when the backup was taken. A backup and the build that produced it are a pair: the database can be migrated forward onto a newer build, but a build must never be pointed at a database a *newer* build already migrated. Builds after v0.3.0 refuse to start on one rather than serve on a schema they do not embed (see [self-hosting.md](self-hosting.md#upgrading-and-rolling-back)); v0.3.0 and earlier do not check and would serve on it, so rolling back to them always starts from the pre-upgrade backup. Taking the backup **before** running `migrate` on an upgrade is what keeps a rollback possible at all.
 
 ## Simple Restore Flow
 
 1. Stop the running service.
-2. Restore the SQLite file into `./data/ovumcy-sync-community.sqlite` or your chosen `/data` location. Restore the `-wal` and `-shm` sidecars together with it, or delete any stale `ovumcy-sync-community.sqlite-wal` and `-shm` left in that directory: a leftover sidecar from the replaced database would be replayed against the restored file.
+2. Restore the SQLite file into `./data/ovumcy-sync-community.sqlite` or your chosen `/data` location. Restore a volume snapshot's `-wal` and `-shm` sidecars together with it; for a single-file backup (service stopped or `VACUUM INTO`), delete any stale `ovumcy-sync-community.sqlite-wal` and `-shm` left in that directory: a leftover sidecar from the replaced database would be replayed against the restored file. The compose `init-data-perms` step hands the restored files back to uid 65532 on the next `docker compose run` or `up`.
 3. Run the explicit migration step for the restored database:
 
 ```bash
@@ -76,7 +91,9 @@ docker compose run --rm ovumcy-sync-community migrate
    build named in the message, or restore a backup that predates that upgrade.
    Do not try to force the older image onto it: `serve` refuses the same way,
    and the refusal is what stops it from operating on a schema it cannot
-   interpret.
+   interpret. v0.3.0 and earlier do not show this message — they run on a
+   newer schema without complaint — so before starting one of them, make sure
+   the file you restored is the backup taken before the upgrade.
 
 4. Start the service again:
 

@@ -2,12 +2,14 @@
 
 ## Supported Versions
 
-Security fixes are provided for the `main` branch only.
+Security fixes land on `main` and ship in a patch release of the latest release line. Older
+release lines get no fixes: upgrade (see [docs/upgrading.md](docs/upgrading.md)).
 
 | Version | Supported |
 | --- | --- |
-| `main` | :white_check_mark: |
-| older commits/tags | :x: |
+| latest `vX.Y.Z` release line | :white_check_mark: |
+| `main` (unreleased, not for production) | :white_check_mark: |
+| older release lines, including `v0.3.0` | :x: |
 
 ## Reporting a Vulnerability
 
