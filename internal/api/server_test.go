@@ -361,11 +361,13 @@ func TestServerIgnoresForwardedClientFromUntrustedRemoteAddr(t *testing.T) {
 		authRateLimitCount: 1,
 	})
 
+	// Distinct logins keep the per-login-identifier bucket from answering:
+	// only the per-IP bucket, keyed by the raw peer, can produce the 429.
 	performJSONRequestWithOptions(t, requestOptions{
 		handler:        handler,
 		method:         http.MethodPost,
 		path:           "/auth/login",
-		body:           map[string]string{"login": "owner@example.com", "password": "wrong password"},
+		body:           map[string]string{"login": "owner-a@example.com", "password": "wrong password"},
 		expectedStatus: http.StatusUnauthorized,
 		remoteAddr:     "10.0.0.2:1234",
 		headers:        map[string]string{"X-Forwarded-For": "203.0.113.10"},
@@ -375,7 +377,7 @@ func TestServerIgnoresForwardedClientFromUntrustedRemoteAddr(t *testing.T) {
 		handler:        handler,
 		method:         http.MethodPost,
 		path:           "/auth/login",
-		body:           map[string]string{"login": "owner@example.com", "password": "wrong password"},
+		body:           map[string]string{"login": "owner-b@example.com", "password": "wrong password"},
 		expectedStatus: http.StatusTooManyRequests,
 		remoteAddr:     "10.0.0.2:5678",
 		headers:        map[string]string{"X-Forwarded-For": "203.0.113.11"},
@@ -747,6 +749,37 @@ func TestServerMetricsEndpointRequiresBearerTokenWhenConfigured(t *testing.T) {
 	decodeResponse(t, response.Body.Bytes(), &payload)
 	if payload["error"] != "unauthorized" {
 		t.Fatalf("unexpected metrics auth payload: %#v", payload)
+	}
+}
+
+func TestServerMetricsEndpointRejectsAWrongBearerToken(t *testing.T) {
+	handler := newTestServerWithOptions(t, serverTestOptions{
+		enableMetrics:      true,
+		metricsBearerToken: "metrics-secret",
+	})
+
+	for name, header := range map[string]string{
+		"same length":   "Bearer metrics-secreT",
+		"shorter":       "Bearer metrics-secre",
+		"longer":        "Bearer metrics-secret-extra",
+		"prefix only":   "Bearer metrics",
+		"empty token":   "Bearer ",
+		"no scheme":     "metrics-secret",
+		"other scheme":  "Basic metrics-secret",
+		"token as name": "Bearer",
+	} {
+		request := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+		request.Header.Set("Authorization", header)
+		recorder := httptest.NewRecorder()
+
+		handler.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusUnauthorized {
+			t.Fatalf("%s: expected 401, got %d", name, recorder.Code)
+		}
+		if strings.Contains(recorder.Body.String(), "ovumcy_sync_community_http_requests_total") {
+			t.Fatalf("%s: a refused scrape leaked the metrics payload", name)
+		}
 	}
 }
 
