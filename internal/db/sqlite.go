@@ -143,13 +143,42 @@ func plainDBURIPath(path string) string {
 // createPlainDBFileOwnerOnly creates a missing database file as 0600 before
 // SQLite opens it: SQLite would create it under the process umask (commonly
 // 0644), and it gives the -wal and -shm files the main file's mode. An
-// existing file keeps its mode.
+// existing file is tightened to 0600 when group or other bits are set.
 func createPlainDBFileOwnerOnly(filename string) error {
 	file, err := os.OpenFile(filename, os.O_RDWR|os.O_CREATE, 0o600) // #nosec G304 -- DB_PATH is operator config
 	if err != nil {
 		return fmt.Errorf("create db file: %w", err)
 	}
-	return file.Close()
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close db file: %w", err) // codecov:ignore -- closing a just-opened regular file does not fail.
+	}
+	return tightenDBFileModes(filename)
+}
+
+// tightenDBFileModes drops group and other access from a database file that
+// predates owner-only creation (it kept the process umask's 0644) and from an
+// existing -wal/-shm sidecar, which copy the main file's mode. A file already
+// owner-only is left alone; Windows has no POSIX modes to tighten.
+func tightenDBFileModes(filename string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	for _, path := range []string{filename, filename + "-wal", filename + "-shm"} {
+		info, err := os.Stat(path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return fmt.Errorf("stat db file: %w", err) // codecov:ignore -- the main file was just opened; a stat failing other than not-exist needs a broken filesystem.
+		}
+		if info.Mode().Perm()&0o077 == 0 {
+			continue
+		}
+		if err := os.Chmod(path, 0o600); err != nil {
+			return fmt.Errorf("tighten db file mode: %w", err) // codecov:ignore -- chmod of a file this process owns does not fail short of a foreign-owned file.
+		}
+	}
+	return nil
 }
 
 // connectionPragmas run on every connection the pool dials. They live in the

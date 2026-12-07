@@ -24,7 +24,7 @@ func TestLoginRacingAPasswordChangeIssuesNoTOTPChallenge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hash new password: %v", err)
 	}
-	auth.hashPassword = func(string) (string, error) {
+	auth.rehashPassword = func(string) (string, error) {
 		if err := auth.store.UpdateAccountPasswordHash(ctx, accountID, changedHash); err != nil {
 			t.Fatalf("concurrent password change: %v", err)
 		}
@@ -54,7 +54,7 @@ func TestConcurrentLegacyLoginsBothGetSessions(t *testing.T) {
 	}
 	legacyHash := seedLegacyPasswordHash(t, store, registered.AccountID, password)
 
-	auth.hashPassword = func(p string) (string, error) {
+	auth.rehashPassword = func(p string) (string, error) {
 		winnerHash, err := security.HashPassword(p)
 		if err != nil {
 			return "", err
@@ -84,7 +84,7 @@ func TestLoginRacingTOTPEnrollmentGetsAChallengeNotASession(t *testing.T) {
 	}
 	seedLegacyPasswordHash(t, auth.store, registered.AccountID, password)
 
-	auth.hashPassword = func(string) (string, error) {
+	auth.rehashPassword = func(string) (string, error) {
 		if err := auth.store.UpdateTOTPSecretAndEnabled(ctx, registered.AccountID, "enrolled-secret-ciphertext", true); err != nil {
 			t.Fatalf("concurrent enrollment: %v", err)
 		}

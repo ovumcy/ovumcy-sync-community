@@ -99,7 +99,11 @@ v0.3.0 is the last release before a long run of hardening; the full list is in
 5. **Clients.** Requests with a body must be sent as `application/json`; account deletion,
    recovery-key replacement and (on a 2FA account) device removal need step-up credentials. The
    current Ovumcy app does all of this; an older or third-party client may not.
-6. **Rollback.** An image-only rollback to v0.3.0 is not safe (next section): keep the backup you
+6. **Database file mode.** A database created by an early release kept the process umask (commonly
+   0644). The server now sets an existing database file, and any `-wal`/`-shm` beside it, to
+   0600 at startup; no action is needed unless another local user or a backup job relied on
+   reading the file. Windows is unchanged.
+7. **Rollback.** An image-only rollback to v0.3.0 is not safe (next section): keep the backup you
    took before `migrate`.
 
 ## Rollback limits

@@ -53,6 +53,7 @@ type AuthService struct {
 	maxSessions    int
 	now            func() time.Time
 	hashPassword   func(string) (string, error)
+	rehashPassword func(string) (string, error)
 	totpChallenges TOTPChallengeIssuer
 	// sessionIssueGate charges one issued session to the account's budget
 	// (nil = unmetered) and reports whether it fit.
@@ -134,6 +135,9 @@ func NewAuthService(store *db.Store, sessionTTL time.Duration) *AuthService {
 		maxSessions:  DefaultMaxSessionsPerAccount,
 		now:          time.Now,
 		hashPassword: security.HashPassword,
+		// The login-time cost upgrade re-hashes a password that just verified,
+		// so it skips the strength policy a legacy password may predate.
+		rehashPassword: security.HashPasswordForRehash,
 	}
 }
 
@@ -235,7 +239,7 @@ func (s *AuthService) login(ctx context.Context, login string, password string) 
 		return AuthResult{}, err
 	}
 
-	if account.Mode == "managed" {
+	if account.Mode == "managed" || security.IsReservedManagedLogin(account.Login) {
 		// Managed-bridge accounts (login "managed:<id>", see
 		// managed_bridge_service.go) store the non-bcrypt "managed_service_only"
 		// sentinel as PasswordHash — they never authenticate via password, only
@@ -278,7 +282,7 @@ func (s *AuthService) login(ctx context.Context, login string, password string) 
 	// verified here.
 	verifiedHash := account.PasswordHash
 	if security.PasswordHashNeedsRehash(account.PasswordHash) {
-		if upgradedHash, rehashErr := s.hashPassword(password); rehashErr == nil {
+		if upgradedHash, rehashErr := s.rehashPassword(password); rehashErr == nil {
 			if s.store.UpgradeAccountPasswordHash(ctx, account.ID, account.PasswordHash, upgradedHash) == nil {
 				verifiedHash = upgradedHash
 			}

@@ -1988,6 +1988,22 @@ func (s *Store) DeleteSessionByTokenHash(ctx context.Context, tokenHash string) 
 	return nil
 }
 
+// CountSelfHostedAccountsInManagedNamespace counts non-managed accounts whose
+// login sits in the reserved "managed:" namespace: rows a release before the
+// reservation let a self-hosted client register. Only a count leaves the
+// store, never a login.
+func (s *Store) CountSelfHostedAccountsInManagedNamespace(ctx context.Context) (int, error) {
+	var count int
+	if err := s.db.QueryRowContext(
+		ctx,
+		`SELECT COUNT(1) FROM accounts WHERE mode <> 'managed' AND substr(lower(login), 1, 8) = 'managed:'`,
+	).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count reserved-namespace accounts: %w", err)
+	}
+
+	return count, nil
+}
+
 func (s *Store) CountDevicesForAccount(ctx context.Context, accountID string) (int, error) {
 	var count int
 	if err := s.db.QueryRowContext(

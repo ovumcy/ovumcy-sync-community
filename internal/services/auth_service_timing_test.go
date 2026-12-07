@@ -8,6 +8,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/ovumcy/ovumcy-sync-community/internal/models"
 	"github.com/ovumcy/ovumcy-sync-community/internal/security"
 )
 
@@ -72,6 +73,36 @@ func TestLoginEqualizesTimingForManagedAccountSentinelHash(t *testing.T) {
 	}
 	if *count != 1 {
 		t.Fatalf("expected exactly 1 timing-equalization call on managed-account sentinel-hash path, got %d", *count)
+	}
+}
+
+// TestLoginRefusesALegacySelfHostedManagedPrefixRow: a self-hosted row that a
+// release before the reservation let register as "managed:<id>" holds a real
+// bcrypt hash and the right password, yet the login is refused with the
+// generic error after the timing equalizer ran.
+func TestLoginRefusesALegacySelfHostedManagedPrefixRow(t *testing.T) {
+	store := openTestStore(t)
+	service := NewAuthService(store, 24*time.Hour)
+	ctx := context.Background()
+	const password = "correct horse battery staple"
+	hash, err := security.HashPassword(password)
+	if err != nil {
+		t.Fatalf("hash: %v", err)
+	}
+	if _, err := store.CreateAccount(ctx, models.Account{
+		ID: "legacysquat1", Login: "managed:legacysquat1", PasswordHash: hash,
+		RecoveryCodeHash: "y", Mode: "self_hosted", CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	count := withCountingPasswordEqualizer(t)
+
+	result, err := service.Login(ctx, "Managed:LegacySquat1", password)
+	if !errors.Is(err, ErrInvalidCredentials) || result.SessionToken != "" || result.TOTPChallenge != nil {
+		t.Fatalf("expected the generic refusal and no session, got %+v, %v", result, err)
+	}
+	if *count != 1 {
+		t.Fatalf("expected exactly 1 timing-equalization call before the refusal, got %d", *count)
 	}
 }
 

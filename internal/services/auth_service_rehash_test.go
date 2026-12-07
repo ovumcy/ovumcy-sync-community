@@ -142,13 +142,12 @@ func TestLoginRehashesLegacyHashOnTOTPChallengePath(t *testing.T) {
 	}
 }
 
-// TestLoginSucceedsWhenRehashCannotProduceNewHash exercises the best-effort
-// contract on a rehash failure: an account created before the current
-// password-strength rule can hold a (correct) password shorter than today's
-// minimum, so HashPassword refuses to re-hash it. The upgrade is skipped, the
-// stored hash stays untouched, and — the actual invariant — the login still
-// succeeds.
-func TestLoginSucceedsWhenRehashCannotProduceNewHash(t *testing.T) {
+// TestLoginRehashesAShortLegacyPassword: an account created before the
+// current password-strength rule can hold a (correct) password shorter than
+// today's minimum. The login-time cost upgrade skips the strength policy, so
+// that account reaches the current cost instead of staying
+// timing-distinguishable; a new short password is still refused.
+func TestLoginRehashesAShortLegacyPassword(t *testing.T) {
 	store := openTestStore(t)
 	service := NewAuthService(store, 24*time.Hour)
 	ctx := context.Background()
@@ -174,8 +173,18 @@ func TestLoginSucceedsWhenRehashCannotProduceNewHash(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reload account: %v", err)
 	}
-	if account.PasswordHash != legacyHash {
-		t.Fatal("stored hash must remain unchanged when the rehash is skipped")
+	if account.PasswordHash == legacyHash {
+		t.Fatal("a short legacy password must still be re-hashed to the current cost")
+	}
+	cost, err := bcrypt.Cost([]byte(account.PasswordHash))
+	if err != nil || cost != security.PasswordHashCost {
+		t.Fatalf("expected cost %d after the upgrade, got %d (%v)", security.PasswordHashCost, cost, err)
+	}
+	if err := security.ComparePasswordHash(account.PasswordHash, shortLegacyPassword); err != nil {
+		t.Fatalf("the upgraded hash must still verify the password: %v", err)
+	}
+	if _, err := security.HashPassword(shortLegacyPassword); !errors.Is(err, security.ErrWeakPassword) {
+		t.Fatalf("the strength policy must still refuse a short new password, got %v", err)
 	}
 }
 
@@ -201,7 +210,7 @@ func TestLoginRehashDoesNotRollBackAConcurrentPasswordChange(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hash new password: %v", err)
 	}
-	service.hashPassword = func(password string) (string, error) {
+	service.rehashPassword = func(password string) (string, error) {
 		if err := store.UpdateAccountPasswordHash(ctx, registerResult.AccountID, changedHash); err != nil {
 			t.Fatalf("concurrent password change: %v", err)
 		}
@@ -220,7 +229,7 @@ func TestLoginRehashDoesNotRollBackAConcurrentPasswordChange(t *testing.T) {
 		t.Fatal("the re-hash overwrote a concurrent password change")
 	}
 
-	service.hashPassword = security.HashPassword
+	service.rehashPassword = security.HashPasswordForRehash
 	if _, err := service.Login(ctx, "racer@example.com", oldPassword); !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("expected the old password to be rejected after the change, got %v", err)
 	}
