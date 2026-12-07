@@ -137,7 +137,7 @@ func NewServer(
 	// The per-account session-issue budget runs inside the service, after the
 	// password (or TOTP challenge) verified and before the session insert.
 	if auth != nil {
-		auth.SetSessionIssueGate(server.sessionIssueGate)
+		auth.SetSessionIssueGate(server.sessionIssuePeek, server.sessionIssueGate)
 	}
 	server.routes()
 	return server
@@ -1845,6 +1845,12 @@ func sessionIssueRateLimitCount(authRateLimitCount int) int {
 		return authRateLimitCount
 	}
 	return authRateLimitCount * sessionIssueRateLimitMultiplier
+}
+
+// sessionIssuePeek reports a full account bucket without charging it; the
+// service asks before verifying anything.
+func (s *Server) sessionIssuePeek(accountID string) (time.Duration, bool) {
+	return s.sessionIssueLimiter.Peek("session_issue:" + accountID)
 }
 
 // sessionIssueGate charges one issued session to the account's bucket. The

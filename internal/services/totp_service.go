@@ -612,6 +612,14 @@ func (s *TOTPService) VerifyChallenge(
 		return AuthResult{}, ErrTOTPChallengeInvalid
 	}
 
+	// Over the session-issue budget: refuse before the code is checked or its
+	// step claimed, so a full budget answers a right and a wrong code alike
+	// and a refused completion burns no step.
+	if err := s.auth.peekSessionIssueBudget(account.ID); err != nil {
+		s.observeChallengeCompletion("locked")
+		return AuthResult{}, err
+	}
+
 	rawSecret, err := security.DecryptField(
 		account.TOTPSecretEncrypted,
 		s.secretKey,

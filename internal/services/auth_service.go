@@ -58,6 +58,11 @@ type AuthService struct {
 	// It runs only after the password (or the TOTP challenge) verified, so a
 	// refusal reveals nothing to a caller without the credentials.
 	sessionIssueGate func(accountID string) (retryAfter time.Duration, ok bool)
+	// sessionIssuePeek reports a full budget without charging it. It runs
+	// BEFORE the password or code check, so an over-limit account answers
+	// every attempt alike and the 429 cannot tell a right guess from a wrong
+	// one.
+	sessionIssuePeek func(accountID string) (retryAfter time.Duration, full bool)
 }
 
 // SessionIssueLimitedError reports an account whose session-issue budget is
@@ -77,10 +82,30 @@ func (e *SessionIssueLimitedError) Unwrap() error { return ErrSessionIssueLimite
 // SetSessionIssueGate installs the per-account budget a password login and a
 // TOTP-challenge completion draw on before they write a session. The managed
 // bridge mint and registration never consult it.
-func (s *AuthService) SetSessionIssueGate(gate func(accountID string) (time.Duration, bool)) {
+func (s *AuthService) SetSessionIssueGate(
+	peek func(accountID string) (time.Duration, bool),
+	gate func(accountID string) (time.Duration, bool),
+) {
+	s.sessionIssuePeek = peek
 	s.sessionIssueGate = gate
 }
 
+// peekSessionIssueBudget refuses before any credential check when the
+// account's budget is already full.
+func (s *AuthService) peekSessionIssueBudget(accountID string) error {
+	if s.sessionIssuePeek == nil {
+		return nil
+	}
+	if retryAfter, full := s.sessionIssuePeek(accountID); full {
+		return &SessionIssueLimitedError{RetryAfter: retryAfter}
+	}
+	return nil
+}
+
+// checkSessionIssueBudget charges the budget after the credentials verified.
+// A refusal here means the peek passed but concurrent sign-ins filled the
+// budget meanwhile; only a correct password or code reaches it, and the
+// window is bounded by the concurrency of the account holder's own requests.
 func (s *AuthService) checkSessionIssueBudget(accountID string) error {
 	if s.sessionIssueGate == nil {
 		return nil
@@ -248,6 +273,16 @@ func (s *AuthService) login(ctx context.Context, login string, password string) 
 		// invalid-credentials path (CWE-208).
 		equalizePasswordTiming(password)
 		return AuthResult{}, ErrInvalidCredentials
+	}
+
+	// Over the session-issue budget: refuse every attempt, right password or
+	// wrong, before comparing, with the same cost as any other refusal. An
+	// unknown login is never over budget (nothing charges it), so the 429
+	// reaches only a login whose account was driven there by credentialed
+	// sign-ins.
+	if err := s.peekSessionIssueBudget(account.ID); err != nil {
+		equalizePasswordTiming(password)
+		return AuthResult{}, err
 	}
 
 	if err := security.ComparePasswordHash(account.PasswordHash, password); err != nil {
