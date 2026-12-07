@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-07
+
 ### Compatibility
 
 - **Ovumcy app:** every public Ovumcy app release needs this version of the server or newer. Against v0.3.0 the app's registration fails after the account is created (the recovery-key upload carries `current_password`, which v0.3.0 refuses as an unknown field, and a retry then finds the login taken), password change and recovery-code regeneration with a 2FA code are refused, and `DELETE /account` and device removal ignore the step-up body.
@@ -304,7 +306,8 @@ A major auth, security-hardening, and supply-chain release since `v0.2.0`: optio
 - Initial public release of `ovumcy-sync-community` — the encrypted sync community server: account registration and sign-in, hashed bearer sessions, device registration, a community capability document, wrapped recovery-key package storage, and encrypted blob upload/download.
 - Public repository community metadata, split CI checks for branch protection, and an explicit browser-sync CORS origin allowlist.
 
-[Unreleased]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ovumcy/ovumcy-sync-community/releases/tag/v0.1.0
