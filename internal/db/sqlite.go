@@ -160,9 +160,11 @@ func createPlainDBFileOwnerOnly(filename string) error {
 // existing -wal/-shm sidecar, which copy the main file's mode. A file already
 // owner-only is left alone; Windows has no POSIX modes to tighten.
 func tightenDBFileModes(filename string) error {
+	// codecov:ignore:start -- CI runs on Linux; the Windows branch has no POSIX mode to test.
 	if runtime.GOOS == "windows" {
 		return nil
 	}
+	// codecov:ignore:end
 	for _, path := range []string{filename, filename + "-wal", filename + "-shm"} {
 		info, err := os.Stat(path)
 		if err != nil {
@@ -175,7 +177,12 @@ func tightenDBFileModes(filename string) error {
 			continue
 		}
 		if err := os.Chmod(path, 0o600); err != nil {
-			return fmt.Errorf("tighten db file mode: %w", err) // codecov:ignore -- chmod of a file this process owns does not fail short of a foreign-owned file.
+			// A file owned by another uid (a bind mount with group write) keeps
+			// its mode, as before this tightening, rather than stopping startup.
+			if errors.Is(err, os.ErrPermission) {
+				continue // codecov:ignore -- needs a file owned by another uid, which a test process cannot create.
+			}
+			return fmt.Errorf("tighten db file mode: %w", err) // codecov:ignore -- chmod fails other than EPERM only on a broken filesystem.
 		}
 	}
 	return nil

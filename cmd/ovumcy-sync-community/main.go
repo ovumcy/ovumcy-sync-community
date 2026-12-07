@@ -112,7 +112,7 @@ func warnReservedNamespaceAccounts(ctx context.Context, store *db.Store) {
 	if err != nil || count == 0 {
 		return
 	}
-	log.Printf("warning: %d self-hosted account(s) hold a login in the reserved managed: namespace; they cannot sign in by password and block the managed bridge for those ids", count)
+	log.Printf("warning: %d self-hosted account(s) hold a login in the reserved managed: namespace; they cannot sign in by password (sessions issued earlier stay valid until they expire) and block the managed bridge for those ids", count)
 }
 
 func runServe(cfg config.Config) error {
@@ -135,7 +135,7 @@ func runServe(cfg config.Config) error {
 	if !ready {
 		return fmt.Errorf("database schema is not initialized; run `ovumcy-sync-community migrate` first")
 	}
-	warnReservedNamespaceAccounts(readyCtx, store)
+	warnReservedNamespaceAccounts(readyCtx, store) // codecov:ignore -- process wiring reached only by a full serve; the function is covered by its own tests.
 
 	authService := newAuthService(store, cfg) // codecov:ignore -- process wiring reached only by a full serve; newAuthService itself is covered by TestNewAuthServiceAppliesTheConfiguredSessionCap.
 	syncService := services.NewSyncService(store, services.SyncOptions{
