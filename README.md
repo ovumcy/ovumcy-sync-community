@@ -152,6 +152,8 @@ TOTP endpoints stay inactive (`503 totp_not_configured`) until `FIELD_ENCRYPTION
 
 ## Self-hosting in production
 
+**The Ovumcy app needs HTTPS with a trusted certificate — on a home network too.** The Android app accepts only `https://` sync addresses and refuses plain `http://`, a LAN IP address and port included. The certificate must be one the phone trusts: a publicly trusted one (Caddy obtains one automatically through ACME, see below) or one issued by a CA you installed on the device. A self-signed certificate is refused.
+
 - Put the service behind HTTPS (terminate TLS at a reverse proxy such as Caddy, Nginx, or Traefik).
 - Persist the `/data` volume so SQLite survives restarts.
 - Set `TRUSTED_PROXY_CIDRS` to your reverse-proxy addresses so auth rate limiting sees real client IPs. The proxy must send `X-Forwarded-For` (`X-Real-IP` is not read); without a trusted proxy every client shares the proxy's single rate-limit bucket.
@@ -170,9 +172,9 @@ docker compose -f docker-compose.yml -f docker-compose.caddy.yml up --build
 
 See [docs/self-hosting.md](docs/self-hosting.md) for the reverse-proxy, TLS, 2FA, and release-verification details, and [docs/backup-restore.md](docs/backup-restore.md) for an operator restore drill.
 
-> **Native installs.** Outside Docker, `BIND_ADDR` defaults to `:8080`, which listens on every interface. Set `BIND_ADDR=127.0.0.1:8080` and put a TLS reverse proxy in front, unless you mean to expose the port directly.
+> **Native installs.** Outside Docker, `BIND_ADDR` defaults to `:8080`, which listens on every interface. Set `BIND_ADDR=127.0.0.1:8080` and put a TLS reverse proxy in front. The plain-HTTP port is not an address the Ovumcy app can use.
 
-> **Publishing on all interfaces.** The baseline binds loopback only. To expose the port directly (a reverse proxy is preferred), add a `docker-compose.override.yml` (auto-loaded) with `ports: !override` — the `!override` tag *replaces* the loopback mapping; a plain `ports:` list would append and double-bind port 8080, failing to start.
+> **Publishing on all interfaces (not for the app).** The baseline binds loopback only. Publishing the plain-HTTP port is for debugging or for a TLS proxy on another host — the Ovumcy app refuses an `http://` address. To do it, add a `docker-compose.override.yml` (auto-loaded) with `ports: !override` — the `!override` tag *replaces* the loopback mapping; a plain `ports:` list would append and double-bind port 8080, failing to start.
 
 ## Documentation
 

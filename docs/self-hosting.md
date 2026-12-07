@@ -27,7 +27,7 @@ Core tracking in the Ovumcy app still remains local-first. This server is for op
 
 1. Run `ovumcy-sync-community` behind a reverse proxy such as Caddy, Nginx, or Traefik.
 2. Persist `/data` so SQLite survives container restarts.
-3. Expose the service only through HTTPS on the public internet.
+3. Expose the service only through HTTPS with a certificate the phone trusts — on the public internet and on a home network alike (see "TLS Is Required For The Mobile App").
 4. Keep `MANAGED_BRIDGE_TOKEN` empty unless you operate a separate trusted managed-auth service. When set it must be at least 32 bytes (`openssl rand -hex 32`); a shorter token is a startup error.
 5. Set `TRUSTED_PROXY_CIDRS` to the reverse proxy's address so auth rate limiting keys on real client IPs. The proxy must send `X-Forwarded-For`; `X-Real-IP` is not read. Without it every client shares the proxy's single rate-limit bucket, so a handful of failed logins locks everyone out for the window. The bundled `docker-compose.caddy.yml` already does this.
 6. If you enable metrics, set `METRICS_BEARER_TOKEN` (startup refuses metrics without it) and keep `/metrics` internal.
@@ -40,7 +40,15 @@ Core tracking in the Ovumcy app still remains local-first. This server is for op
 
 The app sets no `Strict-Transport-Security` header itself, so the TLS edge must send it (`max-age=31536000`); the example configs under `docs/examples/reverse-proxy` and `deploy/caddy` do.
 
-This service itself does not terminate TLS. Production deployments should not expose raw `http://` directly to the public internet.
+This service itself does not terminate TLS. Never point clients at its raw `http://` port, on the public internet or on a LAN.
+
+## TLS Is Required For The Mobile App
+
+The Android app accepts only `https://` sync addresses. A plain `http://` address is refused, a LAN IP address and port included, so a home setup without TLS fails with a network error.
+
+- **Certificate.** Use a publicly trusted certificate (the Caddy example below obtains one through ACME for a public hostname), or one issued by a private CA you installed on the phone. A self-signed certificate is refused.
+- **Home network.** Give the server a hostname and a certificate for it — for example a public domain whose DNS points at the LAN address, with a certificate obtained through the ACME DNS challenge — and enter `https://<that hostname>` in the app.
+- **Symptom.** The app reports it cannot reach the server although `curl http://<address>:8080/healthz` answers: see "The app cannot reach a server that answers over http" in [troubleshooting.md](troubleshooting.md).
 
 ## Recommended Environment Baseline
 
