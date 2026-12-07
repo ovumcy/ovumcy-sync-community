@@ -112,7 +112,7 @@ func TestServeWithPanicRecoverySanitizesRequestTextInTheLogEntry(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/boom", nil)
 	request.Method = "G\x1b[2JET"
-	request.URL.Path = "/a\nforged entry\r\u009b‮b c\x7f"
+	request.URL.Path = "/a\nforged entry\r\u009b\xe2\x80\xaeb\xe2\x80\xa8c\x7f"
 
 	logged := captureStandardLog(t, func() {
 		serveWithPanicRecovery(recorder, request, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
@@ -126,7 +126,7 @@ func TestServeWithPanicRecoverySanitizesRequestTextInTheLogEntry(t *testing.T) {
 	}
 	head := strings.SplitN(logged, "\n", 2)[0]
 	for _, r := range head {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == ' ' || r == ' ' {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == 0x2028 || r == 0x2029 {
 			t.Fatalf("request line still carries %U: %q", r, head)
 		}
 	}
