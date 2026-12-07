@@ -120,7 +120,7 @@ func TestPutBlobExpectedZeroCreatesExactlyOnce(t *testing.T) {
 	const writers = 8
 	var wg sync.WaitGroup
 	results := make(chan error, writers)
-	for i := 0; i < writers; i++ {
+	for i := range writers {
 		write := input
 		write.Generation = base.UnixMilli() - int64(i)
 		write.ExpectedGeneration = &zero
@@ -152,5 +152,56 @@ func TestPutBlobExpectedZeroCreatesExactlyOnce(t *testing.T) {
 	input.ExpectedGeneration = &negative
 	if _, err := syncService.PutBlob(context.Background(), accountID, sessionHash, input); !errors.Is(err, ErrInvalidBlob) {
 		t.Fatalf("negative expected generation: want ErrInvalidBlob, got %v", err)
+	}
+}
+
+// PUT /sync/rekey shares the blob write: the exact successor of a stored
+// generation above the bound lands, and the successor of a row within the
+// bound is refused as an invalid blob.
+func TestRekeyAboveTheBoundAcceptsOnlyTheExactSuccessor(t *testing.T) {
+	syncService, registered := newRekeyFixture(t)
+	ctx := context.Background()
+	base := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	syncService.now = func() time.Time { return base }
+	ceiling := maxAcceptableBlobGeneration(base)
+	seedRekey(t, syncService, registered, base.UnixMilli())
+
+	stepUp := ownerStepUp(registered)
+	stored := base.Add(24 * time.Hour).UnixMilli()
+	seedGenerationAboveTheBound(t, syncService, registered.AccountID, stepUp.SessionTokenHash, rekeyBlobInput("outlier", 1), stored)
+
+	rekey := func(generation, expected int64) error {
+		_, _, err := syncService.Rekey(ctx, registered.AccountID, stepUp, RekeyInput{
+			RecoveryKey:        rekeyedPackageInput(),
+			Blob:               rekeyBlobInput("sealed-under-k2", generation),
+			ExpectedGeneration: expectGeneration(expected),
+		})
+		return err
+	}
+	if err := rekey(stored+1, stored); err != nil {
+		t.Fatalf("exact successor over a stored generation above the bound: %v", err)
+	}
+	if err := rekey(ceiling, stored+1); err != nil {
+		t.Fatalf("write at the ceiling over the outlier: %v", err)
+	}
+	if err := rekey(ceiling+1, ceiling); !errors.Is(err, ErrInvalidBlob) {
+		t.Fatalf("successor above the bound of a row within it: want ErrInvalidBlob, got %v", err)
+	}
+	if got := storedBlobGeneration(t, syncService, registered.AccountID); got != ceiling {
+		t.Fatalf("stored generation = %d, want %d", got, ceiling)
+	}
+}
+
+// A successor-shaped write with no stored row has nothing to advance.
+func TestPutBlobSuccessorShapeWithoutAStoredRowIsStale(t *testing.T) {
+	sync, accountID, sessionHash, input := newBlobGenerationFixture(t)
+	base := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	sync.now = func() time.Time { return base }
+
+	missing := base.Add(24 * time.Hour).UnixMilli()
+	input.Generation = missing + 1
+	input.ExpectedGeneration = &missing
+	if _, err := sync.PutBlob(context.Background(), accountID, sessionHash, input); !errors.Is(err, ErrStaleGeneration) {
+		t.Fatalf("successor shape over no stored row: want ErrStaleGeneration, got %v", err)
 	}
 }

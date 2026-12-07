@@ -2246,7 +2246,9 @@ func (s *Store) UpsertEncryptedBlob(
 // precondition: a non-nil expectedGeneration lets the write commit only when
 // a stored row's generation equals it and the incoming generation still
 // exceeds it (or the stored one is above generationCeiling), checked by the
-// same UPDATE statement that writes. No stored row, a different stored
+// same statement that writes. Zero inserts only while no row is stored; a
+// generation above generationCeiling is the exact-successor arm of
+// advanceEncryptedBlobAboveCeiling. No stored row, a different stored
 // generation, or no advance all return ErrStaleGeneration and change nothing.
 func (s *Store) UpsertEncryptedBlobExpecting(
 	ctx context.Context,
