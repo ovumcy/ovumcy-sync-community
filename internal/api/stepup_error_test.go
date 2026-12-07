@@ -25,6 +25,8 @@ func TestMapTOTPErrorStepUpRefusals(t *testing.T) {
 		{services.ErrTOTPInvalidCode, http.StatusUnauthorized, "totp_invalid_code"},
 		{services.ErrTOTPReplayed, http.StatusUnauthorized, "totp_replayed"},
 		{services.ErrTOTPNotConfigured, http.StatusServiceUnavailable, "totp_not_configured"},
+		{services.ErrTOTPSecretDecrypt, http.StatusServiceUnavailable, "totp_not_configured"},
+		{services.ErrTOTPSecretEncrypt, http.StatusInternalServerError, "totp_secret_failed"},
 		{services.ErrTOTPNotEnabled, http.StatusConflict, "totp_not_enabled"},
 		{services.ErrTOTPEnrollmentNotStarted, http.StatusConflict, "totp_enrollment_not_started"},
 		{services.ErrTOTPEnrollmentDiscarded, http.StatusConflict, "totp_enrollment_discarded"},

@@ -1106,20 +1106,25 @@ func (s *Store) CreateTOTPChallengeForVerifiedPassword(
 // session in one transaction. The delete must remove exactly one row, so two
 // verifies racing on one challenge yield one session, and a password change
 // or reset that already deleted the account's challenges yields none.
-// ErrNotFound when the challenge is already gone. The account's oldest
-// sessions past maxSessions are revoked in the same transaction.
+// ErrNotFound when the challenge is already gone, or already spent its
+// maxFailedAttempts wrong codes: the delete matches only a challenge still
+// under that ceiling, so an exhausted one whose best-effort burn failed mints
+// nothing. The account's oldest sessions past maxSessions are revoked in the
+// same transaction.
 func (s *Store) ConsumeTOTPChallengeAndCreateSession(
 	ctx context.Context,
 	challengeIDHash string,
 	session models.Session,
 	maxSessions int,
+	maxFailedAttempts int,
 ) error {
 	return s.mintCappedSession(ctx, "consume totp challenge", session, maxSessions, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(
 			ctx,
-			`DELETE FROM totp_challenges WHERE challenge_id_hash = ? AND account_id = ?`,
+			`DELETE FROM totp_challenges WHERE challenge_id_hash = ? AND account_id = ? AND failed_attempts < ?`,
 			challengeIDHash,
 			session.AccountID,
+			maxFailedAttempts,
 		)
 		if err != nil {
 			return fmt.Errorf("consume totp challenge: %w", err)
@@ -1339,6 +1344,13 @@ func (s *Store) StorePendingTOTPSecret(
 	}
 	if affected == 0 {
 		return ErrConflict
+	}
+	// A new secret is a fresh guessing space: its lifetime guess count restarts
+	// in this same transaction, so a new enrollment never inherits an
+	// exhausted count and a failed reset cannot leave the new secret with the
+	// old one's spent budget.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM totp_failure_windows WHERE account_id = ?`, accountID); err != nil {
+		return fmt.Errorf("reset totp failures for pending secret: %w", err) // codecov:ignore -- the UPDATE just ran in this transaction, so failing only this DELETE needs a fake driver (same limitation as the surrounding branches).
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -1650,6 +1662,28 @@ RETURNING failed_attempts`,
 		return false, fmt.Errorf("reserve pending enrollment totp attempt: %w", err)
 	}
 	return attempts <= maxAttempts, nil
+}
+
+// ReleasePendingEnrollmentTOTPAttempt gives one slot of the pending secret's
+// lifetime budget back, for a guess whose code was correct but whose claim the
+// store failed: the attempt checked nothing against the owner. It never moves
+// a count that is empty or already past maxAttempts (a spent budget stays
+// spent).
+func (s *Store) ReleasePendingEnrollmentTOTPAttempt(
+	ctx context.Context,
+	accountID string,
+	maxAttempts int,
+) error {
+	if _, err := s.db.ExecContext(
+		ctx,
+		`UPDATE totp_failure_windows SET failed_attempts = failed_attempts - 1
+		 WHERE account_id = ? AND failed_attempts > 0 AND failed_attempts <= ?`,
+		accountID,
+		maxAttempts,
+	); err != nil {
+		return fmt.Errorf("release pending enrollment totp attempt: %w", err)
+	}
+	return nil
 }
 
 // ResetTOTPFailures clears the account's stored TOTP attempt count (the

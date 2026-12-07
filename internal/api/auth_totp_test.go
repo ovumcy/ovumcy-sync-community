@@ -734,7 +734,7 @@ func loginForTOTPChallengeID(t *testing.T, handler http.Handler) string {
 	return body.TOTPChallenge.ChallengeID
 }
 
-func TestTOTPVerifyAcrossFieldKeyMismatchReturnsSecretFailed(t *testing.T) {
+func TestTOTPVerifyAcrossFieldKeyMismatchFailsClosedWith503(t *testing.T) {
 	store := newTestStore(t, ":memory:")
 
 	keyA := make([]byte, 32)
@@ -776,12 +776,39 @@ func TestTOTPVerifyAcrossFieldKeyMismatchReturnsSecretFailed(t *testing.T) {
 		"/auth/totp/verify",
 		map[string]string{"code": "000000"},
 		token,
-		http.StatusInternalServerError,
+		http.StatusServiceUnavailable,
 	)
 	var body map[string]string
 	decodeResponse(t, resp.Body.Bytes(), &body)
-	if body["error"] != "totp_secret_failed" {
+	if body["error"] != "totp_not_configured" {
 		t.Fatalf("unexpected key-mismatch payload: %#v", body)
+	}
+}
+
+// A wrong (not absent) field key on an enrolled account: the challenge login
+// issued is refused with the same 503 totp_not_configured contract as a
+// missing key, never a 500, and no session is minted.
+func TestTOTPChallengeUnderAWrongFieldKeyFailsClosedWith503(t *testing.T) {
+	store := newTestStore(t, ":memory:")
+	keyA := make([]byte, 32)
+	keyB := make([]byte, 32)
+	for i := range keyA {
+		keyA[i] = byte(i + 1)
+		keyB[i] = byte(i + 101)
+	}
+	serverA := newTestServerWithOptions(t, serverTestOptions{store: store, enableTOTP: true, totpKey: keyA})
+	serverB := newTestServerWithOptions(t, serverTestOptions{store: store, enableTOTP: true, totpKey: keyB})
+
+	secret, step := enrollTOTPForLogin(t, serverA, "wrongkey@example.com", "198.51.100.9:4000")
+	challengeID := loginForChallengeAs(t, serverA, "wrongkey@example.com")
+
+	resp := performJSONRequest(t, serverB, http.MethodPost, "/auth/totp/challenge",
+		map[string]string{"challenge_id": challengeID, "code": security.GenerateTOTPCode(secret, step+1)},
+		"", http.StatusServiceUnavailable)
+	var body map[string]any
+	decodeResponse(t, resp.Body.Bytes(), &body)
+	if body["error"] != "totp_not_configured" || body["session_token"] != nil {
+		t.Fatalf("unexpected wrong-key challenge payload: %#v", body)
 	}
 }
 

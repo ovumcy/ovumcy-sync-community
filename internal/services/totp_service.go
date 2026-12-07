@@ -208,10 +208,10 @@ func (s *TOTPService) StartEnrollment(
 		// codecov:ignore:end
 	}
 
-	// A new secret is a fresh guessing space with its own code window; the
-	// password re-check above is what restarting it costs.
-	s.clearCodeFailures(ctx, accountID)
-
+	// StorePendingTOTPSecret has already cleared the lifetime guess count in
+	// the transaction that stored the new secret: a new secret is a fresh
+	// guessing space, and the password re-check above is what restarting it
+	// costs.
 	return TOTPEnrollmentStart{
 		SecretBase32: security.EncodeTOTPSecretBase32(secret),
 		ProvisioningURI: security.BuildTOTPProvisioningURI(
@@ -305,7 +305,12 @@ func (s *TOTPService) CompleteEnrollment(
 
 	claimed, err := s.store.ClaimTOTPStep(ctx, accountID, account.TOTPSecretEncrypted, step)
 	if err != nil {
-		return "", err // codecov:ignore -- FindAccountByID above already touches "accounts" as this function's first store call, so isolating a second, later accounts-table failure here needs a fake driver.
+		// A correct code the store failed to claim is not a spent guess: give
+		// back the rolling slot and the pending secret's lifetime slot, so a
+		// store fault cannot walk the secret toward its discard.
+		budget.limiter.refund(reservation)
+		_ = s.store.ReleasePendingEnrollmentTOTPAttempt(ctx, accountID, maxPendingEnrollmentAttempts)
+		return "", err
 	}
 	if !claimed {
 		s.observeEnrollmentCompletion("replayed")
@@ -347,7 +352,7 @@ func (s *TOTPService) CompleteEnrollment(
 
 	// A new secret is a fresh guessing space; a budget spent against the
 	// previous one must not lock the owner out of the first login.
-	budget.succeedInSession()
+	budget.succeedInSession(reservation)
 	s.clearAccountBudgets(ctx, accountID)
 	s.clearCodeFailures(ctx, accountID)
 
@@ -516,12 +521,14 @@ func (s *TOTPService) verifyAccountCodeReserved(ctx context.Context, account mod
 
 	claimed, err := s.store.ClaimTOTPStep(ctx, account.ID, account.TOTPSecretEncrypted, step)
 	if err != nil {
-		return totpReservation{}, err // codecov:ignore -- the caller's FindAccountByID already touched "accounts" in this same call, so isolating a later accounts-table failure here needs a fake driver.
+		// A correct code the store failed to claim is not a spent guess.
+		budget.limiter.refund(reservation)
+		return totpReservation{}, err
 	}
 	if !claimed {
 		return reservation, ErrTOTPReplayed
 	}
-	budget.succeedInSession()
+	budget.succeedInSession(reservation)
 	return totpReservation{}, nil
 }
 
@@ -659,7 +666,9 @@ func (s *TOTPService) VerifyChallenge(
 
 	claimed, err := s.store.ClaimTOTPStep(ctx, account.ID, account.TOTPSecretEncrypted, step)
 	if err != nil {
-		return AuthResult{}, err // codecov:ignore -- the account lookup above already touches "accounts" within this same call, so isolating a second, later accounts-table failure here needs a fake driver.
+		// A correct code the store failed to claim is not a spent guess.
+		budget.limiter.refund(reservation)
+		return AuthResult{}, err
 	}
 	if !claimed {
 		s.observeChallengeCompletion("replayed")
