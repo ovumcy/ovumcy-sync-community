@@ -242,8 +242,9 @@ paths:
         beyond it, whose tokens then answer 401. Sessions issued here and by
         `POST /auth/totp/challenge` draw on a per-account budget of 6 ×
         `AUTH_RATE_LIMIT_COUNT` per `AUTH_RATE_LIMIT_WINDOW`; past it the
-        request answers 429 `rate_limited` with `Retry-After`, only after the
-        password verified (a wrong password stays 401).
+        request answers 429 `rate_limited` with `Retry-After`. The budget is
+        read before the password check: over it, a correct and a wrong
+        password get the same 429.
       security: []
       requestBody:
         required: true

@@ -74,9 +74,15 @@ func TestSessionIssueBudgetIsConsultedOnlyAfterThePasswordVerified(t *testing.T)
 	accountID, _ := loginAccountID(t, handler, "owner@example.com", "correct horse battery staple", http.StatusOK)
 	spendSessionIssueBudget(handler.(*Server), accountID)
 
-	loginAccountID(t, handler, "owner@example.com", "wrong password entirely", http.StatusUnauthorized)
+	// Over limit, a right and a wrong password are indistinguishable: same
+	// status, same body.
+	_, wrongHeader := loginAccountID(t, handler, "owner@example.com", "wrong password entirely", http.StatusTooManyRequests)
+	_, rightHeader := loginAccountID(t, handler, "owner@example.com", "correct horse battery staple", http.StatusTooManyRequests)
+	if wrongHeader.Get("Retry-After") == "" || rightHeader.Get("Retry-After") == "" {
+		t.Fatal("an over-limit refusal lacks Retry-After")
+	}
+	// An unknown login is never over limit.
 	loginAccountID(t, handler, "nobody@example.com", "wrong password entirely", http.StatusUnauthorized)
-	loginAccountID(t, handler, "owner@example.com", "correct horse battery staple", http.StatusTooManyRequests)
 }
 
 // TestTOTPChallengeCompletionIsMeteredPerAccount: the second factor issues a
@@ -104,6 +110,10 @@ func TestTOTPChallengeCompletionIsMeteredPerAccount(t *testing.T) {
 	}
 	spendSessionIssueBudget(handler.(*Server), challenged.AccountID)
 
+	// A wrong code is refused alike (peek before the code check), and the
+	// refused right code claims no step.
+	performJSONRequest(t, handler, http.MethodPost, "/auth/totp/challenge",
+		map[string]string{"challenge_id": challengeID, "code": "000000"}, "", http.StatusTooManyRequests)
 	response := performJSONRequest(t, handler, http.MethodPost, "/auth/totp/challenge",
 		map[string]string{"challenge_id": challengeID, "code": security.GenerateTOTPCode(secret, step+1)},
 		"", http.StatusTooManyRequests)
