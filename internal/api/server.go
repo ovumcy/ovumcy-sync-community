@@ -39,6 +39,7 @@ type Server struct {
 	authLimiter         *security.RateLimiter
 	syncLimiter         *security.RateLimiter
 	sessionReadLimiter  *security.RateLimiter
+	sessionIssueLimiter *security.RateLimiter
 	allowedOrigins      map[string]struct{}
 	allowedHosts        map[string]struct{}
 	registrationOff     bool
@@ -115,6 +116,7 @@ func NewServer(
 		authLimiter:         security.NewRateLimiter(options.AuthRateLimitCount, options.AuthRateLimitWindow),
 		syncLimiter:         security.NewRateLimiter(syncCount, syncWindow),
 		sessionReadLimiter:  security.NewRateLimiter(sessionReadRateLimitCount(syncCount), syncWindow),
+		sessionIssueLimiter: security.NewRateLimiter(sessionIssueRateLimitCount(options.AuthRateLimitCount), options.AuthRateLimitWindow),
 		allowedOrigins:      originSet,
 		allowedHosts:        parseAllowedHosts(options.AllowedHosts),
 		registrationOff:     options.RegistrationDisabled,
@@ -131,6 +133,11 @@ func NewServer(
 	// extra counters.
 	if totp != nil && metrics != nil {
 		totp.AttachMetricsObserver(metrics)
+	}
+	// The per-account session-issue budget runs inside the service, after the
+	// password (or TOTP challenge) verified and before the session insert.
+	if auth != nil {
+		auth.SetSessionIssueGate(server.sessionIssueGate)
 	}
 	server.routes()
 	return server
@@ -564,6 +571,8 @@ func (s *Server) handleLogin(writer http.ResponseWriter, request *http.Request) 
 		switch {
 		case errors.Is(err, services.ErrInvalidCredentials):
 			writeError(writer, http.StatusUnauthorized, "invalid_credentials")
+		case errors.Is(err, services.ErrSessionIssueLimited):
+			writeSessionIssueLimited(writer, err)
 		case errors.Is(err, services.ErrTOTPNotConfigured):
 			// An enrolled 2FA account on a server whose field encryption key is
 			// no longer configured: fail closed instead of issuing a
@@ -844,6 +853,8 @@ func (s *Server) handleTOTPChallenge(writer http.ResponseWriter, request *http.R
 func mapTOTPError(writer http.ResponseWriter, err error) {
 	var locked *services.TOTPLockedError
 	switch {
+	case errors.Is(err, services.ErrSessionIssueLimited):
+		writeSessionIssueLimited(writer, err)
 	case errors.As(err, &locked):
 		// Same 429 shape as allowUnderLimiter, with Retry-After set to the
 		// end of the spent TOTP budget's window.
@@ -1817,6 +1828,48 @@ func (s *Server) allowRemoveDeviceRequestForAccount(
 // between screens as fast as a person can flip does not approach it; a runaway
 // loop hits it immediately.
 const sessionReadRateLimitMultiplier = 30
+
+// sessionIssueRateLimitMultiplier scales AUTH_RATE_LIMIT_COUNT into the
+// per-account budget of sessions a password login or TOTP-challenge completion
+// may issue per AUTH_RATE_LIMIT_WINDOW. A successful sign-in refunds the
+// per-IP and identifier slots, so without this ceiling a holder of the
+// password could loop cost-12 bcrypt compares and session writes bounded only
+// by concurrency. At the 5-per-15-minutes default it is 30 sessions per 15
+// minutes per account: well above an owner re-signing in on several devices
+// (MAX_SESSIONS_PER_ACCOUNT defaults to 10), while a runaway loop hits it at
+// once. Derived from the auth knob, never an env var of its own.
+const sessionIssueRateLimitMultiplier = 6
+
+func sessionIssueRateLimitCount(authRateLimitCount int) int {
+	if authRateLimitCount <= 0 || authRateLimitCount > math.MaxInt/sessionIssueRateLimitMultiplier {
+		return authRateLimitCount
+	}
+	return authRateLimitCount * sessionIssueRateLimitMultiplier
+}
+
+// sessionIssueGate charges one issued session to the account's bucket. The
+// service calls it only after the credentials verified, so a refusal is
+// visible only to someone who holds them. The managed bridge mint never
+// calls it.
+func (s *Server) sessionIssueGate(accountID string) (time.Duration, bool) {
+	slot, ok := s.sessionIssueLimiter.Reserve("session_issue:" + accountID)
+	if ok {
+		return 0, true
+	}
+	return s.sessionIssueLimiter.RetryAfter(slot), false
+}
+
+// writeSessionIssueLimited answers the same 429 shape as allowUnderLimiter,
+// with Retry-After set to the end of the spent session-issue window.
+func writeSessionIssueLimited(writer http.ResponseWriter, err error) {
+	var limited *services.SessionIssueLimitedError
+	seconds := int64(1)
+	if errors.As(err, &limited) {
+		seconds = max(int64(math.Ceil(limited.RetryAfter.Seconds())), 1)
+	}
+	writer.Header().Set("Retry-After", fmt.Sprint(seconds))
+	writeError(writer, http.StatusTooManyRequests, "rate_limited")
+}
 
 // sessionReadRateLimitCount derives the read budget, leaving a non-positive or
 // overflow-prone configured count untouched: a silently negative product would

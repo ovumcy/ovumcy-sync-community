@@ -239,7 +239,11 @@ paths:
         The caller must then complete `POST /auth/totp/challenge`.
         A session minted past `MAX_SESSIONS_PER_ACCOUNT` (default the larger
         of 10 and twice `MAX_DEVICES`) revokes the account's oldest sessions
-        beyond it, whose tokens then answer 401.
+        beyond it, whose tokens then answer 401. Sessions issued here and by
+        `POST /auth/totp/challenge` draw on a per-account budget of 6 ×
+        `AUTH_RATE_LIMIT_COUNT` per `AUTH_RATE_LIMIT_WINDOW`; past it the
+        request answers 429 `rate_limited` with `Retry-After`, only after the
+        password verified (a wrong password stays 401).
       security: []
       requestBody:
         required: true
@@ -788,7 +792,10 @@ paths:
         the caller's client bucket. The sign-in budget is separate from the
         step-up budget the session-authenticated TOTP routes draw (5 per
         15 minutes per client and per account, cleared by a success), so a
-        spent sign-in budget does not block the owner's session.
+        spent sign-in budget does not block the owner's session. The session
+        it issues also draws on the per-account session-issue budget described
+        on `POST /auth/login`: once that is spent, 429 `rate_limited` with
+        `Retry-After`.
       security: []
       requestBody:
         required: true
