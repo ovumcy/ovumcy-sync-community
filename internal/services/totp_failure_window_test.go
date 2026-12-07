@@ -138,6 +138,16 @@ func TestSignInTOTPBudgetIsKeyedByClientAndAccount(t *testing.T) {
 		t.Fatalf("the client's own account must have its own budget: %v", err)
 	}
 	ownBudget.succeedSignIn(ownReservation)
+	// The reserve below is also refused by the pooled account bucket, which a
+	// success never forgives, so it cannot tell a forgiven client bucket from a
+	// kept one: read the client bucket this client spent on accountID directly.
+	spentClientKey, _ := totpBudgetKeys(totpPurposeSignIn, clientKeyFrom(fromClient("203.0.113.7")), accountID)
+	totp.attempts.mu.Lock()
+	spent := totp.attempts.entries[spentClientKey].count
+	totp.attempts.mu.Unlock()
+	if spent != maxTOTPAttempts {
+		t.Fatalf("a success on another account changed this account's client bucket: count %d, want %d", spent, maxTOTPAttempts)
+	}
 	if _, err := totp.budget(fromClient("203.0.113.7"), totpPurposeSignIn, accountID).reserve(start); !errors.Is(err, ErrTOTPLocked) {
 		t.Fatalf("a success on another account forgave this account's failures: %v", err)
 	}
