@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
@@ -273,8 +274,9 @@ func (s *Server) hostAllowed(hostHeader string) bool {
 		return true
 	}
 	host := hostHeader
-	if name, _, err := net.SplitHostPort(host); err == nil {
-		host = name
+	port := ""
+	if name, p, err := net.SplitHostPort(host); err == nil {
+		host, port = name, p
 	} else if inner, ok := strings.CutPrefix(host, "["); ok {
 		host = strings.TrimSuffix(inner, "]")
 	}
@@ -292,8 +294,16 @@ func (s *Server) hostAllowed(hostHeader string) bool {
 	if name == "localhost" {
 		return true
 	}
-	_, ok := s.allowedHosts[name]
-	return ok
+	// A bare entry admits the name on any port; a "name:port" entry only that
+	// port, written as the client sent it (a default port is not sent).
+	if _, ok := s.allowedHosts[name]; ok {
+		return true
+	}
+	if port != "" {
+		_, ok := s.allowedHosts[name+":"+port]
+		return ok
+	}
+	return false
 }
 
 // parseAllowedHosts returns nil (no check) only for an empty list: a list
@@ -305,8 +315,8 @@ func parseAllowedHosts(values []string) map[string]struct{} {
 	result := make(map[string]struct{}, len(values))
 	for _, value := range values {
 		// Validated by config.Validate at startup, as for the proxy CIDRs.
-		if name, err := config.ParseAllowedHost(value); err == nil {
-			result[name] = struct{}{}
+		if key, err := config.ParseAllowedHostEntry(value); err == nil {
+			result[key] = struct{}{}
 		}
 	}
 	return result
@@ -881,6 +891,13 @@ func mapTOTPError(writer http.ResponseWriter, err error) {
 		// FIELD_ENCRYPTION_KEY, or a swapped row): the same fail-closed 503 as
 		// a missing key, not a server fault.
 		writeError(writer, http.StatusServiceUnavailable, "totp_not_configured")
+	case errors.Is(err, services.ErrManagedAccountDeleteViaBridge):
+		// The handler refuses a managed session first; the service answers the
+		// same refusal, and a 500 for it would read as a server fault.
+		writeError(writer, http.StatusForbidden, "managed_account_delete_via_bridge")
+	case errors.Is(err, services.ErrManagedStepUp):
+		// A managed account has no password to confirm: a refusal, not a fault.
+		writeError(writer, http.StatusForbidden, "managed_account_step_up")
 	case errors.Is(err, services.ErrTOTPSecretEncrypt):
 		writeError(writer, http.StatusInternalServerError, "totp_secret_failed")
 	case errors.Is(err, services.ErrUnauthorized):
@@ -1712,8 +1729,12 @@ func (s *Server) withManagedBridge(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 
+		// Compare fixed-length digests: ConstantTimeCompare returns at once on
+		// unequal lengths, which would leak the configured token's length.
 		token := bearerTokenFromRequest(request)
-		if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(s.managedBridgeToken)) != 1 {
+		presented := sha256.Sum256([]byte(token))
+		configured := sha256.Sum256([]byte(s.managedBridgeToken))
+		if subtle.ConstantTimeCompare(presented[:], configured[:]) != 1 || token == "" {
 			writeError(writer, http.StatusUnauthorized, "unauthorized")
 			return
 		}

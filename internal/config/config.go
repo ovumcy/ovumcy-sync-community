@@ -26,6 +26,18 @@ const MinMetricsBearerTokenBytes = 32
 // the account within one sweep of the lapse signal.
 const MinLapsedAccountGracePeriod = 24 * time.Hour
 
+// MaxBlobBytesCeiling is the largest MAX_BLOB_BYTES accepted (64 MiB). A
+// blob transfer peaks near 7x its size in heap and four run at once, so the
+// ceiling holds blob work near 1.75 GiB; the PUT body cap (base64 of
+// MAX_BLOB_BYTES plus 8 KiB, about 85 MiB at the ceiling) follows from it.
+const MaxBlobBytesCeiling = 64 << 20
+
+// MaxRateLimitWindow is the longest AUTH_RATE_LIMIT_WINDOW and
+// SYNC_RATE_LIMIT_WINDOW accepted. A window typed in the wrong unit ("15m"
+// meant, "15h" or "15000h" typed) would keep every bucket, and the memory
+// behind it, for far longer than any rate limit needs.
+const MaxRateLimitWindow = 24 * time.Hour
+
 type Config struct {
 	BindAddr            string
 	DBPath              string
@@ -200,11 +212,16 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
-	// 0 — explicit or unset — keeps the unbounded drain; only negative values
-	// and parse failures are rejected.
-	lapsedAccountSweepMaxDeletes, err := nonNegativeIntFromEnv("LAPSED_ACCOUNT_SWEEP_MAX_DELETES", 0)
-	if err != nil {
-		return Config{}, err
+	// Unset keeps the unbounded drain (0 in Config). An explicit value must be
+	// a positive cap: "0" reads as "delete nothing" to one operator and
+	// "no cap" to another, and the second reading is the destructive one, so
+	// the ambiguous spelling stops startup instead of picking one.
+	lapsedAccountSweepMaxDeletes := 0
+	if os.Getenv("LAPSED_ACCOUNT_SWEEP_MAX_DELETES") != "" {
+		lapsedAccountSweepMaxDeletes, err = intFromEnv("LAPSED_ACCOUNT_SWEEP_MAX_DELETES", 0)
+		if err != nil {
+			return Config{}, err
+		}
 	}
 
 	expiredRowsSweepInterval, err := durationFromEnv("EXPIRED_ROWS_SWEEP_INTERVAL", 24*time.Hour)
@@ -229,6 +246,13 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	// A set ALLOWED_HOSTS that lists no host (",") would parse to nil, which
+	// the host gate reads as "no allowlist": a typo must not switch it off.
+	allowedHosts := csvListFromEnv("ALLOWED_HOSTS")
+	if os.Getenv("ALLOWED_HOSTS") != "" && len(allowedHosts) == 0 {
+		return Config{}, fmt.Errorf("ALLOWED_HOSTS is set but lists no host; unset it to disable the host check")
+	}
+
 	cfg := Config{
 		BindAddr:                   stringFromEnv("BIND_ADDR", ":8080"),
 		DBPath:                     stringFromEnv("DB_PATH", "./data/ovumcy-sync-community.sqlite"),
@@ -244,7 +268,7 @@ func Load() (Config, error) {
 		MetricsEnabled:             metricsEnabled,
 		MetricsBearerToken:         os.Getenv("METRICS_BEARER_TOKEN"),
 		AllowedOrigins:             csvListFromEnv("ALLOWED_ORIGINS"),
-		AllowedHosts:               csvListFromEnv("ALLOWED_HOSTS"),
+		AllowedHosts:               allowedHosts,
 		TrustedProxyCIDRs:          csvListFromEnv("TRUSTED_PROXY_CIDRS"),
 		RegistrationEnabled:        registrationEnabled,
 		FieldEncryptionKey:         fieldKey,
@@ -304,11 +328,17 @@ func (c Config) Validate() error {
 	if c.MaxBlobBytes <= 0 {
 		return fmt.Errorf("MAX_BLOB_BYTES must be positive")
 	}
+	if c.MaxBlobBytes > MaxBlobBytesCeiling {
+		return fmt.Errorf("MAX_BLOB_BYTES must be at most %d (a transfer peaks near 7x its size in memory)", MaxBlobBytesCeiling)
+	}
 	if c.AuthRateLimitCount <= 0 {
 		return fmt.Errorf("AUTH_RATE_LIMIT_COUNT must be positive")
 	}
 	if c.AuthRateLimitWindow <= 0 {
 		return fmt.Errorf("AUTH_RATE_LIMIT_WINDOW must be positive")
+	}
+	if c.AuthRateLimitWindow > MaxRateLimitWindow {
+		return fmt.Errorf("AUTH_RATE_LIMIT_WINDOW must be at most %s", MaxRateLimitWindow)
 	}
 	if c.MaxSessionsPerAccount < c.MaxDevices {
 		return fmt.Errorf("MAX_SESSIONS_PER_ACCOUNT must be at least MAX_DEVICES")
@@ -318,6 +348,9 @@ func (c Config) Validate() error {
 	}
 	if c.SyncRateLimitWindow <= 0 {
 		return fmt.Errorf("SYNC_RATE_LIMIT_WINDOW must be positive")
+	}
+	if c.SyncRateLimitWindow > MaxRateLimitWindow {
+		return fmt.Errorf("SYNC_RATE_LIMIT_WINDOW must be at most %s", MaxRateLimitWindow)
 	}
 	// The server trims the bridge token and treats empty as "bridge disabled",
 	// so the floor applies to the trimmed value only when it is set.
@@ -343,13 +376,19 @@ func (c Config) Validate() error {
 	if bridge := strings.TrimSpace(c.ManagedBridgeToken); bridge != "" && bridge == strings.TrimSpace(c.MetricsBearerToken) {
 		return fmt.Errorf("MANAGED_BRIDGE_TOKEN and METRICS_BEARER_TOKEN must be different values")
 	}
+	if token := strings.TrimSpace(c.ManagedBridgeToken); token != "" && weakBearerToken(token) {
+		return fmt.Errorf("MANAGED_BRIDGE_TOKEN looks like a placeholder (a repeating pattern or an example word); generate one with `openssl rand -hex 32`")
+	}
+	if token := strings.TrimSpace(c.MetricsBearerToken); token != "" && weakBearerToken(token) {
+		return fmt.Errorf("METRICS_BEARER_TOKEN looks like a placeholder (a repeating pattern or an example word); generate one with `openssl rand -hex 32`")
+	}
 	for _, value := range c.AllowedOrigins {
 		if err := validateAllowedOrigin(value); err != nil {
 			return fmt.Errorf("ALLOWED_ORIGINS entry %q is invalid: %w", value, err)
 		}
 	}
 	for _, value := range c.AllowedHosts {
-		if _, err := ParseAllowedHost(value); err != nil {
+		if _, err := ParseAllowedHostEntry(value); err != nil {
 			return fmt.Errorf("ALLOWED_HOSTS entry %q is invalid: %w", value, err)
 		}
 	}
@@ -370,6 +409,11 @@ func (c Config) Validate() error {
 	// holding the database.
 	if len(c.FieldEncryptionKey) > 0 && allZeroBytes(c.FieldEncryptionKey) {
 		return fmt.Errorf("FIELD_ENCRYPTION_KEY must not be all zero bytes; generate one with `openssl rand -hex 32`")
+	}
+	// A repeating pattern (the example key a script or a copied snippet
+	// carries, "abab…") passes every length check and is public knowledge.
+	if len(c.FieldEncryptionKey) > 0 && hasShortPeriod(c.FieldEncryptionKey) {
+		return fmt.Errorf("FIELD_ENCRYPTION_KEY must not be a repeating pattern (an example or placeholder value); generate one with `openssl rand -hex 32`")
 	}
 
 	return nil
@@ -409,6 +453,60 @@ func validateAllowedOrigin(value string) error {
 
 var errOriginShape = errors.New("must be exactly scheme://host[:port] as a browser sends it: http or https, lower-case host, no default port")
 
+// maxWeakKeyPeriod is the longest repeating block hasShortPeriod treats as a
+// placeholder: the repository's own example key repeats an 8-byte block, and a
+// random key matching any period up to this bound has probability ~256^-24.
+const maxWeakKeyPeriod = 8
+
+// hasShortPeriod reports whether b is one block of at most maxWeakKeyPeriod
+// bytes repeated (a partial last block included).
+func hasShortPeriod(b []byte) bool {
+	for period := 1; period <= maxWeakKeyPeriod && period < len(b); period++ {
+		repeats := true
+		for i := period; i < len(b); i++ {
+			if b[i] != b[i-period] {
+				repeats = false
+				break
+			}
+		}
+		if repeats {
+			return true
+		}
+	}
+	return false
+}
+
+// minBearerTokenDistinctBytes is the fewest distinct byte values a bearer
+// token may carry; `openssl rand -hex 32` carries ~15 of its 16 hex digits.
+const minBearerTokenDistinctBytes = 8
+
+// placeholderTokenMarkers are substrings of the values a template or a
+// copied snippet leaves in a secret slot.
+var placeholderTokenMarkers = []string{"changeme", "change-me", "change_me", "placeholder", "replace-me", "replace_me", "replaceme", "your-token", "your_token", "example"}
+
+// weakBearerToken reports a token that clears the length floor yet is a
+// placeholder: too few distinct bytes ("aaaa…", "abab…") or a marker word.
+func weakBearerToken(token string) bool {
+	var seen [256]bool
+	distinct := 0
+	for i := range len(token) {
+		if !seen[token[i]] {
+			seen[token[i]] = true
+			distinct++
+		}
+	}
+	if distinct < minBearerTokenDistinctBytes {
+		return true
+	}
+	lower := strings.ToLower(token)
+	for _, marker := range placeholderTokenMarkers {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func allZeroBytes(b []byte) bool {
 	for _, v := range b {
 		if v != 0 {
@@ -433,7 +531,8 @@ func boolFromEnv(name string, fallback bool) (bool, error) {
 
 	parsed, err := strconv.ParseBool(value)
 	if err != nil {
-		return false, fmt.Errorf("parse %s: %w", name, err)
+		// The parser's error quotes the raw value: name the variable only.
+		return false, fmt.Errorf("parse %s: not a boolean (true or false)", name)
 	}
 
 	return parsed, nil
@@ -447,7 +546,7 @@ func durationFromEnv(name string, fallback time.Duration) (time.Duration, error)
 
 	parsed, err := time.ParseDuration(value)
 	if err != nil {
-		return 0, fmt.Errorf("parse %s: %w", name, err)
+		return 0, fmt.Errorf("parse %s: not a duration such as 30s, 15m or 24h", name)
 	}
 
 	return parsed, nil
@@ -461,7 +560,7 @@ func intFromEnv(name string, fallback int) (int, error) {
 
 	parsed, err := strconv.Atoi(value)
 	if err != nil {
-		return 0, fmt.Errorf("parse %s: %w", name, err)
+		return 0, fmt.Errorf("parse %s: not an integer", name)
 	}
 	if parsed <= 0 {
 		return 0, fmt.Errorf("%s must be positive", name)
@@ -480,7 +579,7 @@ func nonNegativeIntFromEnv(name string, fallback int) (int, error) {
 
 	parsed, err := strconv.Atoi(value)
 	if err != nil {
-		return 0, fmt.Errorf("parse %s: %w", name, err)
+		return 0, fmt.Errorf("parse %s: not an integer", name)
 	}
 	if parsed < 0 {
 		return 0, fmt.Errorf("%s must not be negative", name)
@@ -634,6 +733,33 @@ func ParseAllowedHost(value string) (string, error) {
 		}
 	}
 	return strings.ToLower(host), nil
+}
+
+// ParseAllowedHostEntry parses one ALLOWED_HOSTS entry: a bare host name
+// (any port is accepted for it) or `name:port` (only that port is accepted).
+// The returned key is the normalized name, with ":port" appended when the
+// entry carries one; a port is 1-65535 without padding or a sign. It is the
+// parser shared by config validation and the API host check.
+func ParseAllowedHostEntry(value string) (string, error) {
+	name, port, hasPort := strings.Cut(strings.Trim(value, " \t\r\n"), ":")
+	parsed, err := ParseAllowedHost(name)
+	if err != nil {
+		return "", err
+	}
+	if !hasPort {
+		return parsed, nil
+	}
+	if !CanonicalPort(port) {
+		return "", fmt.Errorf("port must be a number from 1 to 65535 without padding")
+	}
+	return parsed + ":" + port, nil
+}
+
+// CanonicalPort reports a decimal port 1-65535 written without a sign or
+// leading zero.
+func CanonicalPort(port string) bool {
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535 && strconv.Itoa(n) == port
 }
 
 func isHostNameByte(b byte) bool {

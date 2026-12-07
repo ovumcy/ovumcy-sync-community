@@ -102,8 +102,10 @@ func GenerateTOTPCode(secret []byte, step int64) string {
 // update to prevent replay within the same step's lifetime — see
 // `ClaimTOTPStep` on the DB layer.
 func VerifyTOTPCode(secret []byte, code string, nowUnixSeconds int64) (int64, bool) {
-	trimmed := strings.TrimSpace(code)
-	if len(trimmed) == 0 {
+	// Exact digits only: the code is compared as sent, so padding or an inner
+	// space never verifies. A client strips the spaces authenticator apps
+	// display ("123 456") before sending.
+	if len(code) != totpDigits {
 		return 0, false
 	}
 
@@ -111,7 +113,7 @@ func VerifyTOTPCode(secret []byte, code string, nowUnixSeconds int64) (int64, bo
 	for _, delta := range []int64{0, -1, +1} {
 		step := currentStep + delta
 		candidate := GenerateTOTPCode(secret, step)
-		if subtle.ConstantTimeCompare([]byte(candidate), []byte(trimmed)) == 1 {
+		if subtle.ConstantTimeCompare([]byte(candidate), []byte(code)) == 1 {
 			return step, true
 		}
 	}

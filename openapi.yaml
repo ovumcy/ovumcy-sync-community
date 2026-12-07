@@ -965,7 +965,7 @@ paths:
                 totpReplayed:
                   value: { error: totp_replayed }
         "403":
-          description: The session belongs to a managed account, which is erased only through the managed-bridge purge.
+          description: The session belongs to a managed account, which is erased only through the managed-bridge purge. `managed_account_step_up` is the same refusal when the password step-up itself meets a managed account.
           content:
             application/json:
               schema:
@@ -973,6 +973,8 @@ paths:
               examples:
                 managedAccountDeleteViaBridge:
                   value: { error: managed_account_delete_via_bridge }
+                managedAccountStepUp:
+                  value: { error: managed_account_step_up }
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
         "429":

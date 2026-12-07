@@ -218,6 +218,42 @@ func TestSQLiteDSNAppendsPragmasAfterAnExistingQuery(t *testing.T) {
 	}
 }
 
+// TestOpenRefusesAPathThatSetsAForcedPragma pins that a path's query cannot
+// carry a pragma connectionPragmas forces, in any spelling of the name.
+func TestOpenRefusesAPathThatSetsAForcedPragma(t *testing.T) {
+	dir := t.TempDir()
+	for _, query := range []string{
+		"_pragma=foreign_keys(0)",
+		"_pragma=busy_timeout(0)",
+		"mode=rwc&_pragma=journal_mode(DELETE)",
+		"_pragma=secure_delete(0)",
+		"_pragma=Foreign_Keys(0)",
+		"_pragma=foreign_keys%3D0",
+		"_pragma=%20busy_timeout(1)",
+	} {
+		dbPath := filepath.Join(dir, "sync.sqlite")
+		store, err := Open(dbPath + "?" + query)
+		if err == nil {
+			_ = store.Close()
+			t.Fatalf("Open(%q) succeeded, want a refusal", query)
+		}
+		if !strings.Contains(err.Error(), "pragma") {
+			t.Fatalf("Open(%q) error = %v, want it to name the pragma", query, err)
+		}
+		if _, statErr := os.Stat(dbPath); !os.IsNotExist(statErr) {
+			t.Fatalf("Open(%q) created %s before refusing (stat err %v)", query, dbPath, statErr)
+		}
+	}
+
+	store, err := Open(filepath.Join(dir, "other.sqlite") + "?_pragma=cache_size(-2000)")
+	if err != nil {
+		t.Fatalf("Open with a pragma the server does not force: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+}
+
 // TestOpenRefusesAPathThatSetsTxLock pins that a configured path cannot
 // override connectionPragmas' _txlock=immediate: the driver reads the first
 // _txlock in the DSN, which is the path's own.

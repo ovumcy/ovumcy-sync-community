@@ -30,6 +30,8 @@ func TestMapTOTPErrorStepUpRefusals(t *testing.T) {
 		{services.ErrTOTPNotEnabled, http.StatusConflict, "totp_not_enabled"},
 		{services.ErrTOTPEnrollmentNotStarted, http.StatusConflict, "totp_enrollment_not_started"},
 		{services.ErrTOTPEnrollmentDiscarded, http.StatusConflict, "totp_enrollment_discarded"},
+		{services.ErrManagedAccountDeleteViaBridge, http.StatusForbidden, "managed_account_delete_via_bridge"},
+		{services.ErrManagedStepUp, http.StatusForbidden, "managed_account_step_up"},
 		{errors.New("boom"), http.StatusInternalServerError, "internal_error"},
 	} {
 		recorder := httptest.NewRecorder()
