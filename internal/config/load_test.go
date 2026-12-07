@@ -152,6 +152,37 @@ func TestLoadDerivesTheSessionCapFromMaxDevices(t *testing.T) {
 	}
 }
 
+// TestLoadSessionCapFloorsAtTenWhenTwiceMaxDevicesIsLower picks MAX_DEVICES
+// values where the floor of 10 and twice MAX_DEVICES differ (at 5 they
+// coincide, so the default alone cannot tell them apart): 2 and 3 take the
+// floor, 6 takes the doubled value, and an explicit cap equal to MAX_DEVICES
+// is accepted while one below it is refused.
+func TestLoadSessionCapFloorsAtTenWhenTwiceMaxDevicesIsLower(t *testing.T) {
+	for maxDevices, want := range map[string]int{"2": 10, "3": 10, "5": 10, "6": 12} {
+		clearLoadEnv(t)
+		t.Setenv("MAX_DEVICES", maxDevices)
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("MAX_DEVICES=%s: Load() returned error: %v", maxDevices, err)
+		}
+		if cfg.MaxSessionsPerAccount != want {
+			t.Errorf("MAX_DEVICES=%s: MaxSessionsPerAccount = %d, want %d", maxDevices, cfg.MaxSessionsPerAccount, want)
+		}
+	}
+
+	clearLoadEnv(t)
+	t.Setenv("MAX_DEVICES", "12")
+	t.Setenv("MAX_SESSIONS_PER_ACCOUNT", "12")
+	if cfg, err := Load(); err != nil || cfg.MaxSessionsPerAccount != 12 {
+		t.Fatalf("a cap equal to MAX_DEVICES must load, got %+v err=%v", cfg.MaxSessionsPerAccount, err)
+	}
+	t.Setenv("MAX_SESSIONS_PER_ACCOUNT", "11")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "MAX_SESSIONS_PER_ACCOUNT must be at least MAX_DEVICES") {
+		t.Fatalf("a cap below MAX_DEVICES must be refused, got %v", err)
+	}
+}
+
 func TestLoadAppliesEveryEnvOverride(t *testing.T) {
 	clearLoadEnv(t)
 
