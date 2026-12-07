@@ -1860,7 +1860,7 @@ paths:
                 $ref: "#/components/schemas/BlobResponse"
         "400":
           description: |
-            `invalid_blob`: non-positive schema_version/generation, negative expected_generation, a generation more than 15 minutes ahead of server time (other than the exact successor of a stored generation above that bound, see above), empty ciphertext, ciphertext over `MAX_BLOB_BYTES`, malformed checksum_sha256, or a checksum that does not match the ciphertext. `invalid_ciphertext`: ciphertext_base64 is not valid base64. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`); an oversize request body (over base64(`MAX_BLOB_BYTES`) plus 8 KiB) answers `invalid_json`, while a body inside that cap whose decoded ciphertext is over `MAX_BLOB_BYTES` answers `invalid_blob`.
+            `invalid_blob`: non-positive schema_version/generation, negative expected_generation, a generation more than 15 minutes ahead of server time (other than `expected_generation` + 1 with `expected_generation` itself above that bound — when that is not the stored row the answer is 409 `stale_generation`, see above), empty ciphertext, ciphertext over `MAX_BLOB_BYTES`, malformed checksum_sha256, or a checksum that does not match the ciphertext. `invalid_ciphertext`: ciphertext_base64 is not valid base64. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`); an oversize request body (over base64(`MAX_BLOB_BYTES`) plus 8 KiB) answers `invalid_json`, while a body inside that cap whose decoded ciphertext is over `MAX_BLOB_BYTES` answers `invalid_blob`.
           content:
             application/json:
               schema:
@@ -2509,7 +2509,7 @@ components:
         generation:
           type: integer
           format: int64
-          description: Must be positive, strictly greater than the currently stored generation, and at most 15 minutes (in milliseconds) ahead of server time. A stored generation above that bound (left by an earlier release) does not count; any valid write replaces it.
+          description: Must be positive, strictly greater than the currently stored generation, and at most 15 minutes (in milliseconds) ahead of server time. A stored generation above that bound (left by an earlier release) does not count for a write within the bound, and its exact successor (stored + 1 with `expected_generation` equal to it) is accepted above the bound.
         checksum_sha256:
           type: string
           description: Lowercase hex SHA-256 of the decoded ciphertext; 64 hex characters.
