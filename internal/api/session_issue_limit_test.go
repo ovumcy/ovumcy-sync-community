@@ -145,7 +145,7 @@ func TestTOTPChallengeCompletionIsMeteredPerAccount(t *testing.T) {
 }
 
 // TestSessionIssueBudgetWindowRolls pins the gate itself: a spent bucket
-// refuses with a positive Retry-After and admits again once its window ends.
+// refuses and admits again once its window ends.
 func TestSessionIssueBudgetWindowRolls(t *testing.T) {
 	server := &Server{sessionIssueLimiter: security.NewRateLimiter(2, 80*time.Millisecond)}
 
