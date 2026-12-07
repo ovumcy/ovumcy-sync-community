@@ -27,7 +27,8 @@ METRICS_BEARER_TOKEN="${METRICS_BEARER_TOKEN:-runtime-smoke-metrics-token-32-byt
 # /auth/totp/* instead of the key-absent 503 path; this also guards against the
 # "2FA silently unavailable because the key never reached the container" deploy
 # drift. Ephemeral test value only — never a real key.
-FIELD_ENCRYPTION_KEY="${FIELD_ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
+# Generated per run: startup refuses a repeating-pattern key.
+FIELD_ENCRYPTION_KEY="${FIELD_ENCRYPTION_KEY:-$("$PYTHON" -c 'import secrets; print(secrets.token_hex(32))')}"
 
 cleanup() {
   docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true

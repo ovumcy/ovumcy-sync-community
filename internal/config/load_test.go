@@ -189,7 +189,8 @@ func TestLoadAppliesEveryEnvOverride(t *testing.T) {
 	// A hex string decoding to exactly 32 bytes (the minimum accepted
 	// length): 64 repeated hex digits, obviously-fake and patterned rather
 	// than a realistic-looking secret.
-	fakeHexKey := strings.Repeat("ab", 32)
+	// Not a repeating pattern: Validate refuses those as placeholder keys.
+	fakeHexKey := "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 
 	t.Setenv("BIND_ADDR", "0.0.0.0:9090")
 	t.Setenv("DB_PATH", "/data/custom.sqlite")

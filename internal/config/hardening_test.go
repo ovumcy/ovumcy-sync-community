@@ -55,7 +55,7 @@ func TestValidateAllowedOrigins(t *testing.T) {
 }
 
 func TestValidateRefusesSharedBridgeAndMetricsToken(t *testing.T) {
-	shared := strings.Repeat("s", 40)
+	shared := bridgeTokenFixture
 	cfg := validBase()
 	cfg.MetricsEnabled = true
 	cfg.ManagedBridgeToken = shared
@@ -68,7 +68,7 @@ func TestValidateRefusesSharedBridgeAndMetricsToken(t *testing.T) {
 		t.Fatal("the error must not echo the token")
 	}
 
-	cfg.MetricsBearerToken = strings.Repeat("t", 40)
+	cfg.MetricsBearerToken = metricsTokenFixture
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("distinct tokens must pass, got %v", err)
 	}

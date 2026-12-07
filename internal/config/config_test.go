@@ -397,7 +397,7 @@ func TestValidateRejectsShortMetricsBearerToken(t *testing.T) {
 		t.Fatal("the validation error must not echo the token")
 	}
 
-	cfg.MetricsBearerToken = strings.Repeat("m", MinMetricsBearerTokenBytes)
+	cfg.MetricsBearerToken = metricsTokenFixture
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("expected a %d-byte metrics token and a %s grace period to pass, got %v", MinMetricsBearerTokenBytes, MinLapsedAccountGracePeriod, err)
 	}

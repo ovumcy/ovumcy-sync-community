@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -56,7 +57,7 @@ const readinessCacheTTL = time.Second
 const readinessCheckTimeout = 5 * time.Second
 
 func Open(path string) (*Store, error) {
-	if err := refuseTxLockOverride(path); err != nil {
+	if err := refuseForcedPragmaOverride(path); err != nil {
 		return nil, err
 	}
 	inMemory := isInMemoryPath(path)
@@ -177,21 +178,39 @@ func sqliteDSN(path string) string {
 	return path + "?" + connectionPragmas
 }
 
-// refuseTxLockOverride rejects a path whose own query sets _txlock: the driver
-// reads the first _txlock in the DSN, so the path's value would win over
-// connectionPragmas' immediate and bring back SQLITE_BUSY_SNAPSHOT.
-func refuseTxLockOverride(path string) error {
+// refuseForcedPragmaOverride rejects a path whose own query sets _txlock (the
+// driver reads the first _txlock in the DSN, so the path's value would win
+// over connectionPragmas' immediate and bring back SQLITE_BUSY_SNAPSHOT) or a
+// pragma connectionPragmas forces.
+func refuseForcedPragmaOverride(path string) error {
 	_, query, found := strings.Cut(path, "?")
 	if !found {
 		return nil
 	}
 	// A query the driver cannot parse fails its own "configure sqlite" check.
 	values, err := url.ParseQuery(query)
-	if err == nil && values.Has("_txlock") {
+	if err != nil {
+		return nil
+	}
+	if values.Has("_txlock") {
 		return errors.New("database path must not set _txlock: every transaction takes the write lock at begin")
+	}
+	for _, pragma := range values["_pragma"] {
+		name := strings.ToLower(strings.TrimSpace(pragma))
+		if end := strings.IndexAny(name, "(= "); end >= 0 {
+			name = strings.TrimSpace(name[:end])
+		}
+		if slices.Contains(forcedPragmaNames, name) {
+			return fmt.Errorf("database path must not set the %s pragma: the server forces it on every connection", name)
+		}
 	}
 	return nil
 }
+
+// forcedPragmaNames are the pragmas connectionPragmas sets; a path's own
+// _pragma for one of them would run beside the forced value on every
+// connection and could weaken it.
+var forcedPragmaNames = []string{"busy_timeout", "foreign_keys", "journal_mode", "secure_delete"}
 
 func (s *Store) Close() error {
 	defer s.forgetReadiness()

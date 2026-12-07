@@ -109,6 +109,23 @@ func TestVerifyTOTPCodeRejectsEmpty(t *testing.T) {
 	}
 }
 
+// The code is compared exactly as sent: surrounding or inner whitespace never
+// verifies, though the bare digits at the same step do.
+func TestVerifyTOTPCodeRequiresExactDigits(t *testing.T) {
+	secret := []byte("12345678901234567890")
+	now := int64(1234567890)
+	code := GenerateTOTPCode(secret, now/TOTPStepSeconds)
+
+	if _, ok := VerifyTOTPCode(secret, code, now); !ok {
+		t.Fatal("the exact code must verify")
+	}
+	for _, padded := range []string{" " + code, code + " ", code + "\n", "\t" + code, code[:3] + " " + code[3:], code + "0", code[:5]} {
+		if _, ok := VerifyTOTPCode(secret, padded, now); ok {
+			t.Fatalf("a code sent as %q must not verify", padded)
+		}
+	}
+}
+
 func TestBuildTOTPProvisioningURIIncludesSecretAndIssuer(t *testing.T) {
 	secret := []byte("12345678901234567890")
 	uri := BuildTOTPProvisioningURI(secret, "Ovumcy", "owner@example.com")

@@ -102,6 +102,28 @@ v0.3.0 is the last release before a long run of hardening; the full list is in
 6. **Rollback.** An image-only rollback to v0.3.0 is not safe (next section): keep the backup you
    took before `migrate`.
 
+## Startup refusals added after v0.4.0
+
+These values used to be accepted and now stop startup (every command, `migrate` included), naming
+the variable and never its value. Check them before pulling the new image:
+
+- `LAPSED_ACCOUNT_SWEEP_MAX_DELETES=0`: unset the variable for no cap, or give a positive number.
+- `AUTH_RATE_LIMIT_WINDOW` / `SYNC_RATE_LIMIT_WINDOW` above `24h`.
+- `MAX_BLOB_BYTES` above `67108864` (64 MiB).
+- `ALLOWED_HOSTS` set to a value that lists no host (`,`): list the names, or unset it.
+- `DB_PATH` with a query that sets `foreign_keys`, `busy_timeout`, `journal_mode` or
+  `secure_delete` through `_pragma` (the server forces them on every connection).
+- `FIELD_ENCRYPTION_KEY` that is a short repeating pattern (such as an example key copied from a
+  snippet): generate one with `openssl rand -hex 32`. Changing the key makes already-enrolled TOTP
+  secrets unreadable, so an account that enrolled under such a key must disable 2FA first, or
+  re-enroll after the key is replaced.
+- `MANAGED_BRIDGE_TOKEN` / `METRICS_BEARER_TOKEN` with fewer than 8 distinct characters or a
+  placeholder word (`changeme`, `example`, `placeholder`, `replace-me`).
+
+Behavior changes in the same release: a TOTP code is compared exactly as sent (6 digits, no
+surrounding or inner spaces), and a `managed` session's step-up refusal answers
+`403 managed_account_step_up` instead of `500`.
+
 ## Rollback limits
 
 - Migrations are forward-only; there are no down-migrations.
