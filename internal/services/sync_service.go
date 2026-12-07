@@ -150,24 +150,6 @@ func (s *SyncService) CapabilitiesForAccount(account models.Account) models.Capa
 	return s.Capabilities()
 }
 
-func (s *SyncService) AttachDevice(
-	ctx context.Context,
-	accountID string,
-	deviceID string,
-	deviceLabel string,
-) (models.Device, error) {
-	device, err := s.newDeviceRow(accountID, deviceID, deviceLabel)
-	if err != nil {
-		return models.Device{}, err
-	}
-	// Atomic ceiling in the repository: the WHERE sub-select rejects an
-	// attach that would exceed maxDevices in the same statement that
-	// inserts, so we don't count-then-write here. Concurrent attaches that
-	// all read the same count would otherwise each add a row and push the
-	// account past its limit.
-	return mapAttachError(s.store.UpsertDevice(ctx, device, s.maxDevices))
-}
-
 // AttachDeviceForSession attaches the device and binds the calling session to
 // it, so removing the device later revokes that session. One device per
 // session: a session already bound to a different device gets
