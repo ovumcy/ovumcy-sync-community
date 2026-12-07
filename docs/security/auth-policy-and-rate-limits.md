@@ -58,6 +58,7 @@ authenticated account id; **login** is the lowercased, trimmed login from the re
 | `PUT /sync/recovery-key` | session + current password (+ TOTP code if enrolled); session alone when the package equals the stored one (no write, no step-up bucket); a managed session stores only a first package, with no password and no step-up bucket | sync, account | 10/min | 8 KiB |
 | `GET /sync/blob` | session | sync, account | 10/min | none |
 | `PUT /sync/blob` | session | sync, account | 10/min | base64 of `MAX_BLOB_BYTES` plus 8 KiB: 22377816 bytes at the default (`encodedBlobRequestLimit`) |
+| `PUT /sync/rekey` | session + current password (+ TOTP code if enrolled) when the package differs from the stored one; session alone when it equals the stored one (no step-up bucket); a managed session stores only a first package | sync, account (its own bucket, `/sync/rekey:<account>`) | 10/min | base64 of `MAX_BLOB_BYTES` plus 16 KiB: 22386008 bytes at the default |
 | `POST /managed/session` | `MANAGED_BRIDGE_TOKEN` bearer; 503 if unset | none (deliberate) | unlimited | 4 KiB |
 | `DELETE /managed/accounts/{account_id}` | `MANAGED_BRIDGE_TOKEN` bearer | none (deliberate) | unlimited | none |
 | `POST /managed/accounts/{account_id}/premium` | `MANAGED_BRIDGE_TOKEN` bearer | none (deliberate) | unlimited | 4 KiB |
@@ -87,6 +88,11 @@ Notes on the table:
   failed lookups stay charged and callers sharing an address are not throttled by each other's traffic.
   A request the handler answers 429 (its per-account budget spent) re-charges the slot, so a session
   over its budget stops at the IP gate instead of paying for a session lookup on every retry.
+- `PUT /sync/blob`, `GET /sync/blob` and `PUT /sync/rekey` also share a server-wide limit of 4 concurrent
+  transfers, and one transfer at a time per account, taken after the route's own limiter. An account's
+  second transfer while its first is in progress or waiting, and any transfer still waiting for a slot after
+  at most 2 s, answers `503 blob_transfer_busy` with `Retry-After` (at least 2 s). The refusal is metered
+  like any other request by the route's per-account bucket.
 - The body is decoded strictly: unknown fields and trailing data are `400 invalid_json`, as is any body over
   the cap.
 - Raising `AUTH_RATE_LIMIT_*` moves every credential bucket (the step-up bucket included); raising `SYNC_RATE_LIMIT_*` moves the sync buckets and the read budget, which has no

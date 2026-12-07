@@ -84,6 +84,9 @@ is the only place the layers are wired together.
    keys, the account id for per-account keys; see the policy document for each route's limiter and key),
    then the body cap and strict JSON decode (unknown fields and trailing data are rejected, `decodeJSON`).
    Because `withAuth` runs first, per-account limiting applies only to callers holding a valid session.
+   The three blob-carrying routes (`PUT` / `GET /sync/blob` and `PUT /sync/rekey`, which writes the
+   recovery-key package and the blob in one transaction) then take one of four server-wide transfer slots,
+   one transfer per account, before reading the body; a refused one answers `503 blob_transfer_busy`.
 5. The handler calls one service method; the service applies the rules and calls the store; the store
    scopes every query by account (and device where relevant).
 6. Errors are mapped to stable JSON keys (`{"error": "<key>"}`) in the api layer only.

@@ -113,13 +113,13 @@ go run ./cmd/ovumcy-sync-community serve
 | `AUTH_RATE_LIMIT_COUNT` | `5` | Requests per window, per route, on the credential routes: anonymous auth routes count per client IP, authenticated credential routes (password change, recovery-code regeneration, TOTP, account deletion, and the shared step-up bucket) per account, and `POST /auth/login` also per login identifier across all IPs |
 | `AUTH_RATE_LIMIT_WINDOW` | `15m` | Credential rate-limit window |
 | `MAX_SESSIONS_PER_ACCOUNT` | larger of `10` and 2 × `MAX_DEVICES` | Live sessions per account. A sign-in (login, TOTP challenge, managed-bridge session) past it revokes the account's oldest sessions beyond it, whose tokens then answer `401`. Must be at least `MAX_DEVICES` |
-| `SYNC_RATE_LIMIT_COUNT` | `10` | Requests per window, per route and account, on `/sync/devices`, `/sync/recovery-key` and `/sync/blob`. `GET /auth/session`, `GET /sync/capabilities`, and `GET /sync/devices` get 30× this, per account |
+| `SYNC_RATE_LIMIT_COUNT` | `10` | Requests per window, per route and account, on `/sync/devices`, `/sync/recovery-key`, `/sync/blob` and `/sync/rekey`. `GET /auth/session`, `GET /sync/capabilities`, and `GET /sync/devices` get 30× this, per account |
 | `SYNC_RATE_LIMIT_WINDOW` | `1m` | Sync rate-limit window |
 | `METRICS_ENABLED` | `false` | Enables `GET /metrics` |
 | `METRICS_BEARER_TOKEN` | _(unset)_ | Bearer token for `/metrics` (at least 32 bytes); required when `METRICS_ENABLED=true`, rejected otherwise |
 | `MANAGED_BRIDGE_TOKEN` | _(unset)_ | Enables the managed-bridge endpoints (leave unset for community use) |
 | `ALLOWED_ORIGINS` | _(empty)_ | Explicit CORS allowlist for browser clients; each entry exactly `scheme://host[:port]` as a browser sends it, or startup stops |
-| `ALLOWED_HOSTS` | _(empty: any host)_ | Host names the server answers for; any other `Host` gets 403 (DNS-rebinding guard). IP literals and `localhost` always pass |
+| `ALLOWED_HOSTS` | _(empty: any host)_ | Host names the server answers for; any other `Host` gets 403 (DNS-rebinding guard). IP literals and `localhost` always pass. An entry that is not a bare host name (scheme, port, path, wildcard, empty label, non-ASCII) stops startup |
 | `TRUSTED_PROXY_CIDRS` | _(unset)_ | Reverse-proxy CIDRs whose forwarded client IP is trusted for rate limiting; a public range wider than an IPv4 /12 or an IPv6 /32 fails startup (private, loopback, CGNAT and link-local ranges may be as wide as the range itself) |
 | `FIELD_ENCRYPTION_KEY` | _(unset)_ | Hex key (≥32 bytes / 64 hex chars, not all zero) that enables the optional TOTP surface |
 | `TOTP_ISSUER` | `ovumcy-sync-community` | Issuer label embedded in `otpauth://` provisioning URIs |
@@ -147,6 +147,7 @@ TOTP endpoints stay inactive (`503 totp_not_configured`) until `FIELD_ENCRYPTION
 - `POST /sync/devices` (auth) attach · `GET /sync/devices` (auth) list · `DELETE /sync/devices/{device_id}` (auth) remove
 - `GET /sync/recovery-key` · `PUT /sync/recovery-key`
 - `GET /sync/blob` · `PUT /sync/blob`
+- `PUT /sync/rekey` (auth) writes the recovery-key package and the blob in one transaction; `expected_generation` is required (`0` = no blob stored yet), a differing package needs the current password (and the TOTP code when enrolled); advertised as `atomic_rekey` in `GET /sync/capabilities`
 
 </details>
 

@@ -1,8 +1,8 @@
 # Logging
 
 The server logs with the standard library `log` package to stderr. There are no request or access
-logs and no structured logging. Every log call is in `cmd/ovumcy-sync-community/main.go` or
-`internal/api/server.go`. Related: [threat-model.md](threat-model.md),
+logs and no structured logging. Every log call is in `cmd/ovumcy-sync-community/main.go`,
+`internal/api/server.go`, `internal/db/repositories.go` or `internal/services/auth_service.go`. Related: [threat-model.md](threat-model.md),
 [data-handling.md](data-handling.md).
 
 ## What is logged
@@ -14,6 +14,9 @@ logs and no structured logging. Every log call is in `cmd/ovumcy-sync-community/
 | Fatal startup error | The configuration or startup error | `main.go` |
 | Lapsed-account sweep | Counts examined and deleted; one `account_id=<id>` line per deleted account; the sweep error, if any; a notice when the in-process sweep is disabled | `main.go` |
 | Expired-rows sweep | Counts of deleted sessions, password reset tokens and TOTP challenges; the sweep error, if any; a notice when disabled | `main.go` |
+| Shutdown | A notice when in-flight requests were not drained in time, with the error | `main.go` |
+| WAL checkpoint after account erase | The error's type, or a notice that a concurrent connection blocked the checkpoint | `Store.CheckpointAfterErase`, `internal/db/repositories.go` |
+| Session touch failure | The error's type, never its text | `internal/services/auth_service.go` |
 | Recovered handler panic | Method, path, panic type and length, stack trace | `serveWithPanicRecovery`, `internal/api/server.go` |
 
 Account ids are random identifiers, not logins. Sweep entries report counts and ids, never row

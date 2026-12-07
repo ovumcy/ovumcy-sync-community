@@ -43,7 +43,7 @@ Put nginx and the app on one Docker network and mount the config and certificate
 ```yaml
 services:
   nginx:
-    image: nginx:stable
+    image: nginx:<version>@sha256:<digest>
     ports: ["80:80", "443:443"]
     volumes:
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
@@ -51,13 +51,18 @@ services:
     depends_on: [ovumcy-sync-community]
 ```
 
+Pin the image as `tag@sha256:digest`, like the Caddy and Traefik overrides: a floating tag such as
+`nginx:stable` changes under you on the next pull. Resolve the current stable release to a tag and a
+digest with `docker buildx imagetools inspect nginx:stable`, put both in the file, and move them
+together when you upgrade.
+
 Validate before reloading:
 
 ```bash
 docker run --rm \
   -v "$PWD/nginx.conf:/etc/nginx/conf.d/default.conf:ro" \
   --add-host ovumcy-sync-community:127.0.0.1 \
-  nginx:stable nginx -t
+  nginx:<version>@sha256:<digest> nginx -t
 ```
 
 (That check also needs the certificate files at the configured paths.)

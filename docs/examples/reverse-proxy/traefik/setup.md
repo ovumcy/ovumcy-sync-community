@@ -12,8 +12,12 @@ real client address upstream, limits request bodies, and answers `/metrics` and 
 export SYNC_HOST=sync.example.com
 export ACME_EMAIL=ops@example.com
 docker compose -f docker-compose.yml -f docs/examples/reverse-proxy/traefik/docker-compose.traefik.yml config --quiet
+docker compose -f docker-compose.yml -f docs/examples/reverse-proxy/traefik/docker-compose.traefik.yml run --rm ovumcy-sync-community migrate
 docker compose -f docker-compose.yml -f docs/examples/reverse-proxy/traefik/docker-compose.traefik.yml up -d
 ```
+
+`serve` refuses to start on a database whose schema is not initialized, so `migrate` runs once first
+(and after every upgrade, following a backup; see [self-hosting.md](../../../self-hosting.md)).
 
 The override drops the base file's `127.0.0.1:8080` host mapping (`ports: !reset []`, Docker Compose
 2.24.4 or newer), so the proxy is the only entry point.
