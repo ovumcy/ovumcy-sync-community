@@ -59,7 +59,7 @@ func (s *SyncService) Rekey(
 		if err := validateRecoveryKeyPackage(recoveryKeyPackage); err != nil {
 			return models.RecoveryKeyPackage{}, models.EncryptedBlob{}, err
 		}
-		blob, ceiling, err := s.validatedBlob(accountID, input.Blob)
+		blob, ceiling, err := s.validatedBlob(accountID, input.Blob, input.ExpectedGeneration)
 		if err != nil {
 			return models.RecoveryKeyPackage{}, models.EncryptedBlob{}, err
 		}
@@ -77,7 +77,7 @@ func (s *SyncService) Rekey(
 		return s.writeRekey(ctx, recoveryKeyPackage, blob, guard, ceiling, *input.ExpectedGeneration)
 	}
 
-	blob, ceiling, err := s.validatedBlob(accountID, input.Blob)
+	blob, ceiling, err := s.validatedBlob(accountID, input.Blob, input.ExpectedGeneration)
 	if err != nil {
 		return models.RecoveryKeyPackage{}, models.EncryptedBlob{}, err
 	}
@@ -116,6 +116,8 @@ func (s *SyncService) writeRekey(
 		switch {
 		case errors.Is(err, db.ErrStaleGeneration):
 			err = ErrStaleGeneration
+		case errors.Is(err, db.ErrGenerationOutOfRange):
+			err = ErrInvalidBlob
 		case errors.Is(err, db.ErrRecoveryKeyChanged):
 			err = ErrRecoveryKeyChanged
 		case guard.Mode == db.RekeyFirstManaged && errors.Is(err, db.ErrConflict):

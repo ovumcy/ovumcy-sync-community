@@ -116,32 +116,34 @@ func (s *SyncService) AttachTOTPCodeVerifier(verifier TOTPCodeVerifier) {
 
 func (s *SyncService) Capabilities() models.CapabilityDocument {
 	return models.CapabilityDocument{
-		Mode:              "self_hosted",
-		SyncEnabled:       true,
-		PremiumActive:     false,
-		RecoverySupported: true,
-		PushSupported:     false,
-		PortalSupported:   false,
-		AdvancedInsights:  false,
-		MaxDevices:        s.maxDevices,
-		MaxBlobBytes:      int64(s.maxBlobBytes),
-		AtomicRekey:       true,
+		Mode:               "self_hosted",
+		SyncEnabled:        true,
+		PremiumActive:      false,
+		RecoverySupported:  true,
+		PushSupported:      false,
+		PortalSupported:    false,
+		AdvancedInsights:   false,
+		MaxDevices:         s.maxDevices,
+		MaxBlobBytes:       int64(s.maxBlobBytes),
+		AtomicRekey:        true,
+		BlobCreateIfAbsent: true,
 	}
 }
 
 func (s *SyncService) CapabilitiesForAccount(account models.Account) models.CapabilityDocument {
 	if account.Mode == "managed" {
 		return models.CapabilityDocument{
-			Mode:              "managed",
-			SyncEnabled:       account.PremiumActive,
-			PremiumActive:     account.PremiumActive,
-			RecoverySupported: true,
-			PushSupported:     false,
-			PortalSupported:   false,
-			AdvancedInsights:  false,
-			MaxDevices:        s.maxDevices,
-			MaxBlobBytes:      int64(s.maxBlobBytes),
-			AtomicRekey:       true,
+			Mode:               "managed",
+			SyncEnabled:        account.PremiumActive,
+			PremiumActive:      account.PremiumActive,
+			RecoverySupported:  true,
+			PushSupported:      false,
+			PortalSupported:    false,
+			AdvancedInsights:   false,
+			MaxDevices:         s.maxDevices,
+			MaxBlobBytes:       int64(s.maxBlobBytes),
+			AtomicRekey:        true,
+			BlobCreateIfAbsent: true,
 		}
 	}
 
@@ -290,10 +292,10 @@ func (s *SyncService) PutBlob(
 	sessionTokenHash string,
 	input PutBlobInput,
 ) (models.EncryptedBlob, error) {
-	if input.ExpectedGeneration != nil && *input.ExpectedGeneration <= 0 {
+	if input.ExpectedGeneration != nil && *input.ExpectedGeneration < 0 {
 		return models.EncryptedBlob{}, ErrInvalidBlob
 	}
-	blob, ceiling, err := s.validatedBlob(accountID, input)
+	blob, ceiling, err := s.validatedBlob(accountID, input, input.ExpectedGeneration)
 	if err != nil {
 		return models.EncryptedBlob{}, err
 	}
@@ -302,12 +304,16 @@ func (s *SyncService) PutBlob(
 	// encrypted_blobs.generation guard rejects concurrent writers that
 	// passed the same baseline, so we don't read-then-write here; an
 	// expected generation joins the same statement's predicate. A stored
-	// generation above ceiling (pre-upgrade) is replaced by any valid write.
+	// generation above ceiling (pre-upgrade) is replaced by any valid write,
+	// or advanced by exactly one under a matching expected generation; an
+	// expected generation of 0 inserts only while no blob is stored.
 	stored, err := s.store.UpsertEncryptedBlobExpecting(ctx, sessionTokenHash, ceiling, blob, input.ExpectedGeneration)
 	if err != nil {
 		switch {
 		case errors.Is(err, db.ErrStaleGeneration):
 			return models.EncryptedBlob{}, ErrStaleGeneration
+		case errors.Is(err, db.ErrGenerationOutOfRange):
+			return models.EncryptedBlob{}, ErrInvalidBlob
 		case errors.Is(err, db.ErrSessionRevoked), errors.Is(err, db.ErrNotFound):
 			return models.EncryptedBlob{}, ErrUnauthorized
 		}
@@ -317,13 +323,15 @@ func (s *SyncService) PutBlob(
 }
 
 // validatedBlob runs every blob write's shape checks and returns the row to
-// store with the generation ceiling it was checked against.
-func (s *SyncService) validatedBlob(accountID string, input PutBlobInput) (models.EncryptedBlob, int64, error) {
+// store with the generation ceiling it was checked against. A generation
+// above the ceiling passes only as expected + 1, the one shape the store's
+// above-ceiling advance can accept; the store decides whether it does.
+func (s *SyncService) validatedBlob(accountID string, input PutBlobInput, expected *int64) (models.EncryptedBlob, int64, error) {
 	if input.SchemaVersion <= 0 || input.Generation <= 0 || len(input.Ciphertext) == 0 {
 		return models.EncryptedBlob{}, 0, ErrInvalidBlob
 	}
 	ceiling := maxAcceptableBlobGeneration(s.now())
-	if input.Generation > ceiling {
+	if input.Generation > ceiling && (expected == nil || *expected <= 0 || input.Generation-1 != *expected) {
 		return models.EncryptedBlob{}, 0, ErrInvalidBlob
 	}
 	checksum := strings.ToLower(strings.TrimSpace(input.ChecksumSHA256))

@@ -1830,8 +1830,19 @@ paths:
         Optional `expected_generation` adds a precondition: the write
         commits only while the stored generation still equals it, so a
         device writing from a stale baseline gets 409 instead of silently
-        replacing another device's newer write. Omitted (or null), the
+        replacing another device's newer write. `0` means "no blob stored
+        yet": the write commits only while the account has no blob, so two
+        devices that both saw `404` cannot replace each other's first upload
+        (advertised as `blob_create_if_absent`). Omitted (or null), the
         write behaves as before.
+
+        A generation more than 15 minutes ahead of server time is refused,
+        with one exception for a generation stored above that bound before
+        the bound existed (v0.3.0): the write of exactly the stored
+        generation + 1 with `expected_generation` equal to the stored
+        generation commits, so a client whose rollback floor sits on such a
+        row can keep writing. A write at or below the bound with a matching
+        `expected_generation` also replaces such a row.
       security:
         - sessionBearerAuth: []
       requestBody:
@@ -1849,7 +1860,7 @@ paths:
                 $ref: "#/components/schemas/BlobResponse"
         "400":
           description: |
-            `invalid_blob`: non-positive schema_version/generation/expected_generation, a generation more than 15 minutes ahead of server time, empty ciphertext, ciphertext over `MAX_BLOB_BYTES`, malformed checksum_sha256, or a checksum that does not match the ciphertext. `invalid_ciphertext`: ciphertext_base64 is not valid base64. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`); an oversize request body (over base64(`MAX_BLOB_BYTES`) plus 8 KiB) answers `invalid_json`, while a body inside that cap whose decoded ciphertext is over `MAX_BLOB_BYTES` answers `invalid_blob`.
+            `invalid_blob`: non-positive schema_version/generation, negative expected_generation, a generation more than 15 minutes ahead of server time (other than the exact successor of a stored generation above that bound, see above), empty ciphertext, ciphertext over `MAX_BLOB_BYTES`, malformed checksum_sha256, or a checksum that does not match the ciphertext. `invalid_ciphertext`: ciphertext_base64 is not valid base64. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`); an oversize request body (over base64(`MAX_BLOB_BYTES`) plus 8 KiB) answers `invalid_json`, while a body inside that cap whose decoded ciphertext is over `MAX_BLOB_BYTES` answers `invalid_blob`.
           content:
             application/json:
               schema:
@@ -1866,7 +1877,7 @@ paths:
         "403":
           $ref: "#/components/responses/SyncDisabled"
         "409":
-          description: generation is not strictly greater than the currently stored generation (a concurrent writer already advanced it), or `expected_generation` was sent and does not equal the stored generation (or no blob is stored). Nothing is written. A stored generation more than 15 minutes ahead of server time never counts as newer; only an `expected_generation` mismatch can still refuse a write over it.
+          description: generation is not strictly greater than the currently stored generation (a concurrent writer already advanced it), or `expected_generation` was sent and does not equal the stored generation (or no blob is stored, or `0` was sent while one is). Nothing is written. A stored generation more than 15 minutes ahead of server time never counts as newer; only an `expected_generation` mismatch can still refuse a write over it.
           content:
             application/json:
               schema:
@@ -2434,6 +2445,9 @@ components:
         atomic_rekey:
           type: boolean
           description: True when `PUT /sync/rekey` is offered. Absent on older servers; clients then use `PUT /sync/recovery-key` followed by `PUT /sync/blob`.
+        blob_create_if_absent:
+          type: boolean
+          description: True when `PUT /sync/blob` accepts `expected_generation` 0 (write only while no blob is stored). Absent on older servers, which answer `400 invalid_blob` to it; clients then omit the field on a first write.
       required:
         - mode
         - sync_enabled
@@ -2507,7 +2521,7 @@ components:
         expected_generation:
           type: [integer, "null"]
           format: int64
-          description: Optional. The generation the client last read or wrote. When present it must be positive, and the write commits only while the stored generation equals it; otherwise 409 `stale_generation` and nothing is written. A server older than this field rejects the body as `400 invalid_json` (unknown field).
+          description: Optional. The generation the client last read or wrote, or `0` when it saw no blob. When present it must not be negative, and the write commits only while the stored generation equals it (`0`, only while no blob is stored); otherwise 409 `stale_generation` and nothing is written. A server without `blob_create_if_absent` answers `0` with `400 invalid_blob`. A server older than this field rejects the body as `400 invalid_json` (unknown field).
       required: [schema_version, generation, checksum_sha256, ciphertext_base64]
       additionalProperties: false
 

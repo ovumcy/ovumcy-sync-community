@@ -80,4 +80,8 @@ type CapabilityDocument struct {
 	// AtomicRekey reports PUT /sync/rekey; clients fall back to the
 	// recovery-key PUT then the blob PUT when it is absent.
 	AtomicRekey bool `json:"atomic_rekey"`
+	// BlobCreateIfAbsent reports that PUT /sync/blob accepts
+	// expected_generation 0 (write only while no blob is stored); older
+	// servers answer 400 invalid_blob to it.
+	BlobCreateIfAbsent bool `json:"blob_create_if_absent"`
 }
