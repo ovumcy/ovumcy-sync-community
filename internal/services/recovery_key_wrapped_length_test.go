@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/models"
+	"github.com/ovumcy/ovumcy-sync-community/internal/security"
 )
 
 // A row stored before writes required exactly 96 hex characters keeps working:
@@ -25,7 +26,7 @@ func TestPutRecoveryKeyLegacyWrappedKeyRowStaysUsable(t *testing.T) {
 	legacyInput := validRecoveryKeyPackageInput()
 	legacyInput.WrappedMasterKeyHex = strings.Repeat("b", 64)
 	storedAt := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	if _, err := store.UpsertRecoveryKeyPackage(ctx, models.RecoveryKeyPackage{
+	if _, err := store.InsertRecoveryKeyPackageForSession(ctx, models.RecoveryKeyPackage{
 		AccountID:            registered.AccountID,
 		Algorithm:            legacyInput.Algorithm,
 		KDF:                  legacyInput.KDF,
@@ -34,7 +35,7 @@ func TestPutRecoveryKeyLegacyWrappedKeyRowStaysUsable(t *testing.T) {
 		WrappedMasterKeyHex:  legacyInput.WrappedMasterKeyHex,
 		PhraseFingerprintHex: legacyInput.PhraseFingerprintHex,
 		UpdatedAt:            storedAt,
-	}); err != nil {
+	}, security.HashToken(registered.SessionToken)); err != nil {
 		t.Fatalf("seed legacy row: %v", err)
 	}
 
