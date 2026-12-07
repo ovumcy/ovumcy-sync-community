@@ -241,10 +241,11 @@ paths:
         of 10 and twice `MAX_DEVICES`) revokes the account's oldest sessions
         beyond it, whose tokens then answer 401. Sessions issued here and by
         `POST /auth/totp/challenge` draw on a per-account budget of 6 ×
-        `AUTH_RATE_LIMIT_COUNT` per `AUTH_RATE_LIMIT_WINDOW`; past it the
-        request answers 429 `rate_limited` with `Retry-After`. The budget is
-        read before the password check: over it, a correct and a wrong
-        password get the same 429.
+        `AUTH_RATE_LIMIT_COUNT` per `AUTH_RATE_LIMIT_WINDOW`. The budget is read
+        before the password check and, once spent, answered exactly as a wrong
+        password (401 `invalid_credentials`, no 429, no `Retry-After`) for
+        the right password, a wrong one and an unknown login alike, for at
+        most one window.
       security: []
       requestBody:
         required: true
@@ -795,8 +796,9 @@ paths:
         15 minutes per client and per account, cleared by a success), so a
         spent sign-in budget does not block the owner's session. The session
         it issues also draws on the per-account session-issue budget described
-        on `POST /auth/login`: once that is spent, 429 `rate_limited` with
-        `Retry-After`.
+        on `POST /auth/login`: once that is spent, a completion is answered as
+        a wrong code (401 `totp_invalid_code`, no 429, no `Retry-After`), whatever
+        the code, and claims no code step.
       security: []
       requestBody:
         required: true

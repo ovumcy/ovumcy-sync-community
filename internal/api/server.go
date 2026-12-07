@@ -571,8 +571,6 @@ func (s *Server) handleLogin(writer http.ResponseWriter, request *http.Request) 
 		switch {
 		case errors.Is(err, services.ErrInvalidCredentials):
 			writeError(writer, http.StatusUnauthorized, "invalid_credentials")
-		case errors.Is(err, services.ErrSessionIssueLimited):
-			writeSessionIssueLimited(writer, err)
 		case errors.Is(err, services.ErrTOTPNotConfigured):
 			// An enrolled 2FA account on a server whose field encryption key is
 			// no longer configured: fail closed instead of issuing a
@@ -853,8 +851,6 @@ func (s *Server) handleTOTPChallenge(writer http.ResponseWriter, request *http.R
 func mapTOTPError(writer http.ResponseWriter, err error) {
 	var locked *services.TOTPLockedError
 	switch {
-	case errors.Is(err, services.ErrSessionIssueLimited):
-		writeSessionIssueLimited(writer, err)
 	case errors.As(err, &locked):
 		// Same 429 shape as allowUnderLimiter, with Retry-After set to the
 		// end of the spent TOTP budget's window.
@@ -1849,32 +1845,17 @@ func sessionIssueRateLimitCount(authRateLimitCount int) int {
 
 // sessionIssuePeek reports a full account bucket without charging it; the
 // service asks before verifying anything.
-func (s *Server) sessionIssuePeek(accountID string) (time.Duration, bool) {
-	return s.sessionIssueLimiter.Peek("session_issue:" + accountID)
+func (s *Server) sessionIssuePeek(accountID string) bool {
+	return s.sessionIssueLimiter.Full("session_issue:" + accountID)
 }
 
 // sessionIssueGate charges one issued session to the account's bucket. The
-// service calls it only after the credentials verified, so a refusal is
-// visible only to someone who holds them. The managed bridge mint never
-// calls it.
-func (s *Server) sessionIssueGate(accountID string) (time.Duration, bool) {
-	slot, ok := s.sessionIssueLimiter.Reserve("session_issue:" + accountID)
-	if ok {
-		return 0, true
-	}
-	return s.sessionIssueLimiter.RetryAfter(slot), false
-}
-
-// writeSessionIssueLimited answers the same 429 shape as allowUnderLimiter,
-// with Retry-After set to the end of the spent session-issue window.
-func writeSessionIssueLimited(writer http.ResponseWriter, err error) {
-	var limited *services.SessionIssueLimitedError
-	seconds := int64(1)
-	if errors.As(err, &limited) {
-		seconds = max(int64(math.Ceil(limited.RetryAfter.Seconds())), 1)
-	}
-	writer.Header().Set("Retry-After", fmt.Sprint(seconds))
-	writeError(writer, http.StatusTooManyRequests, "rate_limited")
+// service calls it only after the credentials verified, and answers a refusal
+// as a wrong credential (the peek before verification already does so for a
+// full bucket). The managed bridge mint never calls it.
+func (s *Server) sessionIssueGate(accountID string) bool {
+	_, ok := s.sessionIssueLimiter.Reserve("session_issue:" + accountID)
+	return ok
 }
 
 // sessionReadRateLimitCount derives the read budget, leaving a non-positive or
