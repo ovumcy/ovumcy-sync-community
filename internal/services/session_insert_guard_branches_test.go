@@ -40,7 +40,7 @@ func TestLoginWhoseStateMovesTwiceIsRefused(t *testing.T) {
 	seedLegacyPasswordHash(t, auth.store, registered.AccountID, password)
 
 	moves := 0
-	auth.hashPassword = func(string) (string, error) {
+	auth.rehashPassword = func(string) (string, error) {
 		moves++
 		seedLegacyPasswordHash(t, auth.store, registered.AccountID, password)
 		return "", errors.New("rehash skipped")

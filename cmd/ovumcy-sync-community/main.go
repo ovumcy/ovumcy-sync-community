@@ -102,6 +102,19 @@ func newAuthService(store *db.Store, cfg config.Config) *services.AuthService {
 	return authService
 }
 
+// warnReservedNamespaceAccounts logs how many self-hosted accounts hold a
+// login in the reserved "managed:" namespace (registered before it was
+// reserved). They can no longer sign in by password and block the bridge from
+// provisioning that id. Only the count is logged, never a login. A failed
+// count is skipped: the warning is advisory.
+func warnReservedNamespaceAccounts(ctx context.Context, store *db.Store) {
+	count, err := store.CountSelfHostedAccountsInManagedNamespace(ctx)
+	if err != nil || count == 0 {
+		return
+	}
+	log.Printf("warning: %d self-hosted account(s) hold a login in the reserved managed: namespace; they cannot sign in by password and block the managed bridge for those ids", count)
+}
+
 func runServe(cfg config.Config) error {
 	store, err := db.Open(cfg.DBPath)
 	if err != nil {
@@ -122,6 +135,7 @@ func runServe(cfg config.Config) error {
 	if !ready {
 		return fmt.Errorf("database schema is not initialized; run `ovumcy-sync-community migrate` first")
 	}
+	warnReservedNamespaceAccounts(readyCtx, store)
 
 	authService := newAuthService(store, cfg) // codecov:ignore -- process wiring reached only by a full serve; newAuthService itself is covered by TestNewAuthServiceAppliesTheConfiguredSessionCap.
 	syncService := services.NewSyncService(store, services.SyncOptions{

@@ -106,6 +106,26 @@ func HashPassword(password string) (string, error) {
 	return string(hash), nil
 }
 
+// HashPasswordForRehash bcrypt-hashes a password the caller has just verified
+// against its stored hash, at PasswordHashCost, without the strength policy.
+// Only the transparent login-time cost upgrade uses it: a legacy account whose
+// password predates the length rule (or is a short multi-byte one) must still
+// reach the current cost, or it stays timing-distinguishable from the
+// equalization placeholder. Every new password goes through HashPassword.
+func HashPasswordForRehash(password string) (string, error) {
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), PasswordHashCost)
+	if err != nil {
+		return "", err // a password over bcrypt's 72-byte ceiling cannot have verified, so this is unreachable for a verified one
+	}
+	return string(hash), nil
+}
+
+// IsReservedManagedLogin reports whether a login falls in the reserved
+// "managed:" namespace after normalization.
+func IsReservedManagedLogin(login string) bool {
+	return strings.HasPrefix(NormalizeLogin(login), reservedManagedLoginPrefix)
+}
+
 func ComparePasswordHash(hash string, password string) error {
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password))
 }

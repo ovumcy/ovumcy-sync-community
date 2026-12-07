@@ -116,6 +116,58 @@ func TestOpenCreatesANewDatabaseDirectoryOwnerOnly(t *testing.T) {
 	}
 }
 
+func TestOpenTightensAnExisting0644Database(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file modes")
+	}
+	dbPath := filepath.Join(t.TempDir(), "legacy.sqlite")
+	for _, path := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+		if err := os.WriteFile(path, nil, 0o644); err != nil { // #nosec G306 -- the legacy mode under test
+			t.Fatalf("seed %s: %v", filepath.Base(path), err)
+		}
+		if err := os.Chmod(path, 0o644); err != nil { // #nosec G302 -- the legacy mode under test, past the umask
+			t.Fatalf("chmod %s: %v", filepath.Base(path), err)
+		}
+	}
+	if err := tightenDBFileModes(dbPath); err != nil {
+		t.Fatalf("tighten: %v", err)
+	}
+	for _, path := range []string{dbPath, dbPath + "-wal", dbPath + "-shm"} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("stat %s: %v", filepath.Base(path), err)
+		}
+		if mode := info.Mode().Perm(); mode != 0o600 {
+			t.Fatalf("%s mode = %o, want 600", filepath.Base(path), mode)
+		}
+	}
+
+	// Through Open, from a real 0644 database with no sidecars.
+	openPath := filepath.Join(t.TempDir(), "legacy-open.sqlite")
+	first, err := Open(openPath)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if err := os.Chmod(openPath, 0o644); err != nil { // #nosec G302 -- the legacy mode under test
+		t.Fatalf("chmod: %v", err)
+	}
+	second, err := Open(openPath)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	t.Cleanup(func() { _ = second.Close() })
+	info, err := os.Stat(openPath)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o600 {
+		t.Fatalf("reopened database mode = %o, want 600", mode)
+	}
+}
+
 func TestOpenReportsAnUncreatableDatabaseFile(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := Open(dir); err == nil || !strings.Contains(err.Error(), "create db file") {
