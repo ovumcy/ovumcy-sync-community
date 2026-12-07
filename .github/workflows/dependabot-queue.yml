@@ -3,8 +3,9 @@ name: Dependabot queue
 # Daily path that puts green Dependabot bumps into the merge queue so they stop
 # rotting against main. Schedule/dispatch only: a `pull_request` run for the bot
 # gets a read-only token, and `pull_request_target` would hand a write token to a
-# run next to PR-controlled content. This workflow checks out nothing and runs no
-# PR code — it only reads PR metadata and calls `gh pr merge --auto`.
+# run next to PR-controlled content. This workflow checks out only the default
+# branch's eligibility script and runs no PR code — it only reads PR metadata and
+# calls `gh pr merge --auto`.
 #
 # Owns no required check, so it needs no `merge_group:` trigger.
 on:
@@ -24,35 +25,33 @@ jobs:
     timeout-minutes: 10
     permissions:
       # `gh pr merge --auto` enqueues into the merge queue, which needs write
-      # on contents and pull requests. No checkout runs here.
+      # on contents and pull requests.
       contents: write
       pull-requests: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      # Trusted default-branch code only (this runs on schedule/dispatch, never on a
+      # PR ref); the PR itself is read through the API and never checked out.
+      - name: Checkout the eligibility script
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/dependabot-eligible.sh
+          sparse-checkout-cone-mode: false
+
       - name: Enqueue green non-major Dependabot pull requests
         run: |
           set -euo pipefail
-          # Dependabot's own PR body lists one "Bumps|Updates <dep> from A to B" line per
-          # dependency, so a group is judged by every member, not trusted whole. A major
-          # (first number differs), a digest bump (no dotted version) or an unparsed
-          # body stays manual.
-          is_minor_or_patch() {
-            local n=$1 title=$2 pairs lines
-            body=$(gh pr view "$n" --json body --jq .body | tr -d '\r')
-            pairs=$(grep -E '^(Bumps|Updates) .* from `?v?[0-9]+\.[0-9][^ `]* to `?v?[0-9]+\.' <<<"$body" || true)
-            if [ -n "$pairs" ]; then
-              # A member line the version pattern cannot read (a dotless "from 6 to 7")
-              # must not vanish from the verdict: every "from" line has to parse.
-              seen=$(grep -cE '^(Bumps|Updates) .* from ' <<<"$body" || true)
-              [ "$seen" = "$(wc -l <<<"$pairs" | tr -d ' ')" ] || return 1
-            else
-              pairs=$title
-            fi
-            lines=$(sed -nE 's/.* from `?v?([0-9]+)\.[^ `]* to `?v?([0-9]+)\..*/\1 \2/p' <<<"$pairs")
-            [ -n "$lines" ] || return 1
-            awk '$1 != $2 { bad = 1 } END { exit bad }' <<<"$lines"
+          # The decision lives in scripts/dependabot-eligible.sh, fixture-tested in CI:
+          # a major, a 0.x minor, the golang image, a digest bump or an unparsed body
+          # stays manual, and so does a PR with any commit not authored by the bot.
+          elig=scripts/dependabot-eligible.sh
+          is_eligible() {
+            local n=$1 title=$2
+            gh pr view "$n" --json commits --jq '.commits[].authors[].login' | bash "$elig" authors || return 1
+            gh pr view "$n" --json body --jq .body | bash "$elig" body "$title"
           }
 
           prs=$(gh pr list --state open --author 'app/dependabot' --limit 50 \
@@ -62,7 +61,7 @@ jobs:
             title=$(jq -r .title <<<"$pr")
             if [ "$(jq -r .isDraft <<<"$pr")" = true ]; then echo "#$n skip: draft"; continue; fi
             if [ "$(jq -r '.autoMergeRequest != null' <<<"$pr")" = true ]; then echo "#$n skip: already queued"; continue; fi
-            if ! is_minor_or_patch "$n" "$title"; then echo "#$n skip: major, digest or unparsed"; continue; fi
+            if ! why=$(is_eligible "$n" "$title" 2>&1); then echo "#$n skip: $why"; continue; fi
 
             # Enqueue only at CLEAN (merge-queue rule): an earlier read can be UNKNOWN.
             state=UNKNOWN

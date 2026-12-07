@@ -1,5 +1,7 @@
 # Dependabot keeps Go modules, GitHub Actions (SHA pins), and the Docker base
-# image current between manual review passes.
+# image current between manual review passes. `cooldown` holds a fresh release
+# back for a few days so a yanked or compromised version is withdrawn before a
+# bump PR exists (security updates ignore it).
 # https://docs.github.com/code-security/dependabot/dependabot-version-updates
 version: 2
 updates:
@@ -7,6 +9,8 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 5
     open-pull-requests-limit: 5
     groups:
       go-minor-patch:
@@ -16,6 +20,8 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     groups:
       actions:
@@ -25,6 +31,8 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
 
   # Images in the compose files and the Traefik example are digest-pinned too.
@@ -32,6 +40,8 @@ updates:
     directories: ["/", "/docs/examples/reverse-proxy/traefik"]
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
 
   # The ClusterFuzzLite build base is digest-pinned (OpenSSF Scorecard
@@ -40,4 +50,6 @@ updates:
     directory: "/.clusterfuzzlite"
     schedule:
       interval: "weekly"
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5

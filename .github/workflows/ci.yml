@@ -42,6 +42,9 @@ jobs:
           # Full history so the diff below can reach the PR base commit.
           fetch-depth: 0
 
+      - name: Dependabot queue eligibility fixtures
+        run: bash scripts/dependabot-eligible_test.sh
+
       - name: Detect changes the Go toolchain could observe
         id: relevant
         run: |
