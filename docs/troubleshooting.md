@@ -12,6 +12,16 @@ First checks, in order:
    database and answers `503 not_ready` when the store is unusable or its schema is not the one
    this binary expects.
 
+## The app cannot reach a server that answers over http
+
+**Cause.** The Ovumcy app accepts only `https://` addresses with a certificate the phone trusts.
+An `http://` address (a LAN IP and port included) or a self-signed certificate fails as a network
+error, even though `curl` reaches the server.
+
+**Fix.** Put a TLS reverse proxy in front with a publicly trusted certificate or one from a CA
+installed on the phone, and enter the `https://` hostname in the app. See "TLS Is Required For
+The Mobile App" in [self-hosting.md](self-hosting.md).
+
 ## Everyone gets `429 rate_limited` behind a reverse proxy
 
 **Cause.** `TRUSTED_PROXY_CIDRS` is unset (or does not contain the proxy's address), so the server
