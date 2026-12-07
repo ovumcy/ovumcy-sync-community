@@ -25,6 +25,26 @@ var ErrWeakPassword = errors.New("weak_password")
 // (TestPasswordTimingEqualizationHashCostMatchesPasswordHashCost).
 const PasswordHashCost = 12
 
+// hashCost is the cost every hash this package generates is made at, and the
+// bar PasswordHashNeedsRehash measures a stored hash against. It equals
+// PasswordHashCost in every process except a test binary that called
+// SetHashCostForTests.
+var hashCost = PasswordHashCost
+
+// SetHashCostForTests lowers (or restores) the bcrypt cost of every hash
+// this package generates, so a suite that registers hundreds of accounts does
+// not spend minutes in bcrypt. It is called only from test code, before the
+// tests it serves start and never concurrently with hashing; the returned
+// function restores the previous cost. The production placeholder cost in
+// internal/services is separate and stays pinned to PasswordHashCost.
+// TestSetHashCostForTestsHasNoProductionCaller keeps every non-test file from
+// calling it.
+func SetHashCostForTests(cost int) (restore func()) {
+	previous := hashCost
+	hashCost = cost
+	return func() { hashCost = previous }
+}
+
 func NormalizeLogin(login string) string {
 	return strings.ToLower(strings.TrimSpace(login))
 }
@@ -78,7 +98,7 @@ func HashPassword(password string) (string, error) {
 		return "", err
 	}
 
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), PasswordHashCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), hashCost)
 	if err != nil {
 		return "", err // codecov:ignore -- ValidatePassword above rejects input over bcrypt's 72-byte ceiling and PasswordHashCost is a fixed valid cost; bcrypt cannot fail on validated input.
 	}
@@ -98,7 +118,7 @@ func ComparePasswordHash(hash string, password string) error {
 // surface — it is never rewritten blindly.
 func PasswordHashNeedsRehash(hash string) bool {
 	cost, err := bcrypt.Cost([]byte(hash))
-	return err == nil && cost < PasswordHashCost
+	return err == nil && cost < hashCost
 }
 
 // NewRecoveryCode generates a fresh account-level recovery code and returns
@@ -115,7 +135,7 @@ func NewRecoveryCode() (plain string, hash string, err error) {
 	}
 
 	plain = hex.EncodeToString(raw)
-	bcryptHash, err := bcrypt.GenerateFromPassword([]byte(plain), PasswordHashCost)
+	bcryptHash, err := bcrypt.GenerateFromPassword([]byte(plain), hashCost)
 	if err != nil {
 		return "", "", err // codecov:ignore -- unlike HashPassword's caller-controlled input, plain is always exactly 32 hex chars (16 bytes hex-encoded), far under bcrypt's 72-byte ErrPasswordTooLong ceiling, and PasswordHashCost is a fixed valid cost; bcrypt cannot fail on this fixed-shape input.
 	}

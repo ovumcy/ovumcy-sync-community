@@ -21,6 +21,8 @@ import (
 
 func seedLegacyPasswordHash(t *testing.T, store *db.Store, accountID string, password string) string {
 	t.Helper()
+	// The rehash target is the production cost; a legacy hash two below it.
+	useProductionHashCost(t)
 
 	legacyHash, err := bcrypt.GenerateFromPassword([]byte(password), security.PasswordHashCost-2)
 	if err != nil {
