@@ -2,8 +2,11 @@ package services
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
+
+	"github.com/ovumcy/ovumcy-sync-community/internal/security"
 )
 
 // TestOverLimitLoginsAreIndistinguishable: with the account's session-issue
@@ -56,5 +59,29 @@ func TestChargeRefusalAfterVerificationIsAnInvalidCredential(t *testing.T) {
 	)
 	if _, err := service.Login(context.Background(), "owner@example.com", "correct horse battery staple"); err != ErrInvalidCredentials {
 		t.Fatalf("err = %v, want ErrInvalidCredentials", err)
+	}
+}
+
+// TestChargeRefusalAfterTOTPVerificationIsAnInvalidCode: the same race on the
+// second factor answers a right code as a wrong one and mints nothing.
+func TestChargeRefusalAfterTOTPVerificationIsAnInvalidCode(t *testing.T) {
+	auth, totp, now := fixedTOTPClock(t)
+	ctx := context.Background()
+	accountID, _, secret, _ := enrollTOTP(t, auth, totp, now)
+	challengeID, _, err := totp.IssueChallenge(ctx, accountID)
+	if err != nil {
+		t.Fatalf("IssueChallenge: %v", err)
+	}
+	auth.SetSessionIssueGate(
+		func(string) bool { return false },
+		func(string) bool { return false },
+	)
+
+	verifyNow := now.Add(security.TOTPStepSeconds * time.Second)
+	totp.now = func() time.Time { return verifyNow }
+	code := security.GenerateTOTPCode(secret, verifyNow.Unix()/security.TOTPStepSeconds)
+	result, err := totp.VerifyChallenge(ctx, challengeID, code)
+	if !errors.Is(err, ErrTOTPInvalidCode) || result.SessionToken != "" {
+		t.Fatalf("expected ErrTOTPInvalidCode and no session, got %+v, %v", result, err)
 	}
 }
