@@ -93,6 +93,29 @@ func TestOpenCreatesANewDatabaseFileOwnerOnly(t *testing.T) {
 	}
 }
 
+func TestOpenCreatesANewDatabaseDirectoryOwnerOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX file modes")
+	}
+	dataDir := filepath.Join(t.TempDir(), "data", "sync")
+	store, err := Open(filepath.Join(dataDir, "fresh.sqlite"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	info, err := os.Stat(dataDir)
+	if err != nil {
+		t.Fatalf("stat db dir: %v", err)
+	}
+	if !info.IsDir() {
+		t.Fatalf("%s is not a directory", dataDir)
+	}
+	if mode := info.Mode().Perm(); mode != 0o700 {
+		t.Fatalf("db dir mode = %o, want 700", mode)
+	}
+}
+
 func TestOpenReportsAnUncreatableDatabaseFile(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := Open(dir); err == nil || !strings.Contains(err.Error(), "create db file") {

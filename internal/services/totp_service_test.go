@@ -176,11 +176,21 @@ func TestFreshStartEnrollmentResetsStaleStepClaim(t *testing.T) {
 		t.Fatalf("Disable: %v", err)
 	}
 
-	// Re-enroll at a step EARLIER than the one the first enrollment claimed, to
-	// prove the stale high claim was reset by StartEnrollment. Without the
-	// reset, ClaimTOTPStep(earlierStep) would fail because the persisted step
-	// is still the (higher) disable step, and this verify would wrongly report
-	// a replay.
+	// Disable itself resets the step to 0, which would mask a missing reset in
+	// StartEnrollment. Leave a high claim behind on the now secret-less row (an
+	// empty stored secret matches an empty verified one), so only the reset
+	// StartEnrollment performs can clear it.
+	staleStep := disableStep + 1000
+	claimed, err := totp.store.ClaimTOTPStep(ctx, accountID, "", staleStep)
+	if err != nil || !claimed {
+		t.Fatalf("plant a stale step claim: claimed=%v err=%v", claimed, err)
+	}
+
+	// Re-enroll at a step EARLIER than the stale claim, to prove the stale
+	// high claim was reset by StartEnrollment. Without the reset,
+	// ClaimTOTPStep(earlierStep) would fail because the persisted step is
+	// still the (higher) planted one, and this verify would wrongly report a
+	// replay.
 	reEnrollNow := now // back to the original, lower step
 	auth.now = func() time.Time { return reEnrollNow }
 	totp.now = func() time.Time { return reEnrollNow }

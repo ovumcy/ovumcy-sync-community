@@ -715,6 +715,21 @@ func TestListAndDeleteLapsedManagedAccountRespectCutoffAndManagedScope(t *testin
 		t.Fatalf("lapse within-grace account: %v", err)
 	}
 
+	// SetAccountLapsed refuses a self-hosted row, so plant the marker with raw
+	// SQL: past the cutoff, exactly what a managed account eligible for the
+	// purge carries. Only the mode scope can then keep the sweep away from it.
+	if _, err := store.db.ExecContext(
+		ctx,
+		`UPDATE accounts SET lapsed_at = ? WHERE id = ? AND mode = 'self_hosted'`,
+		now.Add(-90*24*time.Hour).UTC().Format(time.RFC3339Nano),
+		selfHostedID,
+	); err != nil {
+		t.Fatalf("plant a lapse marker on the self-hosted account: %v", err)
+	}
+	if marker, err := store.GetAccountLapsedAt(ctx, selfHostedID); err != nil || marker == nil {
+		t.Fatalf("expected the planted marker on the self-hosted account, got %v err=%v", marker, err)
+	}
+
 	candidates, err := store.ListLapsedManagedAccountIDs(ctx, cutoff, LapsedCandidate{}, 0)
 	if err != nil {
 		t.Fatalf("list lapsed managed account ids: %v", err)
@@ -732,8 +747,8 @@ func TestListAndDeleteLapsedManagedAccountRespectCutoffAndManagedScope(t *testin
 		t.Fatalf("expected within-grace account to survive, got %v", err)
 	}
 
-	// Self-hosted: structurally never eligible (no marker was ever set, and
-	// SetAccountLapsed would have refused it too — see the dedicated test).
+	// Self-hosted: never eligible even carrying a past-cutoff marker (planted
+	// above; SetAccountLapsed would have refused it — see the dedicated test).
 	// This is the regression: it can never be selected by the sweep delete.
 	if err := store.DeleteLapsedManagedAccount(ctx, selfHostedID, cutoff); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound deleting a self-hosted account, got %v", err)

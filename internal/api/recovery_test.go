@@ -104,6 +104,41 @@ func TestServeWithPanicRecoveryDoesNotLogThePanicValue(t *testing.T) {
 	}
 }
 
+// TestServeWithPanicRecoverySanitizesRequestTextInTheLogEntry pins the call
+// site: the recovery entry is written from the method and path, so a path
+// carrying a forged line, a bare CSI and a bidi override must reach the log
+// with all of them stripped, while the stack's own newlines stay.
+func TestServeWithPanicRecoverySanitizesRequestTextInTheLogEntry(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/boom", nil)
+	request.Method = "G\x1b[2JET"
+	request.URL.Path = "/a\nforged entry\r\u009b‮b c\x7f"
+
+	logged := captureStandardLog(t, func() {
+		serveWithPanicRecovery(recorder, request, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			panic("boom")
+		}))
+	})
+
+	const want = "recovered panic serving G[2JET /aforged entrybc: "
+	if !strings.HasPrefix(logged, want) {
+		t.Fatalf("recovery entry must start with the sanitized request line %q, got %q", want, firstLine(logged))
+	}
+	head := strings.SplitN(logged, "\n", 2)[0]
+	for _, r := range head {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == ' ' || r == ' ' {
+			t.Fatalf("request line still carries %U: %q", r, head)
+		}
+	}
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d", recorder.Code)
+	}
+}
+
+func firstLine(s string) string {
+	return strings.SplitN(s, "\n", 2)[0]
+}
+
 // TestPanicValueSummaryDescribesShapeOnly covers the value kinds a handler
 // panic actually arrives as — a bare string, a wrapped error, a runtime error
 // raised by the runtime itself — and asserts none of them renders its
