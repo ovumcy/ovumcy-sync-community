@@ -12,12 +12,16 @@ http:
       service: ovumcy-sync
       middlewares: [ovumcy-sync-body, ovumcy-sync-hsts]
 
-  # /metrics and the managed bridge are never public: a higher-priority
+    # /metrics and the managed bridge are never public: a higher-priority
     # router answered by the same service, behind an IP allowlist that matches
-    # nothing, giving 403.
+    # nothing, giving 403. Traefik's default priority is the rule's length in
+    # characters, so a fixed small priority loses to the main router once
+    # SYNC_HOST is long enough (a rule over 100 characters). This priority sits
+    # far above any rule a host name (253 characters at most) can produce, so
+    # the deny router always wins.
     ovumcy-sync-internal:
       rule: 'Host(`{{ env "SYNC_HOST" }}`) && (Path(`/metrics`) || Path(`/managed`) || PathPrefix(`/managed/`))'
-      priority: 100
+      priority: 1000000
       entryPoints: [websecure]
       tls:
         certResolver: le
@@ -38,7 +42,7 @@ http:
     ovumcy-sync-hsts:
       headers:
         stsSeconds: 31536000
-    # Body limit: 32 MiB (the app accepts about 21.3 MiB for a 16 MiB blob).
+    # Body limit: 32 MiB (the app accepts about 21.3 MiB for a 16 MiB blob; `PUT /sync/rekey` about 8 KiB more).
     ovumcy-sync-body:
       buffering:
         maxRequestBodyBytes: 33554432
