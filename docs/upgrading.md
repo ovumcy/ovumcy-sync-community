@@ -102,7 +102,8 @@ v0.3.0 is the last release before a long run of hardening; the full list is in
 6. **Database file mode.** A database created by an early release kept the process umask (commonly
    0644). The server now sets an existing database file, and any `-wal`/`-shm` beside it, to
    0600 at startup; no action is needed unless another local user or a backup job relied on
-   reading the file. Windows is unchanged.
+   reading the file. A file owned by another user (a bind mount with group write) keeps its
+   mode; tighten it by hand. Windows is unchanged.
 7. **Rollback.** An image-only rollback to v0.3.0 is not safe (next section): keep the backup you
    took before `migrate`.
 
