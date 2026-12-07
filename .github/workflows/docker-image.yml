@@ -38,6 +38,8 @@ jobs:
     # failure left an already-public unsigned image behind.
     services:
       registry:
+        # Digest-pinned. Dependabot does not read workflow service images, so
+        # a bump is a manual edit of this line.
         image: registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
         ports:
           - 5000:5000
@@ -132,8 +134,10 @@ jobs:
           platforms: linux/amd64,linux/arm64
           tags: localhost:5000/ovumcy-sync-community:candidate
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # No shared build cache on release tags: a tag build neither reads
+          # nor writes the cache that main builds share. Main keeps it.
+          cache-from: ${{ startsWith(github.ref, 'refs/tags/v') && ' ' || 'type=gha' }}
+          cache-to: ${{ startsWith(github.ref, 'refs/tags/v') && ' ' || 'type=gha,mode=max' }}
 
       - name: Verify per-platform binary architecture
         run: |
@@ -278,12 +282,33 @@ jobs:
       - name: Attach the release tags
         env:
           META_TAGS: ${{ steps.meta.outputs.tags }}
+          REF: ${{ github.ref }}
         run: |
           set -euo pipefail
           digest="${{ steps.build.outputs.digest }}"
           dest_repo="ghcr.io/${{ github.repository }}"
+          # The eligibility decided before the build can be stale: a newer
+          # release tag may have been pushed while this run built. Re-read the
+          # tags and decide again right before each floating tag moves, so an
+          # older release never moves latest or X.Y backwards. Runs for
+          # different tags are not serialized (a global group would drop a
+          # pending older tag's run), so this narrows the window to the copy.
+          newest_in() {
+            # $1: ERE the candidate release tags must match; $2: this run's tag
+            local all
+            git fetch --force --tags origin
+            all=$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -E "$1" || true)
+            [ "$(printf '%s\n%s\n' "$all" "$2" | sort -V | tail -n 1)" = "$2" ]
+          }
+          self="${REF#refs/tags/}"
           printf '%s\n' "$META_TAGS" | while IFS= read -r tag; do
             [ -n "$tag" ] || continue
+            name="${tag##*:}"
+            if [ "$name" = "latest" ]; then
+              newest_in '.' "$self" || { echo "::notice::skipping latest: a newer release tag exists"; continue; }
+            elif [[ "$name" =~ ^([0-9]+)\.([0-9]+)$ ]]; then
+              newest_in "^v${BASH_REMATCH[1]}\.${BASH_REMATCH[2]}\." "$self" || { echo "::notice::skipping $name: a newer release tag exists"; continue; }
+            fi
             skopeo copy --all --preserve-digests \
               "docker://${dest_repo}@${digest}" "docker://${tag}"
           done
