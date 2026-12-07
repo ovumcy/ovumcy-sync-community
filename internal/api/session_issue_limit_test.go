@@ -27,9 +27,9 @@ func loginAccountID(t *testing.T, handler http.Handler, login string, password s
 
 // TestSuccessfulLoginsAreMeteredPerAccount: successful sign-ins refund the
 // per-IP and identifier slots, so the per-account session-issue budget is what
-// bounds a loop of own-credential logins. N logins pass, the N+1st is a 429
-// with Retry-After, another account is unaffected, and a wrong password stays
-// the generic 401 (the budget is consulted only after the password verified).
+// bounds a loop of own-credential logins. N logins pass, the N+1st is the
+// generic invalid-credentials 401 (no Retry-After), and another account is
+// unaffected.
 func TestSuccessfulLoginsAreMeteredPerAccount(t *testing.T) {
 	handler := newTestServerWithOptions(t, serverTestOptions{
 		authRateLimitCount:  1,
@@ -46,9 +46,11 @@ func TestSuccessfulLoginsAreMeteredPerAccount(t *testing.T) {
 	for range budget {
 		loginAccountID(t, handler, "owner@example.com", "correct horse battery staple", http.StatusOK)
 	}
-	_, header := loginAccountID(t, handler, "owner@example.com", "correct horse battery staple", http.StatusTooManyRequests)
-	if got := header.Get("Retry-After"); got == "" || got == "0" {
-		t.Fatalf("Retry-After = %q, want a positive number of seconds", got)
+	// Over the budget the answer is the generic invalid-credentials 401,
+	// with no Retry-After.
+	_, header := loginAccountID(t, handler, "owner@example.com", "correct horse battery staple", http.StatusUnauthorized)
+	if got := header.Get("Retry-After"); got != "" {
+		t.Fatalf("Retry-After = %q, want none", got)
 	}
 
 	// Another account is unaffected (its own address, identifier bucket).
@@ -62,10 +64,10 @@ func TestSuccessfulLoginsAreMeteredPerAccount(t *testing.T) {
 	})
 }
 
-// TestSessionIssueBudgetIsConsultedOnlyAfterThePasswordVerified: with the
-// account's budget spent, a wrong password still answers the generic 401, so
-// the 429 is no oracle for someone without the password.
-func TestSessionIssueBudgetIsConsultedOnlyAfterThePasswordVerified(t *testing.T) {
+// TestOverLimitRightWrongAndUnknownLoginsAreIndistinguishable: with the
+// account's budget spent, the right password, a wrong password and an unknown
+// login all get the same status and body.
+func TestOverLimitRightWrongAndUnknownLoginsAreIndistinguishable(t *testing.T) {
 	handler := newTestServerWithOptions(t, serverTestOptions{
 		authRateLimitCount:  5,
 		authRateLimitWindow: 15 * time.Minute,
@@ -74,20 +76,29 @@ func TestSessionIssueBudgetIsConsultedOnlyAfterThePasswordVerified(t *testing.T)
 	accountID, _ := loginAccountID(t, handler, "owner@example.com", "correct horse battery staple", http.StatusOK)
 	spendSessionIssueBudget(handler.(*Server), accountID)
 
-	// Over limit, a right and a wrong password are indistinguishable: same
-	// status, same body.
-	_, wrongHeader := loginAccountID(t, handler, "owner@example.com", "wrong password entirely", http.StatusTooManyRequests)
-	_, rightHeader := loginAccountID(t, handler, "owner@example.com", "correct horse battery staple", http.StatusTooManyRequests)
-	if wrongHeader.Get("Retry-After") == "" || rightHeader.Get("Retry-After") == "" {
-		t.Fatal("an over-limit refusal lacks Retry-After")
+	// Over limit, the right password, a wrong password and an unknown login
+	// are indistinguishable: same status, same body, no Retry-After.
+	var bodies []string
+	for _, attempt := range [][2]string{
+		{"owner@example.com", "correct horse battery staple"},
+		{"owner@example.com", "wrong password entirely"},
+		{"nobody@example.com", "wrong password entirely"},
+	} {
+		response := performJSONRequest(t, handler, http.MethodPost, "/auth/login",
+			map[string]string{"login": attempt[0], "password": attempt[1]}, "", http.StatusUnauthorized)
+		if got := response.Header().Get("Retry-After"); got != "" {
+			t.Fatalf("Retry-After = %q, want none", got)
+		}
+		bodies = append(bodies, response.Body.String())
 	}
-	// An unknown login is never over limit.
-	loginAccountID(t, handler, "nobody@example.com", "wrong password entirely", http.StatusUnauthorized)
+	if bodies[0] != bodies[1] || bodies[1] != bodies[2] {
+		t.Fatalf("over-limit answers differ: %q", bodies)
+	}
 }
 
 // TestTOTPChallengeCompletionIsMeteredPerAccount: the second factor issues a
-// session too, so a spent account budget refuses the completion with the
-// shared 429 shape and Retry-After.
+// session too, so a spent account budget answers the completion as a wrong
+// code.
 func TestTOTPChallengeCompletionIsMeteredPerAccount(t *testing.T) {
 	handler := newTestServerWithOptions(t, serverTestOptions{
 		enableTOTP:          true,
@@ -110,16 +121,27 @@ func TestTOTPChallengeCompletionIsMeteredPerAccount(t *testing.T) {
 	}
 	spendSessionIssueBudget(handler.(*Server), challenged.AccountID)
 
-	// A wrong code is refused alike (peek before the code check), and the
-	// refused right code claims no step.
-	performJSONRequest(t, handler, http.MethodPost, "/auth/totp/challenge",
-		map[string]string{"challenge_id": challengeID, "code": "000000"}, "", http.StatusTooManyRequests)
-	response := performJSONRequest(t, handler, http.MethodPost, "/auth/totp/challenge",
-		map[string]string{"challenge_id": challengeID, "code": security.GenerateTOTPCode(secret, step+1)},
-		"", http.StatusTooManyRequests)
-	if got := response.Header().Get("Retry-After"); got == "" || got == "0" {
-		t.Fatalf("Retry-After = %q, want a positive number of seconds", got)
+	// Over limit a wrong and a right code are answered alike, as a wrong code
+	// (401, same body, no Retry-After).
+	rightCode := security.GenerateTOTPCode(secret, step+1)
+	var bodies []string
+	for _, code := range []string{"000000", rightCode} {
+		response := performJSONRequest(t, handler, http.MethodPost, "/auth/totp/challenge",
+			map[string]string{"challenge_id": challengeID, "code": code}, "", http.StatusUnauthorized)
+		if got := response.Header().Get("Retry-After"); got != "" {
+			t.Fatalf("Retry-After = %q, want none", got)
+		}
+		bodies = append(bodies, response.Body.String())
 	}
+	if bodies[0] != bodies[1] {
+		t.Fatalf("over-limit answers differ: %q", bodies)
+	}
+
+	// The refusals claimed no step and counted no failed attempt: once the
+	// budget reopens, the same code on the same challenge still completes.
+	handler.(*Server).sessionIssueLimiter.Reset("session_issue:" + challenged.AccountID)
+	performJSONRequest(t, handler, http.MethodPost, "/auth/totp/challenge",
+		map[string]string{"challenge_id": challengeID, "code": rightCode}, "", http.StatusOK)
 }
 
 // TestSessionIssueBudgetWindowRolls pins the gate itself: a spent bucket
@@ -128,20 +150,22 @@ func TestSessionIssueBudgetWindowRolls(t *testing.T) {
 	server := &Server{sessionIssueLimiter: security.NewRateLimiter(2, 80*time.Millisecond)}
 
 	for range 2 {
-		if _, ok := server.sessionIssueGate("account-a"); !ok {
+		if !server.sessionIssueGate("account-a") {
 			t.Fatal("a session inside the budget was refused")
 		}
 	}
-	retryAfter, ok := server.sessionIssueGate("account-a")
-	if ok || retryAfter <= 0 {
-		t.Fatalf("N+1st = (%v, %v), want refused with a positive retry-after", retryAfter, ok)
+	if server.sessionIssueGate("account-a") || !server.sessionIssuePeek("account-a") {
+		t.Fatal("N+1st was admitted, or the spent bucket does not peek as full")
 	}
-	if _, ok := server.sessionIssueGate("account-b"); !ok {
+	if server.sessionIssuePeek("account-b") {
+		t.Fatal("another account peeks as full")
+	}
+	if !server.sessionIssueGate("account-b") {
 		t.Fatal("another account was refused")
 	}
 
 	time.Sleep(120 * time.Millisecond)
-	if _, ok := server.sessionIssueGate("account-a"); !ok {
+	if server.sessionIssuePeek("account-a") || !server.sessionIssueGate("account-a") {
 		t.Fatal("the budget did not reopen after its window")
 	}
 }

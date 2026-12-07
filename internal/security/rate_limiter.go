@@ -75,18 +75,14 @@ func (l *RateLimiter) Allow(key string) bool {
 	return allowed
 }
 
-// Peek reports whether key's window in force is full, without charging it, and
-// the time left in that window. An absent or expired window is not full.
-func (l *RateLimiter) Peek(key string) (retryAfter time.Duration, full bool) {
+// Full reports whether key's window in force is spent, without charging it. An
+// absent or expired window is not full.
+func (l *RateLimiter) Full(key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	now := l.now().UTC()
 	entry, exists := l.entries[key]
-	if !exists || now.Sub(entry.windowStart) >= l.window || entry.count < l.limit {
-		return 0, false
-	}
-	return max(entry.windowStart.Add(l.window).Sub(now), 0), true
+	return exists && l.now().UTC().Sub(entry.windowStart) < l.window && entry.count >= l.limit
 }
 
 // Reserve charges one slot to key, like Allow, and returns it so the caller
