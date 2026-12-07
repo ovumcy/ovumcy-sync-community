@@ -325,6 +325,24 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # A Dockerfile-only PR skips the Go battery, so nothing else notices the
+      # image's compiler drifting from go.mod. The Dockerfile pins the golang
+      # image at the minor (or finer); go.mod's toolchain line, else its go
+      # line, must sit inside that version.
+      - name: Dockerfile Go toolchain matches go.mod
+        run: |
+          set -euo pipefail
+          img=$(sed -nE '1,/^FROM /s/^FROM +golang:([0-9]+(\.[0-9]+)*)[-@ ].*/\1/p' Dockerfile | head -n 1)
+          want=$(sed -nE 's/^toolchain +go([0-9][0-9.]*)$/\1/p' go.mod | head -n 1)
+          [ -n "$want" ] || want=$(sed -nE 's/^go +([0-9][0-9.]*)$/\1/p' go.mod | head -n 1)
+          [ -n "$img" ] || { echo "::error::no golang image version found on the first FROM line of Dockerfile"; exit 1; }
+          [ -n "$want" ] || { echo "::error::no go/toolchain directive found in go.mod"; exit 1; }
+          if [ "$want" != "$img" ] && [ "${want#"$img".}" = "$want" ]; then
+            echo "::error::Dockerfile builds with golang $img but go.mod requires $want; move them together"
+            exit 1
+          fi
+          echo "Dockerfile golang $img matches go.mod $want"
+
       - name: Docker Compose config
         run: docker compose config
 
