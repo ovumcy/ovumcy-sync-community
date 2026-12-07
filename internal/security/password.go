@@ -115,7 +115,9 @@ func HashPassword(password string) (string, error) {
 func HashPasswordForRehash(password string) (string, error) {
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), PasswordHashCost)
 	if err != nil {
-		return "", err // a password over bcrypt's 72-byte ceiling cannot have verified, so this is unreachable for a verified one
+		// bcrypt verifies only the first 72 bytes, so a longer password can
+		// match a 72-byte one and land here; that login skips the upgrade.
+		return "", err
 	}
 	return string(hash), nil
 }
