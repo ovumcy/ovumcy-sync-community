@@ -54,6 +54,41 @@ type AuthService struct {
 	now            func() time.Time
 	hashPassword   func(string) (string, error)
 	totpChallenges TOTPChallengeIssuer
+	// sessionIssueGate meters session issuance per account (nil = unmetered).
+	// It runs only after the password (or the TOTP challenge) verified, so a
+	// refusal reveals nothing to a caller without the credentials.
+	sessionIssueGate func(accountID string) (retryAfter time.Duration, ok bool)
+}
+
+// SessionIssueLimitedError reports an account whose session-issue budget is
+// spent and when it opens again. errors.Is(err, ErrSessionIssueLimited)
+// matches it.
+type SessionIssueLimitedError struct {
+	RetryAfter time.Duration
+}
+
+// ErrSessionIssueLimited is the sentinel a SessionIssueLimitedError unwraps to.
+var ErrSessionIssueLimited = errors.New("session_issue_limited")
+
+func (e *SessionIssueLimitedError) Error() string { return ErrSessionIssueLimited.Error() }
+
+func (e *SessionIssueLimitedError) Unwrap() error { return ErrSessionIssueLimited }
+
+// SetSessionIssueGate installs the per-account budget a password login and a
+// TOTP-challenge completion draw on before they write a session. The managed
+// bridge mint and registration never consult it.
+func (s *AuthService) SetSessionIssueGate(gate func(accountID string) (time.Duration, bool)) {
+	s.sessionIssueGate = gate
+}
+
+func (s *AuthService) checkSessionIssueBudget(accountID string) error {
+	if s.sessionIssueGate == nil {
+		return nil
+	}
+	if retryAfter, ok := s.sessionIssueGate(accountID); !ok {
+		return &SessionIssueLimitedError{RetryAfter: retryAfter}
+	}
+	return nil
 }
 
 type AuthResult struct {
@@ -700,6 +735,9 @@ func (s *AuthService) createSessionForVerifiedPassword(
 	accountID string,
 	verifiedHash string,
 ) (AuthResult, error) {
+	if err := s.checkSessionIssueBudget(accountID); err != nil {
+		return AuthResult{}, err
+	}
 	session, result, err := s.newSession(accountID, s.now().UTC())
 	if err != nil {
 		return AuthResult{}, err // codecov:ignore -- newSession fails only on a crypto-primitive error that cannot occur in practice (see its own codecov:ignore annotations).
@@ -722,6 +760,9 @@ func (s *AuthService) createSessionConsumingChallenge(
 	accountID string,
 	challengeIDHash string,
 ) (AuthResult, error) {
+	if err := s.checkSessionIssueBudget(accountID); err != nil {
+		return AuthResult{}, err
+	}
 	session, result, err := s.newSession(accountID, s.now().UTC())
 	if err != nil {
 		return AuthResult{}, err // codecov:ignore -- newSession fails only on a crypto-primitive error that cannot occur in practice (see its own codecov:ignore annotations).
