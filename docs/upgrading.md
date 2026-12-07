@@ -4,6 +4,18 @@ The ordinary path is: pull the new image, run `migrate`, start `serve`. Rolling 
 symmetric — read "Rollback limits" before you start. Background:
 [self-hosting.md](self-hosting.md) ("Upgrading And Rolling Back").
 
+## Compatibility
+
+- **Ovumcy app:** the public Ovumcy app needs the first release after v0.3.0 or newer. Against
+  v0.3.0 its registration fails after the account is created, and its step-up requests (2FA code
+  on password change and recovery-code regeneration, password on account and device removal) are
+  refused or ignored.
+- **ovumcy-managed:** v0.2.0 and later send `as_of` on the bridge lapse and reactivation signals,
+  which v0.3.0 refuses and later releases require. Upgrade this server first, and deploy it by
+  version or digest.
+- The release notes of each version open with its own `Compatibility` block
+  ([CHANGELOG.md](../CHANGELOG.md)).
+
 ## Pre-upgrade checklist
 
 1. **Back up the database.** Stop writes or snapshot the volume, then copy the `/data` volume
@@ -15,9 +27,12 @@ symmetric — read "Rollback limits" before you start. Background:
 3. **Read the release notes** for the target version for new or changed environment variables.
 4. **Pin the image by digest.** Resolve the tag you intend to run to its `sha256:` digest and
    reference `ghcr.io/ovumcy/ovumcy-sync-community@sha256:<digest>` in your compose file, so what
-   you verified is what runs. Release tags are `X.Y.Z`, `vX.Y.Z`, `X.Y` and `latest`; `latest`
-   and `X.Y` move only when a release is tagged. `main` is the unreleased tip of the main branch
-   and may carry migrations no release has announced: do not run it in production.
+   you verified is what runs. Release tags are `X.Y.Z`, `vX.Y.Z`, `X.Y` and `latest`. From the
+   first release after v0.3.0 on, `latest` and `X.Y` move only when a release is tagged; v0.3.0
+   itself predates that rule and was published without `0.3.0` or `0.3` tags, and until the next
+   release `latest` names an unreleased build of main. Use `vX.Y.Z` (or its digest), not
+   `latest`. `main` is the unreleased tip of the main branch and may carry migrations no release
+   has announced: do not run it in production.
 5. **Verify the signature and provenance** of that image as described in "Verifying Release
    Integrity" in [self-hosting.md](self-hosting.md) (cosign v3 or newer; `gh attestation verify`
    for provenance and SBOMs). Do not copy the commands here; that section is the reference.
@@ -53,16 +68,51 @@ symmetric — read "Rollback limits" before you start. Background:
    `GET /healthz` is a constant liveness answer and does not prove the database is usable.
 6. Smoke-test from the Ovumcy app: sign in and run one sync.
 
+## Upgrading from v0.3.0
+
+v0.3.0 is the last release before a long run of hardening; the full list is in
+[CHANGELOG.md](../CHANGELOG.md). What an operator has to act on:
+
+1. **Migrations `0009` to `0013` run on the first `migrate`** (TOTP failure windows, session to
+   device binding, entitlement-signal ordering, expiry and lapsed-sweep indexes). On a large
+   database the index builds can take minutes; `migrate` has no time limit.
+2. **Settings v0.3.0 accepted that now stop startup and `migrate`,** each with an error naming
+   the variable (never its value). Fix them before the upgrade window:
+   - `FIELD_ENCRYPTION_KEY` whose decoded bytes are all zero. Replace it with
+     `openssl rand -hex 32`; 2FA owners then sign in with a recovery code and re-enroll
+     ([troubleshooting.md](troubleshooting.md)).
+   - `METRICS_ENABLED=true` without `METRICS_BEARER_TOKEN`, or a `METRICS_BEARER_TOKEN` or
+     `MANAGED_BRIDGE_TOKEN` shorter than 32 bytes, or the two tokens equal.
+   - An `ALLOWED_ORIGINS` entry that is not exactly `scheme://host[:port]` (`*`, `null`, a
+     trailing `/` or a path).
+   - A public IPv4 range wider than /12 in `TRUSTED_PROXY_CIDRS`.
+   - `LAPSED_ACCOUNT_GRACE_PERIOD` under `24h`.
+   - A `DB_PATH` that carries its own `_txlock`.
+   - With the Caddy example: an unset `SYNC_SITE_ADDRESS` (it no longer defaults to plain-HTTP
+     `:80`).
+3. **Rate-limit defaults moved.** The credential routes now default to 5 requests per 15 minutes
+   (`AUTH_RATE_LIMIT_*`); sync routes have their own `SYNC_RATE_LIMIT_*` (default 10 per minute).
+   If you set `AUTH_RATE_LIMIT_*` to loosen sync throttling, move that to `SYNC_RATE_LIMIT_*`.
+4. **Compose hardening.** Containers run with a read-only root filesystem and no capabilities; an
+   override that writes outside `/data` in the app container needs its own `tmpfs` or volume.
+   Compare your override files with the new `docker-compose.yml`.
+5. **Clients.** Requests with a body must be sent as `application/json`; account deletion,
+   recovery-key replacement and device removal need step-up credentials. The current Ovumcy app
+   does all of this; an older or third-party client may not.
+6. **Rollback.** An image-only rollback to v0.3.0 is not safe (next section): keep the backup you
+   took before `migrate`.
+
 ## Rollback limits
 
-- Migrations are forward-only; there are no down-migrations. After a newer build migrates the
-  database, an older build refuses to start against it.
+- Migrations are forward-only; there are no down-migrations.
 - A rollback is a pair: the older image **and** the database backup taken before the upgrade.
   Writes made after the upgrade are not in that backup and are lost on restore.
 - If losing those writes is unacceptable, fix forward on the newer build instead of rolling back.
-- A rolled-back image started against an unrestored database does not serve traffic; it exits at
-  startup, and a running older process turns `503 not_ready` once a newer image migrates the
-  volume.
+- Builds after v0.3.0 refuse a database a newer build migrated: they exit at startup, and a
+  running older process turns `503 not_ready` once a newer image migrates the volume.
+- **v0.3.0 and earlier do not check.** Started on a database a newer build migrated, v0.3.0
+  serves and writes on a schema it does not know. Rolling back to v0.3.0 always means restoring
+  the pre-upgrade backup first; never start it on the migrated volume.
 - Restore `FIELD_ENCRYPTION_KEY` to the value that matches the restored data.
 
 Symptoms during an upgrade are covered in [troubleshooting.md](troubleshooting.md).

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Compatibility
+
+- **Ovumcy app:** every public Ovumcy app release needs this version of the server or newer. Against v0.3.0 the app's registration fails after the account is created (the recovery-key upload carries `current_password`, which v0.3.0 refuses as an unknown field, and a retry then finds the login taken), password change and recovery-code regeneration with a 2FA code are refused, and `DELETE /account` and device removal ignore the step-up body.
+- **ovumcy-managed:** v0.2.0 and later send `as_of` on the bridge lapse and reactivation signals; v0.3.0 refuses it as an unknown field and this version requires it. Upgrade this server before (or together with) ovumcy-managed, and deploy it by version or digest, never by `latest`.
+- **Upgrading from v0.3.0:** migrations `0009` to `0013` run on the first `migrate`, and several settings that v0.3.0 accepted now stop startup (and `migrate`) until they are fixed. Read "Upgrading from v0.3.0" in [docs/upgrading.md](docs/upgrading.md) before you pull the image.
+- **Rolling back to v0.3.0 needs the pre-upgrade backup.** v0.3.0 does not check for a newer schema: started on a database this version migrated, it serves and writes on a schema it does not know. Restore the backup taken before `migrate`, then start v0.3.0. Builds from this version on refuse a newer schema instead.
+
 ### Added
 
 - **`MAX_SESSIONS_PER_ACCOUNT`: cap live sessions per account.** Unset, it is the larger of `10` and twice `MAX_DEVICES`, so an existing deployment starts unchanged. A sign-in past it (password login, TOTP challenge completion, managed-bridge session) revokes the account's expired, then oldest-created sessions beyond it in the same transaction, so that device's next request answers `401` and it signs in again; other accounts are untouched. Before, every successful login added a session that lived out `SESSION_TTL`, unbounded per account. Startup refuses an explicit value below `MAX_DEVICES`. An account already holding more sessions than the cap drops to it at its next sign-in.

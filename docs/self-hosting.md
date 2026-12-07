@@ -156,7 +156,7 @@ Upgrading is the ordinary path: pull the new image, run `migrate`, start `serve`
 
 **Rolling the binary back is not symmetric.** Migrations only move forward — there is no down-migration in this service — so once a newer build has migrated the database, an older build cannot interpret the schema on disk.
 
-A binary started against a database carrying migrations it does not embed refuses to run. `serve` aborts before it opens a listener, and `migrate` refuses too, both naming the migration in question:
+From the first release after v0.3.0 on, a binary started against a database carrying migrations it does not embed refuses to run. `serve` aborts before it opens a listener, and `migrate` refuses too, both naming the migration in question:
 
 ```
 database schema is ahead of this binary: schema_migrations records migration(s)
@@ -165,6 +165,8 @@ them, or restore the database backup taken before that upgrade
 ```
 
 This is deliberate. The check previously compared how many migrations had been applied against how many the binary embedded, so a rolled-back binary passed it and served traffic against a schema it did not understand — reading and writing rows whose shape had changed under it. Refusing to start is the safe outcome; a downgraded binary quietly serving is not.
+
+**v0.3.0 and earlier still have the old check.** Started on a database a later build migrated, v0.3.0 passes it, serves, and writes on a schema it does not know. Never start v0.3.0 on a migrated volume: a rollback to it is always the restore below.
 
 The same comparison also runs on every `GET /readyz`, so it covers a process that is *already* running. If a newer image migrates the volume while an older `serve` still holds it, that older process turns not-ready instead of continuing to look serviceable. The container `HEALTHCHECK` probes `/readyz`, so this shows up as an unhealthy container. `GET /healthz` is unaffected — it answers `200` from a constant and is the right target for a proxy or uptime check that only needs to know the process is up.
 
@@ -187,7 +189,7 @@ Back up the SQLite file and its volume as sensitive metadata-bearing infrastruct
 
 At minimum:
 
-1. stop writes or use a consistent volume snapshot;
+1. take a WAL-safe copy: an atomic volume snapshot, a copy with the service stopped, or SQLite's `VACUUM INTO` while it runs — never separate copies of the `.sqlite`, `-wal` and `-shm` files of a running service;
 2. back up the `/data` volume;
 3. protect backups as sensitive operational artifacts.
 
