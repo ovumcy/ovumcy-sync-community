@@ -251,10 +251,12 @@ func TestSpentStepUpBudgetLeavesSignInReachable(t *testing.T) {
 	}
 }
 
-// TestStepUpSuccessResetsBothBuckets: an in-session success clears the
-// client and the account bucket, so the owner's typos never accumulate into
-// a lock-out of their own settings.
-func TestStepUpSuccessResetsBothBuckets(t *testing.T) {
+// TestStepUpSuccessClearsOnlyTheClientBucket: an in-session success clears the
+// owner's client bucket but not the pooled account bucket, which also holds
+// the failures of any other holder of a session and the password. The
+// failures spent so far stay on the account, so only the guesses the account
+// bucket had left remain.
+func TestStepUpSuccessClearsOnlyTheClientBucket(t *testing.T) {
 	auth, totp, now := fixedTOTPClock(t)
 	accountID, sessionToken, secret, _ := enrollTOTP(t, auth, totp, now)
 	ctx := fromClient("198.51.100.9")
@@ -278,13 +280,11 @@ func TestStepUpSuccessResetsBothBuckets(t *testing.T) {
 	later := start.Add(security.TOTPStepSeconds * time.Second)
 	setTOTPClock(auth, totp, later)
 	wrong = wrongTOTPCode(t, secret, later)
-	for i := range maxTOTPAttempts {
-		if err := regen(wrong); !errors.Is(err, ErrTOTPInvalidCode) {
-			t.Fatalf("guess %d after a success: expected a full fresh budget, got %v", i+1, err)
-		}
+	if err := regen(wrong); !errors.Is(err, ErrTOTPInvalidCode) {
+		t.Fatalf("the one guess the account bucket had left: expected ErrTOTPInvalidCode, got %v", err)
 	}
 	if err := regen(wrong); !errors.Is(err, ErrTOTPLocked) {
-		t.Fatalf("expected the fresh budget to cap at %d, got %v", maxTOTPAttempts, err)
+		t.Fatalf("a success must not refill the pooled account bucket, got %v", err)
 	}
 }
 

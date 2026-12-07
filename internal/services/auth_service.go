@@ -776,7 +776,7 @@ func (s *AuthService) createSessionConsumingChallenge(
 	if err != nil {
 		return AuthResult{}, err // codecov:ignore -- newSession fails only on a crypto-primitive error that cannot occur in practice (see its own codecov:ignore annotations).
 	}
-	if err := s.store.ConsumeTOTPChallengeAndCreateSession(ctx, challengeIDHash, session, s.maxSessions); err != nil {
+	if err := s.store.ConsumeTOTPChallengeAndCreateSession(ctx, challengeIDHash, session, s.maxSessions, maxTOTPChallengeFailedAttempts); err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			return AuthResult{}, ErrTOTPChallengeInvalid
 		}

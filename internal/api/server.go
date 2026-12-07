@@ -876,8 +876,12 @@ func mapTOTPError(writer http.ResponseWriter, err error) {
 		writeError(writer, http.StatusUnauthorized, "totp_replayed")
 	case errors.Is(err, services.ErrTOTPChallengeInvalid):
 		writeError(writer, http.StatusUnauthorized, "totp_challenge_invalid")
-	case errors.Is(err, services.ErrTOTPSecretEncrypt),
-		errors.Is(err, services.ErrTOTPSecretDecrypt):
+	case errors.Is(err, services.ErrTOTPSecretDecrypt):
+		// The stored secret does not open under the configured key (a wrong
+		// FIELD_ENCRYPTION_KEY, or a swapped row): the same fail-closed 503 as
+		// a missing key, not a server fault.
+		writeError(writer, http.StatusServiceUnavailable, "totp_not_configured")
+	case errors.Is(err, services.ErrTOTPSecretEncrypt):
 		writeError(writer, http.StatusInternalServerError, "totp_secret_failed")
 	case errors.Is(err, services.ErrUnauthorized):
 		writeError(writer, http.StatusUnauthorized, "unauthorized")

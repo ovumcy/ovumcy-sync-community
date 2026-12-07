@@ -165,13 +165,13 @@ func TestConsumeTOTPChallengeAndCreateSessionYieldsOneSession(t *testing.T) {
 		t.Fatalf("seed challenge: %v", err)
 	}
 
-	if err := store.ConsumeTOTPChallengeAndCreateSession(ctx, "challenge", guardSession("other-account", "foreign"), testMaxSessions); !errors.Is(err, ErrNotFound) {
+	if err := store.ConsumeTOTPChallengeAndCreateSession(ctx, "challenge", guardSession("other-account", "foreign"), testMaxSessions, 5); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound for another account's challenge, got %v", err)
 	}
-	if err := store.ConsumeTOTPChallengeAndCreateSession(ctx, "challenge", guardSession("guard-account", "first"), testMaxSessions); err != nil {
+	if err := store.ConsumeTOTPChallengeAndCreateSession(ctx, "challenge", guardSession("guard-account", "first"), testMaxSessions, 5); err != nil {
 		t.Fatalf("first consume: %v", err)
 	}
-	if err := store.ConsumeTOTPChallengeAndCreateSession(ctx, "challenge", guardSession("guard-account", "second"), testMaxSessions); !errors.Is(err, ErrNotFound) {
+	if err := store.ConsumeTOTPChallengeAndCreateSession(ctx, "challenge", guardSession("guard-account", "second"), testMaxSessions, 5); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound on a consumed challenge, got %v", err)
 	}
 
@@ -201,7 +201,7 @@ func TestConsumeTOTPChallengeAndCreateSessionRollsBackOnInsertFailure(t *testing
 
 	duplicate := guardSession("guard-account", "taken")
 	duplicate.ID = "another-id"
-	if err := store.ConsumeTOTPChallengeAndCreateSession(ctx, "challenge", duplicate, testMaxSessions); err == nil || errors.Is(err, ErrNotFound) {
+	if err := store.ConsumeTOTPChallengeAndCreateSession(ctx, "challenge", duplicate, testMaxSessions, 5); err == nil || errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected the duplicate token insert to fail, got %v", err)
 	}
 	if _, err := store.FindTOTPChallengeByHash(ctx, "challenge"); err != nil {

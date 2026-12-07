@@ -674,7 +674,7 @@ paths:
                 rateLimited:
                   value: { error: rate_limited }
         "500":
-          description: Internal error, including a field-decryption failure while opening the pending secret.
+          description: Internal error.
           content:
             application/json:
               schema:
@@ -682,10 +682,8 @@ paths:
               examples:
                 internalError:
                   value: { error: internal_error }
-                secretFailed:
-                  value: { error: totp_secret_failed }
         "503":
-          description: Server has no FIELD_ENCRYPTION_KEY configured.
+          description: Server has no FIELD_ENCRYPTION_KEY configured, or the configured key cannot open the stored secret (a wrong key); fails closed.
           content:
             application/json:
               schema:
@@ -755,7 +753,7 @@ paths:
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
-          description: Internal error, including a field-decryption failure while opening the stored secret.
+          description: Internal error.
           content:
             application/json:
               schema:
@@ -763,10 +761,8 @@ paths:
               examples:
                 internalError:
                   value: { error: internal_error }
-                secretFailed:
-                  value: { error: totp_secret_failed }
         "503":
-          description: Server has no FIELD_ENCRYPTION_KEY configured.
+          description: Server has no FIELD_ENCRYPTION_KEY configured, or the configured key cannot open the stored secret (a wrong key); fails closed.
           content:
             application/json:
               schema:
@@ -835,7 +831,7 @@ paths:
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
-          description: Internal error, including a field-decryption failure while opening the stored secret.
+          description: Internal error.
           content:
             application/json:
               schema:
@@ -843,10 +839,8 @@ paths:
               examples:
                 internalError:
                   value: { error: internal_error }
-                secretFailed:
-                  value: { error: totp_secret_failed }
         "503":
-          description: Server has no FIELD_ENCRYPTION_KEY configured.
+          description: Server has no FIELD_ENCRYPTION_KEY configured, or the configured key cannot open the stored secret (a wrong key); fails closed.
           content:
             application/json:
               schema:

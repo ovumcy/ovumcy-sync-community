@@ -189,7 +189,10 @@ func (b totpBudget) succeedSignIn(reservation totpReservation) {
 }
 
 // succeedInSession is the success of a check only a live session of the
-// account reaches: both buckets hold the owner's own mistakes, so both clear.
-func (b totpBudget) succeedInSession() {
-	b.limiter.reset(b.client, b.account)
+// account reaches. It forgives only this client, like the sign-in success: a
+// stolen session plus the password reaches these checks too, and the account
+// bucket pools every client's failures, so an owner's step-up must not hand
+// that holder five fresh guesses by wiping it.
+func (b totpBudget) succeedInSession(reservation totpReservation) {
+	b.succeedSignIn(reservation)
 }

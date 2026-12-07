@@ -88,7 +88,7 @@ func TestMintPastMaxSessionsRevokesTheOldestOfThatAccountOnly(t *testing.T) {
 				}
 			},
 			mint: func(store *Store, session models.Session) error {
-				return store.ConsumeTOTPChallengeAndCreateSession(ctx, "challenge", session, maxSessions)
+				return store.ConsumeTOTPChallengeAndCreateSession(ctx, "challenge", session, maxSessions, 5)
 			},
 		},
 		{
