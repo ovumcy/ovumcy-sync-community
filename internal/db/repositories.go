@@ -540,7 +540,9 @@ const (
 // them already, so the explicit deletes are defense-in-depth against schema
 // drift that keep the erased-rows contract legible without relying on cascade
 // alone. TestAccountChildTablesCoverEveryAccountKeyedTable fails when a table
-// keyed by account_id is missing here.
+// keyed by account_id is missing here. managed_revoke_tombstones has no
+// foreign key (its rows exist for ids with no account yet), so for it the
+// explicit delete is the only one.
 var accountChildTables = [...]string{
 	"sessions",
 	"devices",
@@ -549,6 +551,7 @@ var accountChildTables = [...]string{
 	"password_reset_tokens",
 	"totp_challenges",
 	"totp_failure_windows",
+	"managed_revoke_tombstones",
 }
 
 // deleteAccountChildRows deletes accountID's rows from every accountChildTables
@@ -1011,7 +1014,8 @@ func (s *Store) mintCappedSession(
 // commits after deletes the session with the rest. Either way no session
 // minted across a lapse survives it. A non-nil authorizedAt (the managed
 // service's authorization instant) also requires it to be later than the
-// newest stamped revoke (sessions_revoked_as_of), else
+// newest stamped revoke (revokedAsOfSQL: the account's stamp, or a tombstone
+// left by a revoke that arrived before the account existed), else
 // ErrManagedAuthorizationRevoked: a revoke that commits first refuses a mint
 // it outranks, one that commits after deletes the session. The account's
 // oldest sessions past maxSessions are revoked in the same transaction.
@@ -1025,7 +1029,7 @@ func (s *Store) CreateSessionForUnlapsedManagedAccount(ctx context.Context, sess
 			ctx,
 			`INSERT INTO sessions (id, account_id, token_hash, created_at, last_seen_at, expires_at)
 			 SELECT ?, id, ?, ?, ?, ? FROM accounts WHERE id = ? AND mode = 'managed' AND lapsed_at IS NULL
-			   AND (?7 IS NULL OR sessions_revoked_as_of IS NULL OR sessions_revoked_as_of < ?7)`,
+			   AND (?7 IS NULL OR `+revokedAsOfSQL+` < ?7)`,
 			session.ID,
 			session.TokenHash,
 			session.CreatedAt.UTC().Format(time.RFC3339Nano),
@@ -1045,6 +1049,12 @@ func (s *Store) CreateSessionForUnlapsedManagedAccount(ctx context.Context, sess
 	})
 }
 
+// revokedAsOfSQL is the newest stamped revoke for the accounts row in scope:
+// the larger of its sessions_revoked_as_of and a tombstone for its id, -1
+// when neither is set.
+const revokedAsOfSQL = `max(COALESCE(accounts.sessions_revoked_as_of, -1),
+	COALESCE((SELECT revoked_as_of FROM managed_revoke_tombstones WHERE account_id = accounts.id), -1))`
+
 // classifyRefusedManagedMint tells a mint refused by a newer revoke stamp
 // (ErrManagedAuthorizationRevoked) from one refused for an absent, lapsed or
 // self-hosted account (ErrNotFound), read inside the refusing transaction.
@@ -1052,7 +1062,7 @@ func classifyRefusedManagedMint(ctx context.Context, tx *sql.Tx, accountID strin
 	var revokedAsOf sql.NullInt64
 	err := tx.QueryRowContext(
 		ctx,
-		`SELECT sessions_revoked_as_of FROM accounts WHERE id = ? AND mode = 'managed' AND lapsed_at IS NULL`,
+		`SELECT `+revokedAsOfSQL+` FROM accounts WHERE id = ? AND mode = 'managed' AND lapsed_at IS NULL`,
 		accountID,
 	).Scan(&revokedAsOf)
 	if err != nil {
@@ -1884,7 +1894,9 @@ func (s *Store) DeleteAllSessionsForAccount(ctx context.Context, accountID strin
 // blob, devices, recovery-key package and lapse state stay as they are. A
 // non-nil asOf (the managed service's revoke instant) is recorded in the same
 // transaction as sessions_revoked_as_of, which never moves backwards, so a
-// mint authorized at or before it is refused afterwards.
+// mint authorized at or before it is refused afterwards. For an id with no
+// account row at all the stamp goes to managed_revoke_tombstones instead, so
+// a mint that creates the account later is still ordered against it.
 func (s *Store) DeleteManagedAccountSessions(ctx context.Context, accountID string, asOf *time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1903,6 +1915,16 @@ func (s *Store) DeleteManagedAccountSessions(ctx context.Context, accountID stri
 			asOf.UnixNano(),
 		); err != nil {
 			return fmt.Errorf("stamp managed session revoke: %w", err)
+		}
+		if _, err := tx.ExecContext(
+			ctx,
+			`INSERT INTO managed_revoke_tombstones (account_id, revoked_as_of)
+			 SELECT ?1, ?2 WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)
+			 ON CONFLICT(account_id) DO UPDATE SET revoked_as_of = max(revoked_as_of, excluded.revoked_as_of)`,
+			accountID,
+			asOf.UnixNano(),
+		); err != nil {
+			return fmt.Errorf("stamp managed revoke tombstone: %w", err)
 		}
 	}
 	if _, err := tx.ExecContext(

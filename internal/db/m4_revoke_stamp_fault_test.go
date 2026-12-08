@@ -56,4 +56,16 @@ func TestDeleteManagedAccountSessionsSurfacesStoreFailures(t *testing.T) {
 			t.Fatalf("a failed stamp must delete no session, got %v", err)
 		}
 	})
+
+	t.Run("tombstone", func(t *testing.T) {
+		store, dbPath := newFileBackedTestStore(t)
+		seedSessionRevokeAccount(t, store, "managed-tombstone-fault", "managed")
+		dropTable(t, dbPath, "managed_revoke_tombstones")
+		if err := store.DeleteManagedAccountSessions(ctx, "managed-tombstone-fault", &asOf); err == nil {
+			t.Fatal("expected the tombstone write to fail")
+		}
+		if _, err := store.FindSessionByTokenHash(ctx, "managed-tombstone-fault-token-hash-a"); err != nil {
+			t.Fatalf("a failed tombstone write must delete no session, got %v", err)
+		}
+	})
 }
