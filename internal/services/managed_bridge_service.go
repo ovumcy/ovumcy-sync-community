@@ -220,7 +220,12 @@ func (s *ManagedBridgeService) RevokeManagedAccountSessionsAsOf(
 	if err != nil {
 		return err
 	}
+	// A bad as_of drops only the stamp: the sessions are deleted anyway, so a
+	// skewed caller clock never leaves them live.
 	if !validManagedInstant(asOf, s.now().UTC()) {
+		if err := s.store.DeleteManagedAccountSessions(ctx, accountID, nil); err != nil {
+			return err
+		}
 		return ErrInvalidManagedInstant
 	}
 

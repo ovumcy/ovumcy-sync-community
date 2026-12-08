@@ -143,6 +143,10 @@ runs, a v0.4.0 image refuses the database at startup (the schema-ahead check), s
 restoring the backup taken before `migrate`, not swapping the image alone. Self-hosted deployments
 that never set `MANAGED_BRIDGE_TOKEN` see no behaviour change.
 
+`POST /managed/accounts/{account_id}/sessions/revoke` now reads an optional JSON body
+(`{"as_of": …}`) and refuses unknown fields: a body v0.4.0 ignored, such as `{"reason":"x"}`,
+answers `400 invalid_json` and revokes nothing. No body, or an empty one, behaves as before.
+
 ## Rollback limits
 
 - Migrations are forward-only; there are no down-migrations.

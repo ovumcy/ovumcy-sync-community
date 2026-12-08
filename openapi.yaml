@@ -1018,7 +1018,10 @@ paths:
         `POST /managed/accounts/{account_id}/sessions/revoke`, no session is
         issued (409 `managed_authorization_revoked`), so a sign-in authorized
         before "sign out everywhere" cannot survive it by arriving late.
-        Omitted, the mint is not ordered against revokes (v0.4.0 behaviour).
+        Like a lapse, the stamp is stored on the account row: a revoke sent
+        while the account does not exist here (before its first mint, or
+        after an erase or the lapsed-account sweep) stamps nothing, so a mint
+        authorized before it still issues a session. Omitted, the mint is not ordered against revokes (v0.4.0 behaviour).
       security:
         - managedBridgeAuth: []
       requestBody:
@@ -1345,7 +1348,7 @@ paths:
                 revoked:
                   value: { status: sessions_revoked }
         "400":
-          description: "`invalid_managed_account`: account_id fails the managed-account id pattern. `invalid_managed_instant`: `as_of` is zero, before the Unix epoch, or more than 5 minutes ahead of this server's clock; nothing is revoked. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`)."
+          description: "`invalid_managed_account`: account_id fails the managed-account id pattern. `invalid_managed_instant`: `as_of` is zero, before the Unix epoch, or more than 5 minutes ahead of this server's clock; the sessions are still deleted, but no stamp is stored, so retry with a corrected `as_of` to refuse late mints. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`)."
           content:
             application/json:
               schema:

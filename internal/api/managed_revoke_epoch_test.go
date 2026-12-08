@@ -62,6 +62,19 @@ func TestManagedRevokeAfterAMintDeletesItsSession(t *testing.T) {
 	performJSONRequest(t, handler, http.MethodGet, "/auth/session", nil, token, http.StatusUnauthorized)
 }
 
+// A revoke whose as_of is out of bounds answers 400 but still deletes the
+// sessions: a skewed caller clock never leaves them live.
+func TestManagedRevokeWithAnOutOfBoundsAsOfStillDeletesSessions(t *testing.T) {
+	handler := newTestServer(t)
+	const accountID = "managedepoch05"
+	token := mintManagedAt(t, handler, accountID, time.Now().UTC().Add(-time.Minute), http.StatusOK)
+
+	performJSONRequest(t, handler, http.MethodPost, sessionsRevokePath(accountID),
+		map[string]string{"as_of": time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano)},
+		bridgeToken, http.StatusBadRequest)
+	performJSONRequest(t, handler, http.MethodGet, "/auth/session", nil, token, http.StatusUnauthorized)
+}
+
 // A lapsed account still answers managed_account_lapsed when the mint
 // carries an authorization instant the stamp does not outrank.
 func TestManagedMintWithAuthorizedAtOnALapsedAccountIsLapsed(t *testing.T) {
@@ -84,7 +97,7 @@ func TestManagedMintWithAuthorizedAtOnALapsedAccountIsLapsed(t *testing.T) {
 }
 
 // Instants outside the entitlement signal's bounds are refused on both
-// routes before anything is written.
+// routes; neither writes a stamp.
 func TestManagedRevokeAndMintRefuseOutOfBoundsInstants(t *testing.T) {
 	handler := newTestServer(t)
 	const accountID = "managedepoch04"
