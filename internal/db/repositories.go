@@ -30,6 +30,11 @@ var ErrStaleGeneration = errors.New("stale_generation")
 // that is itself above it.
 var ErrGenerationOutOfRange = errors.New("generation_out_of_range")
 
+// ErrManagedAuthorizationRevoked is returned by
+// CreateSessionForUnlapsedManagedAccount when the mint's authorization
+// instant is not later than the account's newest stamped session revoke.
+var ErrManagedAuthorizationRevoked = errors.New("managed_authorization_revoked")
+
 // ErrRecoveryKeyConflict is returned by ReplaceManagedRecoveryKeyPackageExpecting
 // when the stored package's fingerprint is not the expected one (or no package
 // is stored). The check lives in the writing UPDATE; never pre-check via
@@ -1004,26 +1009,62 @@ func (s *Store) mintCappedSession(
 // while the account is still a managed account with no entitlement lapse. A
 // lapse that commits first makes it insert nothing (ErrNotFound); one that
 // commits after deletes the session with the rest. Either way no session
-// minted across a lapse survives it. The account's oldest sessions past
-// maxSessions are revoked in the same transaction.
-func (s *Store) CreateSessionForUnlapsedManagedAccount(ctx context.Context, session models.Session, maxSessions int) error {
+// minted across a lapse survives it. A non-nil authorizedAt (the managed
+// service's authorization instant) also requires it to be later than the
+// newest stamped revoke (sessions_revoked_as_of), else
+// ErrManagedAuthorizationRevoked: a revoke that commits first refuses a mint
+// it outranks, one that commits after deletes the session. The account's
+// oldest sessions past maxSessions are revoked in the same transaction.
+func (s *Store) CreateSessionForUnlapsedManagedAccount(ctx context.Context, session models.Session, maxSessions int, authorizedAt *time.Time) error {
+	var authorizedAtNanos any
+	if authorizedAt != nil {
+		authorizedAtNanos = authorizedAt.UnixNano()
+	}
 	return s.mintCappedSession(ctx, "insert session for unlapsed managed account", session, maxSessions, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(
 			ctx,
 			`INSERT INTO sessions (id, account_id, token_hash, created_at, last_seen_at, expires_at)
-			 SELECT ?, id, ?, ?, ?, ? FROM accounts WHERE id = ? AND mode = 'managed' AND lapsed_at IS NULL`,
+			 SELECT ?, id, ?, ?, ?, ? FROM accounts WHERE id = ? AND mode = 'managed' AND lapsed_at IS NULL
+			   AND (?7 IS NULL OR sessions_revoked_as_of IS NULL OR sessions_revoked_as_of < ?7)`,
 			session.ID,
 			session.TokenHash,
 			session.CreatedAt.UTC().Format(time.RFC3339Nano),
 			session.LastSeenAt.UTC().Format(time.RFC3339Nano),
 			session.ExpiresAt.UTC().Format(time.RFC3339Nano),
 			session.AccountID,
+			authorizedAtNanos,
 		)
 		if err != nil {
 			return fmt.Errorf("insert session for unlapsed managed account: %w", err)
 		}
-		return requireOneRow(result, "insert session for unlapsed managed account")
+		err = requireOneRow(result, "insert session for unlapsed managed account")
+		if errors.Is(err, ErrNotFound) && authorizedAt != nil {
+			return classifyRefusedManagedMint(ctx, tx, session.AccountID, authorizedAt.UnixNano())
+		}
+		return err
 	})
+}
+
+// classifyRefusedManagedMint tells a mint refused by a newer revoke stamp
+// (ErrManagedAuthorizationRevoked) from one refused for an absent, lapsed or
+// self-hosted account (ErrNotFound), read inside the refusing transaction.
+func classifyRefusedManagedMint(ctx context.Context, tx *sql.Tx, accountID string, authorizedAtNanos int64) error {
+	var revokedAsOf sql.NullInt64
+	err := tx.QueryRowContext(
+		ctx,
+		`SELECT sessions_revoked_as_of FROM accounts WHERE id = ? AND mode = 'managed' AND lapsed_at IS NULL`,
+		accountID,
+	).Scan(&revokedAsOf)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("classify refused managed mint: %w", err) // codecov:ignore -- a read on the accounts table the refused INSERT…SELECT just read in the same transaction; failing it needs a fake driver.
+	}
+	if revokedAsOf.Valid && revokedAsOf.Int64 >= authorizedAtNanos {
+		return ErrManagedAuthorizationRevoked
+	}
+	return ErrNotFound // codecov:ignore -- the INSERT…SELECT refused a managed, unlapsed account whose stamp it does not outrank; unreachable inside one transaction.
 }
 
 // CreateSessionForVerifiedPassword inserts a password-only session only while
@@ -1840,18 +1881,42 @@ func (s *Store) DeleteAllSessionsForAccount(ctx context.Context, accountID strin
 // matches keeps its sessions whatever the caller checked. An absent account,
 // a self-hosted one, and a managed one with no sessions all delete nothing and
 // return nil alike, so the caller cannot tell them apart. Sessions only — the
-// blob, devices, recovery-key package and lapse state stay as they are.
-func (s *Store) DeleteManagedAccountSessions(ctx context.Context, accountID string) error {
-	_, err := s.db.ExecContext(
+// blob, devices, recovery-key package and lapse state stay as they are. A
+// non-nil asOf (the managed service's revoke instant) is recorded in the same
+// transaction as sessions_revoked_as_of, which never moves backwards, so a
+// mint authorized at or before it is refused afterwards.
+func (s *Store) DeleteManagedAccountSessions(ctx context.Context, accountID string, asOf *time.Time) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin delete managed account sessions: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	if asOf != nil {
+		if _, err := tx.ExecContext(
+			ctx,
+			`UPDATE accounts SET sessions_revoked_as_of = max(COALESCE(sessions_revoked_as_of, ?2), ?2)
+			 WHERE id = ?1 AND mode = 'managed'`,
+			accountID,
+			asOf.UnixNano(),
+		); err != nil {
+			return fmt.Errorf("stamp managed session revoke: %w", err)
+		}
+	}
+	if _, err := tx.ExecContext(
 		ctx,
 		`DELETE FROM sessions WHERE account_id = ? AND EXISTS (SELECT 1 FROM accounts WHERE id = ? AND mode = 'managed')`,
 		accountID,
 		accountID,
-	)
-	if err != nil {
+	); err != nil {
 		return fmt.Errorf("delete managed account sessions: %w", err)
 	}
 
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit delete managed account sessions: %w", err) // codecov:ignore -- COMMIT on a transaction whose statements all succeeded needs a fake driver, the same deviation documented for DeleteManagedAccount's COMMIT branch in fault_injection_test.go.
+	}
 	return nil
 }
 

@@ -1027,13 +1027,17 @@ func (s *Server) handleManagedSession(writer http.ResponseWriter, request *http.
 		return
 	}
 
-	result, err := s.managedBridge.CreateManagedSession(request.Context(), payload.AccountID)
+	result, err := s.managedBridge.CreateManagedSessionAuthorizedAt(request.Context(), payload.AccountID, payload.AuthorizedAt)
 	if err != nil {
 		switch {
 		case errors.Is(err, services.ErrInvalidManagedAccount):
 			writeError(writer, http.StatusBadRequest, "invalid_managed_account")
+		case errors.Is(err, services.ErrInvalidManagedInstant):
+			writeError(writer, http.StatusBadRequest, "invalid_managed_instant")
 		case errors.Is(err, services.ErrManagedAccountLapsed):
 			writeError(writer, http.StatusConflict, "managed_account_lapsed")
+		case errors.Is(err, services.ErrManagedAuthorizationRevoked):
+			writeError(writer, http.StatusConflict, "managed_authorization_revoked")
 		default:
 			writeError(writer, http.StatusInternalServerError, "internal_error")
 		}
@@ -1069,18 +1073,25 @@ func (s *Server) handleManagedAccountPurge(writer http.ResponseWriter, request *
 // {account_id}/sessions/revoke: it deletes every sync session of the managed
 // account, so one minted before a managed credential change or operator
 // revoke stops authenticating. Gated by withManagedBridge like the
-// other bridge routes, it takes no request body and relays the path id to
+// other bridge routes, it takes an optional {"as_of"} body (absent = the
+// v0.4.0 unstamped revoke) and relays the path id to
 // ManagedBridgeService.RevokeManagedAccountSessions, which owns
 // normalization, the managed-mode scope and idempotency: an unknown account,
 // one with no sessions and a self-hosted account whose id matches all answer
 // the same success, so a repeat is safe and nothing about a self-hosted
 // account leaks.
 func (s *Server) handleManagedAccountSessionsRevoke(writer http.ResponseWriter, request *http.Request) {
-	err := s.managedBridge.RevokeManagedAccountSessions(request.Context(), request.PathValue("account_id"))
+	var payload managedSessionsRevokeRequest
+	if !decodeOptionalJSON(writer, request, &payload, 4<<10) {
+		return
+	}
+	err := s.managedBridge.RevokeManagedAccountSessionsAsOf(request.Context(), request.PathValue("account_id"), payload.AsOf)
 	if err != nil {
 		switch {
 		case errors.Is(err, services.ErrInvalidManagedAccount):
 			writeError(writer, http.StatusBadRequest, "invalid_managed_account")
+		case errors.Is(err, services.ErrInvalidManagedInstant):
+			writeError(writer, http.StatusBadRequest, "invalid_managed_instant")
 		default:
 			writeError(writer, http.StatusInternalServerError, "internal_error")
 		}
@@ -2147,8 +2158,18 @@ type totpChallengeRequest struct {
 	Code        string `json:"code"`
 }
 
+// managedSessionRequest: AuthorizedAt (optional, RFC 3339) is when the
+// managed service authorized this sign-in.
 type managedSessionRequest struct {
-	AccountID string `json:"account_id"`
+	AccountID    string     `json:"account_id"`
+	AuthorizedAt *time.Time `json:"authorized_at"`
+}
+
+// managedSessionsRevokeRequest is the optional POST /managed/accounts/
+// {account_id}/sessions/revoke body; AsOf (RFC 3339) is when the managed
+// service decided the revoke.
+type managedSessionsRevokeRequest struct {
+	AsOf *time.Time `json:"as_of"`
 }
 
 // managedAccountPremiumRequest is the POST /managed/accounts/{account_id}
