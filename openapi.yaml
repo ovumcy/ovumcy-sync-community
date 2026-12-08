@@ -1018,10 +1018,10 @@ paths:
         `POST /managed/accounts/{account_id}/sessions/revoke`, no session is
         issued (409 `managed_authorization_revoked`), so a sign-in authorized
         before "sign out everywhere" cannot survive it by arriving late.
-        Like a lapse, the stamp is stored on the account row: a revoke sent
-        while the account does not exist here (before its first mint, or
-        after an erase or the lapsed-account sweep) stamps nothing, so a mint
-        authorized before it still issues a session. Omitted, the mint is not ordered against revokes (v0.4.0 behaviour).
+        A revoke sent while the account does not exist here (before its
+        first mint, or after an erase or the lapsed-account sweep) is still
+        remembered, so the first mint after it is ordered the same way; an
+        erase of the account drops the stamps it held. Omitted, the mint is not ordered against revokes (v0.4.0 behaviour).
       security:
         - managedBridgeAuth: []
       requestBody:
