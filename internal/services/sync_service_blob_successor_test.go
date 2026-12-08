@@ -11,7 +11,9 @@ import (
 )
 
 // seedGenerationAboveTheBound stores a blob at generation the way v0.3.0
-// could (a device clock a day ahead), past the current ceiling.
+// could (a device clock running ahead), past the current ceiling. Within
+// legacyRowMargin of the ceiling the row still refuses older writes; past it
+// any valid write replaces it.
 func seedGenerationAboveTheBound(t *testing.T, sync *SyncService, accountID, sessionHash string, input PutBlobInput, generation int64) {
 	t.Helper()
 	outlier := models.EncryptedBlob{

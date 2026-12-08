@@ -106,6 +106,11 @@ v0.3.0 is the last release before a long run of hardening; the full list is in
    mode; tighten it by hand. Windows is unchanged.
 7. **Rollback.** An image-only rollback to v0.3.0 is not safe (next section): keep the backup you
    took before `migrate`.
+7. **A blob v0.3.0 stored ahead of the server clock.** A generation more than 15 minutes ahead
+   is now refused. One already stored up to a year ahead (a device whose clock ran fast) refuses
+   older writes as `stale_generation` until the server clock passes it; a client that sends that
+   generation plus one with `expected_generation` set to it writes at once. One stored more than
+   a year ahead is replaced by the next valid write.
 
 ## Startup refusals added after v0.4.0
 
