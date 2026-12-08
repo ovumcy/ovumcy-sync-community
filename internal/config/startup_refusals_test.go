@@ -87,7 +87,7 @@ func TestParseAllowedHostEntryAcceptsAnOptionalCanonicalPort(t *testing.T) {
 			t.Errorf("ParseAllowedHostEntry(%q) = %q, %v, want %q", in, got, err, want)
 		}
 	}
-	for _, in := range []string{"sync.example.com:", "sync.example.com:0", "sync.example.com:08443", "sync.example.com:65536", "sync.example.com:+443", "sync.example.com:80:80", ":8443", "sync.example.com:http"} {
+	for _, in := range []string{"sync.example.com:", "sync.example.com:0", "sync.example.com:08443", "sync.example.com:65536", "sync.example.com:+443", "sync.example.com:80:80", ":8443", "sync.example.com:http", "sync.example.com:443", "sync.example.com:80"} {
 		if got, err := ParseAllowedHostEntry(in); err == nil {
 			t.Errorf("ParseAllowedHostEntry(%q) = %q, want a refusal", in, got)
 		}

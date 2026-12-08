@@ -752,6 +752,11 @@ func ParseAllowedHostEntry(value string) (string, error) {
 	if !CanonicalPort(port) {
 		return "", fmt.Errorf("port must be a number from 1 to 65535 without padding")
 	}
+	if port == "80" || port == "443" {
+		// Browsers omit a default port from Host, so such an entry would match
+		// none of their requests; the bare name admits every port.
+		return "", fmt.Errorf("a default port (80, 443) is never sent in Host; list the bare name")
+	}
 	return parsed + ":" + port, nil
 }
 
