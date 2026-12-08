@@ -109,17 +109,19 @@ func TestVerifyTOTPCodeRejectsEmpty(t *testing.T) {
 	}
 }
 
-// The code is compared exactly as sent: surrounding or inner whitespace never
-// verifies, though the bare digits at the same step do.
+// Outer ASCII whitespace (a pasted code) is dropped; inner whitespace, an
+// extra digit or a short code never verifies.
 func TestVerifyTOTPCodeRequiresExactDigits(t *testing.T) {
 	secret := []byte("12345678901234567890")
 	now := int64(1234567890)
 	code := GenerateTOTPCode(secret, now/TOTPStepSeconds)
 
-	if _, ok := VerifyTOTPCode(secret, code, now); !ok {
-		t.Fatal("the exact code must verify")
+	for _, sent := range []string{code, " " + code, code + " ", code + "\r\n", "\t" + code} {
+		if _, ok := VerifyTOTPCode(secret, sent, now); !ok {
+			t.Fatalf("a code sent as %q must verify", sent)
+		}
 	}
-	for _, padded := range []string{" " + code, code + " ", code + "\n", "\t" + code, code[:3] + " " + code[3:], code + "0", code[:5]} {
+	for _, padded := range []string{code[:3] + " " + code[3:], code + "0", code[:5], " " + code, "  "} {
 		if _, ok := VerifyTOTPCode(secret, padded, now); ok {
 			t.Fatalf("a code sent as %q must not verify", padded)
 		}

@@ -115,7 +115,9 @@ the variable and never its value. Check them before pulling the new image:
 - `LAPSED_ACCOUNT_SWEEP_MAX_DELETES=0`: unset the variable for no cap, or give a positive number.
 - `AUTH_RATE_LIMIT_WINDOW` / `SYNC_RATE_LIMIT_WINDOW` above `24h`.
 - `MAX_BLOB_BYTES` above `67108864` (64 MiB).
-- `ALLOWED_HOSTS` set to a value that lists no host (`,`): list the names, or unset it.
+- `ALLOWED_HOSTS` set to a value that lists no host (`,` or only spaces): list the names, or unset
+  it. An entry with a default port (`name:80`, `name:443`) is refused too: browsers never send it,
+  so list the bare name.
 - `DB_PATH` with a query that sets `foreign_keys`, `busy_timeout`, `journal_mode` or
   `secure_delete` through `_pragma` (the server forces them on every connection).
 - `FIELD_ENCRYPTION_KEY` that is a short repeating pattern (such as an example key copied from a
@@ -125,8 +127,8 @@ the variable and never its value. Check them before pulling the new image:
 - `MANAGED_BRIDGE_TOKEN` / `METRICS_BEARER_TOKEN` with fewer than 8 distinct characters or a
   placeholder word (`changeme`, `example`, `placeholder`, `replace-me`).
 
-Behavior changes in the same release: a TOTP code is compared exactly as sent (6 digits, no
-surrounding or inner spaces), and a `managed` session's step-up refusal answers
+Behavior changes in the same release: a TOTP code must be exactly 6 digits once outer spaces
+are dropped (an inner space no longer verifies), and a `managed` session's step-up refusal answers
 `403 managed_account_step_up` instead of `500`.
 
 ## Rollback limits

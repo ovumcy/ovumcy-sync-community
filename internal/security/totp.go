@@ -102,9 +102,10 @@ func GenerateTOTPCode(secret []byte, step int64) string {
 // update to prevent replay within the same step's lifetime — see
 // `ClaimTOTPStep` on the DB layer.
 func VerifyTOTPCode(secret []byte, code string, nowUnixSeconds int64) (int64, bool) {
-	// Exact digits only: the code is compared as sent, so padding or an inner
-	// space never verifies. A client strips the spaces authenticator apps
-	// display ("123 456") before sending.
+	// Exact digits after dropping outer ASCII whitespace (a pasted or
+	// autofilled code); an inner space never verifies, so a client strips the
+	// spaces authenticator apps display ("123 456") before sending.
+	code = strings.Trim(code, " \t\r\n")
 	if len(code) != totpDigits {
 		return 0, false
 	}

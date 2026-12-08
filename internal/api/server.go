@@ -497,7 +497,9 @@ func (s *Server) handleMetrics(writer http.ResponseWriter, request *http.Request
 
 	if s.metricsBearerToken != "" {
 		token := bearerTokenFromRequest(request)
-		if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(s.metricsBearerToken)) != 1 {
+		presented := sha256.Sum256([]byte(token))
+		configured := sha256.Sum256([]byte(s.metricsBearerToken))
+		if token == "" || subtle.ConstantTimeCompare(presented[:], configured[:]) != 1 {
 			writeError(writer, http.StatusUnauthorized, "unauthorized")
 			return
 		}
