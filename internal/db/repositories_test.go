@@ -254,6 +254,7 @@ func assertAccountEraseErasesEveryChildRow(t *testing.T, tc accountErase) {
 		if _, _, err := store.ReserveTOTPAttempt(ctx, accountID, now, 15*time.Minute, 10); err != nil {
 			t.Fatalf("create totp failure window for %s: %v", accountID, err)
 		}
+		seedRevokeTombstone(t, store, accountID, now.UnixNano())
 	}
 
 	for _, table := range accountChildTables {

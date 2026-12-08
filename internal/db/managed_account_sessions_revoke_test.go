@@ -99,6 +99,20 @@ func seedSessionRevokeAccount(t *testing.T, store *Store, accountID string, mode
 	if _, _, err := store.ReserveTOTPAttempt(ctx, accountID, now, 15*time.Minute, 10); err != nil {
 		t.Fatalf("create totp failure window for %s: %v", accountID, err)
 	}
+	seedRevokeTombstone(t, store, accountID, now.UnixNano())
+}
+
+// seedRevokeTombstone writes a managed_revoke_tombstones row directly: the
+// store writes one only for an id with no account, and the erase tests need
+// one beside a live account.
+func seedRevokeTombstone(t *testing.T, store *Store, accountID string, asOfNanos int64) {
+	t.Helper()
+	if _, err := store.db.ExecContext(context.Background(),
+		`INSERT INTO managed_revoke_tombstones (account_id, revoked_as_of) VALUES (?, ?)`,
+		accountID, asOfNanos,
+	); err != nil {
+		t.Fatalf("seed revoke tombstone for %s: %v", accountID, err)
+	}
 }
 
 // accountStateSnapshot is everything the session revoke must leave alone: the
