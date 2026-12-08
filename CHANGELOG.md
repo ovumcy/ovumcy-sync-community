@@ -9,13 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Compatibility
 
-- **Migration `0014` runs on the first `migrate`** (the managed bridge's revoke stamp). An image-only rollback to v0.4.0 is refused by the schema-ahead check; restore the backup taken before `migrate`.
+- **Migrations `0014` and `0015` run on the first `migrate`** (the managed bridge's revoke stamp and its record for accounts not yet created). An image-only rollback to v0.4.0 is refused by the schema-ahead check; restore the backup taken before `migrate`.
 - **Startup refuses more settings** (listed under Changed); fix them before upgrading. A `FIELD_ENCRYPTION_KEY` refused as a repeating placeholder must be replaced, and 2FA owners then sign in with a recovery code and re-enroll.
 
 ### Added
 
 - **`PUT /sync/blob` with `expected_generation: 0` creates the blob only while none is stored**, advertised as `blob_create_if_absent` in `GET /sync/capabilities`; a second device racing the first upload gets `409 stale_generation` instead of replacing it.
-- **Managed bridge: mints are ordered against revokes.** `POST /managed/accounts/{account_id}/sessions/revoke` takes an optional `{"as_of"}` and stamps it on the account in the delete's transaction; `POST /managed/session` takes an optional `authorized_at`, and a mint authorized at or before the stamp issues no session (`409 managed_authorization_revoked`). An `as_of` / `authorized_at` that is zero, pre-epoch or more than 5 minutes ahead answers `400 invalid_managed_instant` (a bad `as_of` still deletes the sessions). Without the fields the bridge behaves as in v0.4.0.
+- **Managed bridge: mints are ordered against revokes.** `POST /managed/accounts/{account_id}/sessions/revoke` takes an optional `{"as_of"}` and stamps it on the account in the delete's transaction; `POST /managed/session` takes an optional `authorized_at`, and a mint authorized at or before the stamp issues no session (`409 managed_authorization_revoked`). An `as_of` / `authorized_at` that is zero, pre-epoch or more than 5 minutes ahead answers `400 invalid_managed_instant` (a bad `as_of` still deletes the sessions). A stamped revoke for an account that does not exist here yet is remembered, so its first mint is ordered too. Without the fields the bridge behaves as in v0.4.0.
 
 ### Changed
 
