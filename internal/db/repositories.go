@@ -350,7 +350,7 @@ func (s *Store) UpdateAccountRecoveryCodeHash(
 		_ = tx.Rollback()
 	}()
 
-	if err := requireLiveSession(ctx, tx, accountID, sessionTokenHash); err != nil {
+	if err := requireLiveSession(ctx, tx, s.now(), accountID, sessionTokenHash); err != nil {
 		return err
 	}
 
@@ -1259,7 +1259,7 @@ func (s *Store) DisableTOTP(
 		_ = tx.Rollback()
 	}()
 
-	if err := requireLiveSession(ctx, tx, accountID, sessionTokenHash); err != nil {
+	if err := requireLiveSession(ctx, tx, s.now(), accountID, sessionTokenHash); err != nil {
 		return err
 	}
 
@@ -1327,7 +1327,7 @@ func (s *Store) StorePendingTOTPSecret(
 		_ = tx.Rollback()
 	}()
 
-	state, err := readStepUpState(ctx, tx, accountID, sessionTokenHash)
+	state, err := readStepUpState(ctx, tx, s.now(), accountID, sessionTokenHash)
 	if err != nil {
 		return err
 	}
@@ -1423,7 +1423,7 @@ func (s *Store) EnableTOTPAndRotateRecoveryCode(
 		_ = tx.Rollback()
 	}()
 
-	if err := requireLiveSession(ctx, tx, accountID, keepSessionTokenHash); err != nil {
+	if err := requireLiveSession(ctx, tx, s.now(), accountID, keepSessionTokenHash); err != nil {
 		return err
 	}
 
@@ -2188,11 +2188,11 @@ func (s *Store) DeleteDevice(
 	}()
 
 	if verifiedTOTPEnabled {
-		if err := requireStepUpState(ctx, tx, accountID, verifiedHash, true, sessionTokenHash); err != nil {
+		if err := requireStepUpState(ctx, tx, s.now(), accountID, verifiedHash, true, sessionTokenHash); err != nil {
 			return err
 		}
 	} else {
-		state, err := readStepUpState(ctx, tx, accountID, sessionTokenHash)
+		state, err := readStepUpState(ctx, tx, s.now(), accountID, sessionTokenHash)
 		if err != nil {
 			return err
 		}
@@ -2299,7 +2299,7 @@ func (s *Store) UpsertEncryptedBlobExpecting(
 		_ = tx.Rollback()
 	}()
 
-	if err := requireLiveSession(ctx, tx, blob.AccountID, sessionTokenHash); err != nil {
+	if err := requireLiveSession(ctx, tx, s.now(), blob.AccountID, sessionTokenHash); err != nil {
 		return models.EncryptedBlob{}, err
 	}
 	if err := writeEncryptedBlob(ctx, tx, generationCeiling, blob, expectedGeneration); err != nil {

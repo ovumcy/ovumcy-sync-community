@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ovumcy/ovumcy-sync-community/internal/db"
 	"github.com/ovumcy/ovumcy-sync-community/internal/security"
 )
 
@@ -31,7 +32,15 @@ func fixedTOTPClock(t *testing.T) (auth *AuthService, totp *TOTPService, now tim
 	now = time.Date(2026, 7, 7, 10, 0, 5, 0, time.UTC)
 	auth.now = func() time.Time { return now }
 	totp.now = func() time.Time { return now }
+	followServiceClock(store, auth)
 	return auth, totp, now
+}
+
+// followServiceClock points the store's in-transaction session guard, which
+// reads expires_at on its own clock, at the auth service's clock, so sessions
+// minted under a pinned past clock stay live.
+func followServiceClock(store *db.Store, auth *AuthService) {
+	store.SetClockForTests(func() time.Time { return auth.now() })
 }
 
 // enrollTOTP registers an account and completes TOTP enrollment at the pinned
