@@ -179,9 +179,11 @@ func tightenDBFileModes(filename string) error {
 		if err := os.Chmod(path, 0o600); err != nil {
 			// A file owned by another uid (a bind mount with group write) keeps
 			// its mode, as before this tightening, rather than stopping startup.
+			// codecov:ignore:start -- needs a file owned by another uid, which a test process cannot create.
 			if errors.Is(err, os.ErrPermission) {
-				continue // codecov:ignore -- needs a file owned by another uid, which a test process cannot create.
+				continue
 			}
+			// codecov:ignore:end
 			return fmt.Errorf("tighten db file mode: %w", err) // codecov:ignore -- chmod fails other than EPERM only on a broken filesystem.
 		}
 	}
