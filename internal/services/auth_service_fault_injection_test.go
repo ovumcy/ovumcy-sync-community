@@ -88,6 +88,23 @@ func TestLoginSurfacesTOTPChallengeIssueStoreError(t *testing.T) {
 	}
 }
 
+// TestRevokeWithBadAsOfSurfacesTheDeleteStoreError: a bad as_of still deletes
+// the sessions, and a store fault on that delete is reported as the fault, not
+// masked as ErrInvalidManagedInstant.
+func TestRevokeWithBadAsOfSurfacesTheDeleteStoreError(t *testing.T) {
+	store := openTestStore(t)
+	bridge := NewManagedBridgeService(store, NewAuthService(store, 24*time.Hour))
+	if err := store.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+
+	future := time.Now().UTC().Add(24 * time.Hour)
+	err := bridge.RevokeManagedAccountSessionsAsOf(context.Background(), "managed-account-01", &future)
+	if err == nil || errors.Is(err, ErrInvalidManagedInstant) {
+		t.Fatalf("expected the delete's store error, got %v", err)
+	}
+}
+
 // TestAuthenticateSurfacesFindSessionStoreError exercises
 // FindSessionByTokenHash's generic (non-ErrNotFound) branch: it is
 // Authenticate's first store call, so closing the store faults it directly.
