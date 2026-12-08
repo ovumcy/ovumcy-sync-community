@@ -66,6 +66,7 @@ func TestRekeyTOTPPrecheckSurfacesStoreFailure(t *testing.T) {
 	now := time.Date(2026, 7, 7, 10, 0, 5, 0, time.UTC)
 	auth.now = func() time.Time { return now }
 	totp.now = func() time.Time { return now }
+	followServiceClock(store, auth)
 	accountID, token, _, _ := enrollTOTP(t, auth, totp, now)
 	syncService := NewSyncService(store, SyncOptions{MaxDevices: 5, MaxBlobBytes: 1 << 20})
 	syncService.AttachTOTPCodeVerifier(totp)

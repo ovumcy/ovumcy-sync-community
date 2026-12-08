@@ -42,6 +42,7 @@ func newFileBackedTOTPServices(t *testing.T) (auth *AuthService, totp *TOTPServi
 	now = time.Date(2026, 7, 7, 10, 0, 5, 0, time.UTC)
 	auth.now = func() time.Time { return now }
 	totp.now = func() time.Time { return now }
+	followServiceClock(store, auth)
 	return auth, totp, path, now
 }
 
@@ -210,6 +211,7 @@ func TestCompleteEnrollmentSurfacesSessionRevocationStoreError(t *testing.T) {
 	now := time.Date(2026, 7, 7, 10, 0, 5, 0, time.UTC)
 	auth.now = func() time.Time { return now }
 	totp.now = func() time.Time { return now }
+	followServiceClock(store, auth)
 
 	ctx := context.Background()
 	const password = "correct horse battery staple"
@@ -298,6 +300,7 @@ func TestDisableRollsBackWhenEitherCleanupFails(t *testing.T) {
 		enrollNow := time.Date(2026, 7, 7, 10, 0, 5, 0, time.UTC)
 		auth.now = func() time.Time { return enrollNow }
 		totpSvc.now = func() time.Time { return enrollNow }
+		followServiceClock(store, auth)
 
 		acctID, token, _, _ := enrollTOTP(t, auth, totpSvc, enrollNow)
 

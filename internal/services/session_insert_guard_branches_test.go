@@ -23,6 +23,7 @@ func fileBackedTOTPServices(t *testing.T) (auth *AuthService, totp *TOTPService,
 	now = time.Date(2026, 7, 7, 10, 0, 5, 0, time.UTC)
 	auth.now = func() time.Time { return now }
 	totp.now = func() time.Time { return now }
+	followServiceClock(store, auth)
 	return auth, totp, path, now
 }
 

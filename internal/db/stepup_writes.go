@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/models"
 )
@@ -31,19 +32,24 @@ type stepUpState struct {
 	totpEnabled  bool
 }
 
+// liveSessionSQL is true while the caller's session row exists and has not
+// expired at the store clock; its two parameters are the token hash and now.
+const liveSessionSQL = `EXISTS (SELECT 1 FROM sessions WHERE account_id = accounts.id AND token_hash = ?
+		   AND julianday(expires_at) > julianday(?))`
+
 // readStepUpState reads the caller's account for a step-up write: ErrNotFound
 // when the account is gone, ErrSessionRevoked when only the caller's session
-// is. The store's single connection makes this read and the write after it one
-// atomic unit inside the transaction.
-func readStepUpState(ctx context.Context, tx *sql.Tx, accountID string, sessionTokenHash string) (stepUpState, error) {
+// is (or it expired at now). The store's single connection makes this read and
+// the write after it one atomic unit inside the transaction.
+func readStepUpState(ctx context.Context, tx *sql.Tx, now time.Time, accountID string, sessionTokenHash string) (stepUpState, error) {
 	var state stepUpState
 	var sessionLive bool
 	err := tx.QueryRowContext(
 		ctx,
-		`SELECT password_hash, totp_enabled,
-		        EXISTS (SELECT 1 FROM sessions WHERE account_id = accounts.id AND token_hash = ?)
+		`SELECT password_hash, totp_enabled, `+liveSessionSQL+`
 		 FROM accounts WHERE id = ?`,
 		sessionTokenHash,
+		now.UTC().Format(time.RFC3339Nano),
 		accountID,
 	).Scan(&state.passwordHash, &state.totpEnabled, &sessionLive)
 	switch {
@@ -68,12 +74,13 @@ func readStepUpState(ctx context.Context, tx *sql.Tx, accountID string, sessionT
 func requireStepUpState(
 	ctx context.Context,
 	tx *sql.Tx,
+	now time.Time,
 	accountID string,
 	verifiedHash string,
 	verifiedTOTPEnabled bool,
 	sessionTokenHash string,
 ) error {
-	state, err := readStepUpState(ctx, tx, accountID, sessionTokenHash)
+	state, err := readStepUpState(ctx, tx, now, accountID, sessionTokenHash)
 	switch {
 	case err != nil:
 		return err
@@ -86,18 +93,21 @@ func requireStepUpState(
 }
 
 // requireLiveSession holds a session-authenticated write to its caller: the
-// write runs only while the caller's session still exists, so a request whose
-// body arrived after a revocation (a password change or reset, a TOTP change,
-// a device removal) changes nothing. ErrNotFound when the account is gone,
-// ErrSessionRevoked when only the session is. As in requireStepUpState, the
-// single connection makes this read and the write after it one atomic unit.
-func requireLiveSession(ctx context.Context, tx *sql.Tx, accountID string, sessionTokenHash string) error {
+// write runs only while the caller's session still exists and has not expired
+// at now, so a request whose body arrived after a revocation (a password
+// change or reset, a TOTP change, a device removal) or after the session's
+// expiry changes nothing. ErrNotFound when the account is gone,
+// ErrSessionRevoked when only the session is (or it expired). As in
+// requireStepUpState, the single connection makes this read and the write
+// after it one atomic unit.
+func requireLiveSession(ctx context.Context, tx *sql.Tx, now time.Time, accountID string, sessionTokenHash string) error {
 	var sessionLive bool
 	err := tx.QueryRowContext(
 		ctx,
-		`SELECT EXISTS (SELECT 1 FROM sessions WHERE account_id = accounts.id AND token_hash = ?)
+		`SELECT `+liveSessionSQL+`
 		 FROM accounts WHERE id = ?`,
 		sessionTokenHash,
+		now.UTC().Format(time.RFC3339Nano),
 		accountID,
 	).Scan(&sessionLive)
 	switch {
@@ -129,7 +139,7 @@ func (s *Store) DeleteAccountForSession(
 		_ = tx.Rollback()
 	}()
 
-	if err := requireStepUpState(ctx, tx, accountID, verifiedHash, verifiedTOTPEnabled, sessionTokenHash); err != nil {
+	if err := requireStepUpState(ctx, tx, s.now(), accountID, verifiedHash, verifiedTOTPEnabled, sessionTokenHash); err != nil {
 		return err
 	}
 	if err := deleteAccountRows(ctx, tx, accountID, deleteAnyAccountSQL); err != nil {
@@ -161,7 +171,7 @@ func (s *Store) UpsertRecoveryKeyPackageForSession(
 		_ = tx.Rollback()
 	}()
 
-	if err := requireStepUpState(ctx, tx, recoveryKeyPackage.AccountID, verifiedHash, verifiedTOTPEnabled, sessionTokenHash); err != nil {
+	if err := requireStepUpState(ctx, tx, s.now(), recoveryKeyPackage.AccountID, verifiedHash, verifiedTOTPEnabled, sessionTokenHash); err != nil {
 		return models.RecoveryKeyPackage{}, err
 	}
 	stored, err := upsertRecoveryKeyPackage(ctx, tx, recoveryKeyPackage)
@@ -194,7 +204,7 @@ func (s *Store) InsertRecoveryKeyPackageForSession(
 		_ = tx.Rollback()
 	}()
 
-	if err := requireLiveSession(ctx, tx, recoveryKeyPackage.AccountID, sessionTokenHash); err != nil {
+	if err := requireLiveSession(ctx, tx, s.now(), recoveryKeyPackage.AccountID, sessionTokenHash); err != nil {
 		return models.RecoveryKeyPackage{}, err
 	}
 	result, err := tx.ExecContext(

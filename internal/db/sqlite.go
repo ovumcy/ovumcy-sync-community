@@ -20,6 +20,10 @@ import (
 type Store struct {
 	db *sql.DB
 
+	// now is the clock the in-transaction session guard reads expires_at
+	// against; time.Now outside tests (SetClockForTests).
+	now func() time.Time
+
 	// ready caches CheckReady's last answer; see readinessCacheTTL.
 	ready struct {
 		mu        sync.Mutex
@@ -35,6 +39,15 @@ type Store struct {
 		// ttl replaces readinessCacheTTL in tests when non-zero.
 		ttl time.Duration
 	}
+}
+
+// SetClockForTests replaces the clock the session guard reads, for a test
+// that mints sessions under a fixed clock; the returned function restores it.
+// Not safe concurrently with store calls.
+func (s *Store) SetClockForTests(now func() time.Time) (restore func()) {
+	previous := s.now
+	s.now = now
+	return func() { s.now = previous }
 }
 
 // readinessTTL is the cache lifetime; the caller holds s.ready.mu.
@@ -91,7 +104,7 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("configure sqlite: %w", err)
 	}
 
-	return &Store{db: database}, nil
+	return &Store{db: database, now: time.Now}, nil
 }
 
 func isInMemoryPath(path string) bool {

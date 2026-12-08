@@ -216,6 +216,7 @@ func TestCompleteEnrollmentSurfacesReservationStoreError(t *testing.T) {
 	now := time.Date(2026, 7, 7, 10, 0, 5, 0, time.UTC)
 	auth.now = func() time.Time { return now }
 	totp.now = func() time.Time { return now }
+	followServiceClock(store, auth)
 	ctx := context.Background()
 	accountID, sessionToken, secret := startPendingEnrollment(t, auth, totp)
 
