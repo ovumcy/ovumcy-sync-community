@@ -24,6 +24,10 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    # Deployment rules on the `release` environment admit only refs/heads/main
+    # and refs/tags/v*, so a workflow_dispatch from any other branch never
+    # reaches the publish steps (SYNC-29 M10).
+    environment: release
     permissions:
       attestations: write
       contents: read
