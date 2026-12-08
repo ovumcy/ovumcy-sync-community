@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Compatibility
+
+- **Migration `0014` runs on the first `migrate`** (the managed bridge's revoke stamp). An image-only rollback to v0.4.0 is refused by the schema-ahead check; restore the backup taken before `migrate`.
+- **Startup refuses more settings** (listed under Changed); fix them before upgrading. A `FIELD_ENCRYPTION_KEY` refused as a repeating placeholder must be replaced, and 2FA owners then sign in with a recovery code and re-enroll.
+
+### Added
+
+- **`PUT /sync/blob` with `expected_generation: 0` creates the blob only while none is stored**, advertised as `blob_create_if_absent` in `GET /sync/capabilities`; a second device racing the first upload gets `409 stale_generation` instead of replacing it.
+- **Managed bridge: mints are ordered against revokes.** `POST /managed/accounts/{account_id}/sessions/revoke` takes an optional `{"as_of"}` and stamps it on the account in the delete's transaction; `POST /managed/session` takes an optional `authorized_at`, and a mint authorized at or before the stamp issues no session (`409 managed_authorization_revoked`). An `as_of` / `authorized_at` that is zero, pre-epoch or more than 5 minutes ahead answers `400 invalid_managed_instant` (a bad `as_of` still deletes the sessions). Without the fields the bridge behaves as in v0.4.0.
+
+### Changed
+
+- **New startup refusals:** placeholder or repeating secrets, an explicit sweep cap of `0`, rate-limit windows over `24h`, `MAX_BLOB_BYTES` over 64 MiB, an `ALLOWED_HOSTS` that lists no host, and `DB_PATH` pragma overrides. `ALLOWED_HOSTS` accepts `name:port` (never `:80` / `:443`, which a client does not send).
+- **TOTP codes:** outer ASCII whitespace is trimmed; a code with an inner space no longer verifies.
+- **Managed step-up refusals answer `403`** (`managed_account_step_up`, `managed_account_delete_via_bridge`) instead of `500`.
+- **The image publish job runs in the `release` environment**, which admits only `main` and `v*` tags.
+
+### Fixed
+
+- **A v0.3.0 blob generation stored above the 15-minute bound no longer blocks the next write:** its exact successor with a matching `expected_generation` is accepted.
+- **TOTP:** a wrong `FIELD_ENCRYPTION_KEY` answers `503 totp_not_configured` on the TOTP routes; an owner's step-up no longer refills the account's pooled code budget; store faults no longer spend a code guess; an exhausted login challenge can no longer mint a session; a new enrollment no longer inherits an exhausted guess count.
+- **Erratum for an older entry:** the authenticated read-state ceiling is 30× `SYNC_RATE_LIMIT_COUNT`, not `AUTH_RATE_LIMIT_COUNT`.
+
+### Security
+
+- **Per-account session budget.** Successful logins and TOTP completions are limited per account (30 sessions per 15 minutes at the defaults); past that, a sign-in is answered as a wrong credential (generic `401`), so the limit reveals nothing about the password.
+- **The database file and its `-wal` / `-shm` are set to owner-only `0600` at startup** (a file owned by another user keeps its mode instead of stopping startup). Legacy accounts whose hash predates the current cost are re-hashed at login. A pre-v0.3.0 self-hosted `managed:` login can no longer sign in, and startup warns with a count when such rows exist.
+- **A session that expires mid-request no longer completes its write;** the in-transaction session check reads `expires_at`.
+- **A backward server-clock step no longer lets an older write replace the stored blob.** Only a generation more than a year above the bound counts as a pre-upgrade row; a v0.3.0 row stored up to a year ahead refuses older writes until the clock passes it (its exact successor still writes, `docs/upgrading.md`).
+
 ## [0.4.0] - 2026-12-07
 
 ### Compatibility
