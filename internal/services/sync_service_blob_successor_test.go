@@ -28,6 +28,36 @@ func seedGenerationAboveTheBound(t *testing.T, sync *SyncService, accountID, ses
 	}
 }
 
+// A backward clock step leaves a legitimately stored generation above the
+// moving ceiling; that row keeps the strictly-greater rule, so an older write
+// cannot replace it, with or without the stored generation as expected
+// (SYNC-29 L11-2).
+func TestBackwardClockStepDoesNotOpenAStoredBlobToAnOlderWrite(t *testing.T) {
+	sync, accountID, sessionHash, input := newBlobGenerationFixture(t)
+	base := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	sync.now = func() time.Time { return base }
+
+	stored := base.Add(10 * time.Minute).UnixMilli()
+	input.Generation = stored
+	if _, err := sync.PutBlob(context.Background(), accountID, sessionHash, input); err != nil {
+		t.Fatalf("write within the bound: %v", err)
+	}
+
+	stepped := base.Add(-time.Hour)
+	sync.now = func() time.Time { return stepped }
+	older := stepped.UnixMilli()
+	for _, expected := range []*int64{nil, &stored} {
+		input.Generation = older
+		input.ExpectedGeneration = expected
+		if _, err := sync.PutBlob(context.Background(), accountID, sessionHash, input); !errors.Is(err, ErrStaleGeneration) {
+			t.Fatalf("expected %v: want ErrStaleGeneration, got %v", expected, err)
+		}
+		if got := storedBlobGeneration(t, sync, accountID); got != stored {
+			t.Fatalf("expected %v: older write moved the generation to %d", expected, got)
+		}
+	}
+}
+
 func storedBlobGeneration(t *testing.T, sync *SyncService, accountID string) int64 {
 	t.Helper()
 	blob, err := sync.GetBlob(context.Background(), accountID)
@@ -67,7 +97,9 @@ func TestPutBlobAboveTheBoundRefusesAnythingButTheExactSuccessor(t *testing.T) {
 	sync.now = func() time.Time { return base }
 	ceiling := maxAcceptableBlobGeneration(base)
 
-	stored := base.Add(24 * time.Hour).UnixMilli()
+	// Past legacyRowMargin: a row only a little above the bound is not
+	// pre-upgrade, so a write below it stays stale (L11-2).
+	stored := base.AddDate(2, 0, 0).UnixMilli()
 	seedGenerationAboveTheBound(t, sync, accountID, sessionHash, input, stored)
 
 	ptr := func(v int64) *int64 { return &v }
@@ -167,7 +199,7 @@ func TestRekeyAboveTheBoundAcceptsOnlyTheExactSuccessor(t *testing.T) {
 	seedRekey(t, syncService, registered, base.UnixMilli())
 
 	stepUp := ownerStepUp(registered)
-	stored := base.Add(24 * time.Hour).UnixMilli()
+	stored := base.AddDate(2, 0, 0).UnixMilli()
 	seedGenerationAboveTheBound(t, syncService, registered.AccountID, stepUp.SessionTokenHash, rekeyBlobInput("outlier", 1), stored)
 
 	rekey := func(generation, expected int64) error {

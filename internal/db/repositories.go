@@ -2261,8 +2261,9 @@ func (s *Store) GetEncryptedBlob(ctx context.Context, accountID string) (models.
 // (requireLiveSession; ErrSessionRevoked, or ErrNotFound when the account is
 // gone).
 //
-// A stored generation above generationCeiling (the caller's current write
-// bound) is replaceable by any write: such a row predates the bound (v0.3.0
+// A stored generation more than legacyRowMargin above generationCeiling (the
+// caller's current write bound) is replaceable by any write: such a row
+// predates the bound (v0.3.0
 // accepted up to MaxInt64-2^32), and strict-greater alone would leave it
 // unwritable until the clock passed it. The row is only ever replaced whole,
 // never rewritten in place: clients seal the generation into the
@@ -2327,6 +2328,7 @@ func writeEncryptedBlob(
 		return advanceEncryptedBlobAboveCeiling(ctx, tx, generationCeiling, blob, expectedGeneration)
 	}
 	updatedAt := blob.UpdatedAt.UTC().Format(time.RFC3339Nano)
+	legacyFloor := legacyRowFloor(generationCeiling)
 	query := upsertEncryptedBlobSQL
 	args := []any{
 		blob.AccountID,
@@ -2337,7 +2339,7 @@ func writeEncryptedBlob(
 		blob.CiphertextSize,
 		updatedAt,
 		updatedAt,
-		generationCeiling,
+		legacyFloor,
 	}
 	switch {
 	case expectedGeneration != nil && *expectedGeneration == 0:
@@ -2354,7 +2356,7 @@ func writeEncryptedBlob(
 			updatedAt,
 			blob.AccountID,
 			*expectedGeneration,
-			generationCeiling,
+			legacyFloor,
 		}
 	}
 	result, err := tx.ExecContext(ctx, query, args...)
@@ -2370,6 +2372,21 @@ func writeEncryptedBlob(
 		return ErrStaleGeneration
 	}
 	return nil
+}
+
+// legacyRowMargin is how far above the caller's ceiling a stored generation
+// must sit to count as a pre-upgrade row (v0.3.0 accepted up to
+// MaxInt64-2^32) that any write may replace. A row a backward clock step left
+// only a little above the moving ceiling keeps the strictly-greater rule, so
+// the step cannot open it to an older write (SYNC-29 L11-2).
+const legacyRowMargin = int64(365 * 24 * time.Hour / time.Millisecond)
+
+// legacyRowFloor is generationCeiling + legacyRowMargin, saturating.
+func legacyRowFloor(generationCeiling int64) int64 {
+	if generationCeiling > math.MaxInt64-legacyRowMargin {
+		return math.MaxInt64
+	}
+	return generationCeiling + legacyRowMargin
 }
 
 const insertEncryptedBlobIfAbsentSQL = `
@@ -2394,8 +2411,8 @@ WHERE excluded.generation > encrypted_blobs.generation
 
 // replaceEncryptedBlobAtGenerationSQL's "generation < ?2" (the new
 // generation) keeps the strictly-greater rule alongside the expected match;
-// "generation > ?9" (the ceiling) waives only the advance for a stored row
-// above the bound, never the expected match.
+// "generation > ?9" (legacyRowFloor of the ceiling) waives only the advance
+// for a pre-upgrade row, never the expected match.
 const replaceEncryptedBlobAtGenerationSQL = `
 UPDATE encrypted_blobs SET
   schema_version = ?1,
