@@ -345,7 +345,7 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
         "503":
-          description: The account has TOTP enabled but the server has no `FIELD_ENCRYPTION_KEY` configured.
+          description: The account has TOTP enabled but the server has no `FIELD_ENCRYPTION_KEY` configured, or one that cannot decrypt the stored secret (fails closed).
           content:
             application/json:
               schema:
@@ -496,7 +496,7 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
         "503":
-          description: The account has TOTP enabled but the server has no `FIELD_ENCRYPTION_KEY` configured.
+          description: The account has TOTP enabled but the server has no `FIELD_ENCRYPTION_KEY` configured, or one that cannot decrypt the stored secret (fails closed).
           content:
             application/json:
               schema:
@@ -970,7 +970,7 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
         "503":
-          description: The account has TOTP enabled but the server has no `FIELD_ENCRYPTION_KEY` configured.
+          description: The account has TOTP enabled but the server has no `FIELD_ENCRYPTION_KEY` configured, or one that cannot decrypt the stored secret (fails closed).
           content:
             application/json:
               schema:
@@ -1639,7 +1639,7 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
         "503":
-          description: The account has TOTP enabled but the server has no `FIELD_ENCRYPTION_KEY` configured.
+          description: The account has TOTP enabled but the server has no `FIELD_ENCRYPTION_KEY` configured, or one that cannot decrypt the stored secret (fails closed).
           content:
             application/json:
               schema:
@@ -1766,7 +1766,7 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
         "503":
-          description: The account has TOTP enabled but the server has no `FIELD_ENCRYPTION_KEY` configured.
+          description: The account has TOTP enabled but the server has no `FIELD_ENCRYPTION_KEY` configured, or one that cannot decrypt the stored secret (fails closed).
           content:
             application/json:
               schema:
@@ -1947,7 +1947,7 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
         "503":
-          description: "`totp_not_configured`: the account has TOTP enrolled, the package differs, and the server has no `FIELD_ENCRYPTION_KEY` (fails closed). `blob_transfer_busy`: every blob transfer slot stayed busy for the bounded wait, or another blob transfer of the account is still in progress; retry after `Retry-After` seconds (see the `BlobTransferBusy` response)."
+          description: "`totp_not_configured`: the account has TOTP enrolled, the package differs, and the server has no `FIELD_ENCRYPTION_KEY` or one that cannot decrypt the stored secret (fails closed). `blob_transfer_busy`: every blob transfer slot stayed busy for the bounded wait, or another blob transfer of the account is still in progress; retry after `Retry-After` seconds (see the `BlobTransferBusy` response)."
           headers:
             Retry-After:
               description: Sent with `blob_transfer_busy` only, as on the `BlobTransferBusy` response.
