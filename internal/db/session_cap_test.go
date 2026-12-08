@@ -95,7 +95,7 @@ func TestMintPastMaxSessionsRevokesTheOldestOfThatAccountOnly(t *testing.T) {
 			name: "managed bridge",
 			seed: seedManagedGuardAccount,
 			mint: func(store *Store, session models.Session) error {
-				return store.CreateSessionForUnlapsedManagedAccount(ctx, session, maxSessions)
+				return store.CreateSessionForUnlapsedManagedAccount(ctx, session, maxSessions, nil)
 			},
 		},
 	} {

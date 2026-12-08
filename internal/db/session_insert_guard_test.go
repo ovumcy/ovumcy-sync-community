@@ -128,13 +128,13 @@ func TestCreateSessionForUnlapsedManagedAccountRefusesALapse(t *testing.T) {
 		t.Fatalf("upsert managed account: %v", err)
 	}
 
-	if err := store.CreateSessionForUnlapsedManagedAccount(ctx, guardSession("managedacct1234", "live"), testMaxSessions); err != nil {
+	if err := store.CreateSessionForUnlapsedManagedAccount(ctx, guardSession("managedacct1234", "live"), testMaxSessions, nil); err != nil {
 		t.Fatalf("insert on an unlapsed account: %v", err)
 	}
 	if _, err := store.FindSessionByTokenHash(ctx, "live"); err != nil {
 		t.Fatalf("expected the session stored: %v", err)
 	}
-	if err := store.CreateSessionForUnlapsedManagedAccount(ctx, guardSession("managedacct1234", "live"), testMaxSessions); err == nil || errors.Is(err, ErrNotFound) {
+	if err := store.CreateSessionForUnlapsedManagedAccount(ctx, guardSession("managedacct1234", "live"), testMaxSessions, nil); err == nil || errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected a duplicate token insert to fail as a store error, got %v", err)
 	}
 
@@ -147,7 +147,7 @@ func TestCreateSessionForUnlapsedManagedAccountRefusesALapse(t *testing.T) {
 		{"selfhosted-account", "self-hosted"},
 		{"missing", "nobody"},
 	} {
-		if err := store.CreateSessionForUnlapsedManagedAccount(ctx, guardSession(tc.accountID, tc.hash), testMaxSessions); !errors.Is(err, ErrNotFound) {
+		if err := store.CreateSessionForUnlapsedManagedAccount(ctx, guardSession(tc.accountID, tc.hash), testMaxSessions, nil); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("%s: expected ErrNotFound, got %v", tc.accountID, err)
 		}
 		if _, err := store.FindSessionByTokenHash(ctx, tc.hash); !errors.Is(err, ErrNotFound) {

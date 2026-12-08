@@ -136,6 +136,13 @@ Behavior changes in the same release: a TOTP code must be exactly 6 digits once 
 are dropped (an inner space no longer verifies), and a `managed` session's step-up refusal answers
 `403 managed_account_step_up` instead of `500`.
 
+## Upgrading past v0.4.0: migration 0014
+
+Migration 0014 adds the managed-bridge revoke stamp (`accounts.sessions_revoked_as_of`). After it
+runs, a v0.4.0 image refuses the database at startup (the schema-ahead check), so rolling back means
+restoring the backup taken before `migrate`, not swapping the image alone. Self-hosted deployments
+that never set `MANAGED_BRIDGE_TOKEN` see no behaviour change.
+
 ## Rollback limits
 
 - Migrations are forward-only; there are no down-migrations.

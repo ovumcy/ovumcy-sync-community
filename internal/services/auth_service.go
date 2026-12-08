@@ -722,16 +722,25 @@ func (s *AuthService) DeleteAccount(ctx context.Context, accountID string, stepU
 // CreateSessionForUnlapsedManagedAccount mints the managed-bridge session in
 // the same statement that checks the account is still unlapsed, so a lapse
 // racing the mint either refuses it (ErrManagedAccountLapsed) or revokes the
-// session it produced.
-func (s *AuthService) CreateSessionForUnlapsedManagedAccount(
+// session it produced. A non-nil authorizedAt not later than the account's
+// newest stamped revoke refuses it (ErrManagedAuthorizationRevoked).
+func (s *AuthService) CreateSessionForUnlapsedManagedAccount(ctx context.Context, accountID string) (AuthResult, error) {
+	return s.CreateSessionForUnlapsedManagedAccountAt(ctx, accountID, nil)
+}
+
+func (s *AuthService) CreateSessionForUnlapsedManagedAccountAt(
 	ctx context.Context,
 	accountID string,
+	authorizedAt *time.Time,
 ) (AuthResult, error) {
 	session, result, err := s.newSession(accountID, s.now().UTC())
 	if err != nil {
 		return AuthResult{}, err // codecov:ignore -- newSession fails only on a crypto-primitive error that cannot occur in practice (see its own codecov:ignore annotations).
 	}
-	if err := s.store.CreateSessionForUnlapsedManagedAccount(ctx, session, s.maxSessions); err != nil {
+	if err := s.store.CreateSessionForUnlapsedManagedAccount(ctx, session, s.maxSessions, authorizedAt); err != nil {
+		if errors.Is(err, db.ErrManagedAuthorizationRevoked) {
+			return AuthResult{}, ErrManagedAuthorizationRevoked
+		}
 		if errors.Is(err, db.ErrNotFound) {
 			return AuthResult{}, ErrManagedAccountLapsed
 		}

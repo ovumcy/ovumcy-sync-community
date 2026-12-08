@@ -1,0 +1,112 @@
+package api
+
+import (
+	"net/http"
+	"testing"
+	"time"
+)
+
+const bridgeToken = "test-managed-bridge-token"
+
+func mintManagedAt(t *testing.T, handler http.Handler, accountID string, authorizedAt time.Time, want int) string {
+	t.Helper()
+	response := performJSONRequest(t, handler, http.MethodPost, "/managed/session", map[string]string{
+		"account_id":    accountID,
+		"authorized_at": authorizedAt.Format(time.RFC3339Nano),
+	}, bridgeToken, want)
+	var payload struct {
+		SessionToken string `json:"session_token"`
+		Error        string `json:"error"`
+	}
+	decodeResponse(t, response.Body.Bytes(), &payload)
+	if want == http.StatusConflict && payload.Error != "managed_authorization_revoked" {
+		t.Fatalf("refused mint error = %q, want managed_authorization_revoked", payload.Error)
+	}
+	return payload.SessionToken
+}
+
+func revokeManagedAsOf(t *testing.T, handler http.Handler, accountID string, asOf time.Time) {
+	t.Helper()
+	performJSONRequest(t, handler, http.MethodPost, sessionsRevokePath(accountID),
+		map[string]string{"as_of": asOf.Format(time.RFC3339Nano)}, bridgeToken, http.StatusOK)
+}
+
+// A mint authorized at or before the newest stamped revoke inserts nothing
+// even when it arrives after the revoke; one authorized later is issued.
+func TestManagedMintAuthorizedBeforeARevokeIsRefused(t *testing.T) {
+	handler := newTestServer(t)
+	const accountID = "managedepoch01"
+	revokeAt := time.Now().UTC().Add(-time.Minute)
+	mintManagedAt(t, handler, accountID, revokeAt.Add(-time.Hour), http.StatusOK)
+
+	revokeManagedAsOf(t, handler, accountID, revokeAt)
+	mintManagedAt(t, handler, accountID, revokeAt.Add(-time.Second), http.StatusConflict)
+	mintManagedAt(t, handler, accountID, revokeAt, http.StatusConflict)
+
+	// An older revoke never moves the stamp backwards.
+	revokeManagedAsOf(t, handler, accountID, revokeAt.Add(-time.Hour))
+	mintManagedAt(t, handler, accountID, revokeAt.Add(-30*time.Minute), http.StatusConflict)
+
+	token := mintManagedAt(t, handler, accountID, revokeAt.Add(time.Nanosecond), http.StatusOK)
+	performJSONRequest(t, handler, http.MethodGet, "/auth/session", nil, token, http.StatusOK)
+}
+
+// A session minted before a stamped revoke is deleted by it.
+func TestManagedRevokeAfterAMintDeletesItsSession(t *testing.T) {
+	handler := newTestServer(t)
+	const accountID = "managedepoch02"
+	authorizedAt := time.Now().UTC().Add(-time.Minute)
+	token := mintManagedAt(t, handler, accountID, authorizedAt, http.StatusOK)
+
+	revokeManagedAsOf(t, handler, accountID, authorizedAt.Add(time.Second))
+	performJSONRequest(t, handler, http.MethodGet, "/auth/session", nil, token, http.StatusUnauthorized)
+}
+
+// A lapsed account still answers managed_account_lapsed when the mint
+// carries an authorization instant the stamp does not outrank.
+func TestManagedMintWithAuthorizedAtOnALapsedAccountIsLapsed(t *testing.T) {
+	handler := newTestServer(t)
+	const accountID = "managedepoch03"
+	now := time.Now().UTC()
+	mintManagedAt(t, handler, accountID, now.Add(-time.Hour), http.StatusOK)
+	performJSONRequest(t, handler, http.MethodPost, "/managed/accounts/"+accountID+"/premium",
+		map[string]any{"active": false, "as_of": now.Add(-time.Minute).Format(time.RFC3339Nano)}, bridgeToken, http.StatusOK)
+
+	response := performJSONRequest(t, handler, http.MethodPost, "/managed/session", map[string]string{
+		"account_id":    accountID,
+		"authorized_at": now.Format(time.RFC3339Nano),
+	}, bridgeToken, http.StatusConflict)
+	var payload map[string]string
+	decodeResponse(t, response.Body.Bytes(), &payload)
+	if payload["error"] != "managed_account_lapsed" {
+		t.Fatalf("error = %q, want managed_account_lapsed", payload["error"])
+	}
+}
+
+// Instants outside the entitlement signal's bounds are refused on both
+// routes before anything is written.
+func TestManagedRevokeAndMintRefuseOutOfBoundsInstants(t *testing.T) {
+	handler := newTestServer(t)
+	const accountID = "managedepoch04"
+	for _, instant := range []string{
+		time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano),
+		"1969-12-31T23:59:59Z",
+		"0001-01-01T00:00:00Z",
+	} {
+		for _, call := range []struct{ path, field string }{
+			{"/managed/session", "authorized_at"},
+			{sessionsRevokePath(accountID), "as_of"},
+		} {
+			body := map[string]string{call.field: instant}
+			if call.field == "authorized_at" {
+				body["account_id"] = accountID
+			}
+			response := performJSONRequest(t, handler, http.MethodPost, call.path, body, bridgeToken, http.StatusBadRequest)
+			var payload map[string]string
+			decodeResponse(t, response.Body.Bytes(), &payload)
+			if payload["error"] != "invalid_managed_instant" {
+				t.Fatalf("%s %s=%s: error = %q, want invalid_managed_instant", call.path, call.field, instant, payload["error"])
+			}
+		}
+	}
+}

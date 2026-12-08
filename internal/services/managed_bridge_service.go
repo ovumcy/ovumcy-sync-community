@@ -34,10 +34,25 @@ var ErrManagedAccountNotFound = errors.New("managed_account_not_found")
 // the stored package's (or no package is stored); nothing was written.
 var ErrRecoveryKeyConflict = errors.New("recovery_key_conflict")
 
+// ErrManagedAuthorizationRevoked: the mint's authorized_at is not later than
+// the account's newest stamped session revoke, so no session was issued.
+var ErrManagedAuthorizationRevoked = errors.New("managed_authorization_revoked")
+
+// ErrInvalidManagedInstant: a revoke as_of or a mint authorized_at outside
+// the bounds of an entitlement signal's as_of.
+var ErrInvalidManagedInstant = errors.New("invalid_managed_instant")
+
 // maxEntitlementSignalSkew bounds how far a signal's as-of may run ahead of
 // this server's clock: the stored ordering point only moves forward, so one
-// far-future as-of would otherwise mark every later lapse stale.
+// far-future as-of would otherwise mark every later lapse stale. The revoke
+// stamp only moves forward too, so it gets the same bound.
 const maxEntitlementSignalSkew = 5 * time.Minute
+
+// validManagedInstant: absent, or set, not before the epoch and at most
+// maxEntitlementSignalSkew ahead of now.
+func validManagedInstant(instant *time.Time, now time.Time) bool {
+	return instant == nil || !instant.IsZero() && !instant.Before(time.Unix(0, 0)) && !instant.After(now.Add(maxEntitlementSignalSkew))
+}
 
 // managedAccountIDPattern is matched on the raw id, before lowercasing:
 // strings.ToLower folds some non-ASCII runes into ASCII (U+212A KELVIN SIGN
@@ -70,13 +85,27 @@ func NewManagedBridgeService(store *db.Store, auth *AuthService) *ManagedBridgeS
 	}
 }
 
-func (s *ManagedBridgeService) CreateManagedSession(
+// CreateManagedSession is CreateManagedSessionAuthorizedAt with no
+// authorization instant (the v0.4.0 bridge contract).
+func (s *ManagedBridgeService) CreateManagedSession(ctx context.Context, accountID string) (AuthResult, error) {
+	return s.CreateManagedSessionAuthorizedAt(ctx, accountID, nil)
+}
+
+// CreateManagedSessionAuthorizedAt provisions the managed account if needed
+// and mints its session. A non-nil authorizedAt (when ovumcy-managed
+// authorized this sign-in, on its clock) must be later than the account's
+// newest stamped revoke, else ErrManagedAuthorizationRevoked and no session.
+func (s *ManagedBridgeService) CreateManagedSessionAuthorizedAt(
 	ctx context.Context,
 	accountID string,
+	authorizedAt *time.Time,
 ) (AuthResult, error) {
 	accountID, err := normalizeManagedAccountID(accountID)
 	if err != nil {
 		return AuthResult{}, err
+	}
+	if !validManagedInstant(authorizedAt, s.now().UTC()) {
+		return AuthResult{}, ErrInvalidManagedInstant
 	}
 
 	existingAccount, err := s.store.FindAccountByID(ctx, accountID)
@@ -106,7 +135,7 @@ func (s *ManagedBridgeService) CreateManagedSession(
 		return AuthResult{}, err // codecov:ignore -- UpsertManagedAccount's generic ExecContext-error branch needs the accounts table gone or otherwise faulted, but the FindAccountByID lookup just above already touches accounts as this function's first store call, so isolating a second, later accounts-table failure needs a fake driver (same same-table-multi-step limitation as the RowsAffected/COMMIT deviations in internal/db/fault_injection_test.go).
 	}
 
-	return s.auth.CreateSessionForUnlapsedManagedAccount(ctx, accountID)
+	return s.auth.CreateSessionForUnlapsedManagedAccountAt(ctx, accountID, authorizedAt)
 }
 
 // PurgeManagedAccount permanently erases the managed account and every row
@@ -173,16 +202,29 @@ func (s *ManagedBridgeService) PurgeManagedAccount(
 // account whose id matches all return nil and change nothing — the store's
 // delete is scoped to mode='managed' — so the answer never reveals whether a
 // self-hosted account exists, and a repeated call is safe.
-func (s *ManagedBridgeService) RevokeManagedAccountSessions(
+//
+// A non-nil asOf (when ovumcy-managed decided the revoke, on its clock) is
+// stamped on the account in the same transaction and never moves backwards:
+// a mint authorized at or before it is refused even if it arrives later.
+// RevokeManagedAccountSessions is the call without one (v0.4.0).
+func (s *ManagedBridgeService) RevokeManagedAccountSessions(ctx context.Context, accountID string) error {
+	return s.RevokeManagedAccountSessionsAsOf(ctx, accountID, nil)
+}
+
+func (s *ManagedBridgeService) RevokeManagedAccountSessionsAsOf(
 	ctx context.Context,
 	accountID string,
+	asOf *time.Time,
 ) error {
 	accountID, err := normalizeManagedAccountID(accountID)
 	if err != nil {
 		return err
 	}
+	if !validManagedInstant(asOf, s.now().UTC()) {
+		return ErrInvalidManagedInstant
+	}
 
-	return s.store.DeleteManagedAccountSessions(ctx, accountID)
+	return s.store.DeleteManagedAccountSessions(ctx, accountID, asOf)
 }
 
 // ReplaceManagedRecoveryKeyPackage implements the bridge re-key

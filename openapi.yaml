@@ -1011,6 +1011,14 @@ paths:
         the account does not exist here is not remembered: the caller must
         re-send the account's entitlement state after a mint that may have
         created it. This server cannot enforce that re-send.
+
+        Optional `authorized_at` (RFC 3339, the managed service's clock) is
+        when the managed service authorized this sign-in. If it is at or
+        before the newest `as_of` stamped by
+        `POST /managed/accounts/{account_id}/sessions/revoke`, no session is
+        issued (409 `managed_authorization_revoked`), so a sign-in authorized
+        before "sign out everywhere" cannot survive it by arriving late.
+        Omitted, the mint is not ordered against revokes (v0.4.0 behaviour).
       security:
         - managedBridgeAuth: []
       requestBody:
@@ -1027,7 +1035,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/AuthResult"
         "400":
-          description: account_id fails the managed-account id pattern, names an existing non-managed account, or the body is not acceptable JSON (`invalid_json`, see `InvalidJSON`).
+          description: "account_id fails the managed-account id pattern, names an existing non-managed account, or the body is not acceptable JSON (`invalid_json`, see `InvalidJSON`). `invalid_managed_instant`, before anything is written: `authorized_at` is zero, before the Unix epoch, or more than 5 minutes ahead of this server's clock."
           content:
             application/json:
               schema:
@@ -1037,8 +1045,10 @@ paths:
                   value: { error: invalid_json }
                 invalidManagedAccount:
                   value: { error: invalid_managed_account }
+                invalidManagedInstant:
+                  value: { error: invalid_managed_instant }
         "409":
-          description: The account's entitlement lapse is recorded; no session is issued and premium stays off.
+          description: "`managed_account_lapsed`: the account's entitlement lapse is recorded; no session is issued and premium stays off. `managed_authorization_revoked`: `authorized_at` is at or before the account's newest stamped revoke; no session is issued — re-authenticate the owner rather than retry."
           content:
             application/json:
               schema:
@@ -1046,6 +1056,8 @@ paths:
               examples:
                 managedAccountLapsed:
                   value: { error: managed_account_lapsed }
+                managedAuthorizationRevoked:
+                  value: { error: managed_authorization_revoked }
         "401":
           description: Missing/invalid MANAGED_BRIDGE_TOKEN bearer credential.
           content:
@@ -1284,10 +1296,12 @@ paths:
         second-factor change) or an operator revokes its sessions, so a sync
         session minted earlier stops authenticating at once instead of living
         out its `SESSION_TTL`. It revokes every session of the account, on
-        every device, so it is not a single-device logout. A session minted
-        by a `POST /managed/session` that commits after this call is not
-        revoked: ordering a mint against a revoke is the caller's side.
-        Requires the same `MANAGED_BRIDGE_TOKEN` bearer
+        every device, so it is not a single-device logout. With `as_of` in
+        the body, that instant is stored on the account (it never moves
+        backwards) in the same transaction, and a later
+        `POST /managed/session` whose `authorized_at` is at or before it
+        issues nothing. Without `as_of`, a mint that commits after this call
+        is not revoked (v0.4.0 behaviour). Requires the same `MANAGED_BRIDGE_TOKEN` bearer
         credential as `POST /managed/session`; the route is disabled (503)
         whenever that token is not configured on this server.
 
@@ -1302,11 +1316,17 @@ paths:
         account exists and the call is safe to repeat; retrying after a
         dropped response is the managed caller's side.
 
-        Takes no request body. A request that sends one must declare
-        `Content-Type: application/json` (415 otherwise, as on every route);
-        the body is ignored.
+        The body is optional: absent (or empty) is an unstamped revoke; a
+        body must declare `Content-Type: application/json` (415 otherwise, as
+        on every route) and be `ManagedSessionsRevokeRequest`.
       security:
         - managedBridgeAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ManagedSessionsRevokeRequest"
       parameters:
         - name: account_id
           in: path
@@ -1325,7 +1345,7 @@ paths:
                 revoked:
                   value: { status: sessions_revoked }
         "400":
-          description: account_id fails the managed-account id pattern.
+          description: "`invalid_managed_account`: account_id fails the managed-account id pattern. `invalid_managed_instant`: `as_of` is zero, before the Unix epoch, or more than 5 minutes ahead of this server's clock; nothing is revoked. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`)."
           content:
             application/json:
               schema:
@@ -1333,6 +1353,10 @@ paths:
               examples:
                 invalidManagedAccount:
                   value: { error: invalid_managed_account }
+                invalidManagedInstant:
+                  value: { error: invalid_managed_instant }
+                invalidJSON:
+                  value: { error: invalid_json }
         "401":
           description: Missing/invalid MANAGED_BRIDGE_TOKEN bearer credential.
           content:
@@ -2409,7 +2433,20 @@ components:
         account_id:
           type: string
           description: Opaque managed-account identifier; trimmed of ASCII whitespace only, it must match `^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$` (ASCII only — a non-ASCII id answers 400 `invalid_managed_account` even where lowercasing would fold it into ASCII), then is lowercased server-side.
+        authorized_at:
+          type: string
+          format: date-time
+          description: Optional. When the managed service authorized this sign-in (its clock). A mint authorized at or before the account's newest stamped revoke answers 409 `managed_authorization_revoked`.
       required: [account_id]
+      additionalProperties: false
+
+    ManagedSessionsRevokeRequest:
+      type: object
+      properties:
+        as_of:
+          type: string
+          format: date-time
+          description: Optional. When the managed service decided the revoke (its clock); stored per account, never moved backwards.
       additionalProperties: false
 
     ManagedAccountPremiumRequest:

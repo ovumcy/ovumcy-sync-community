@@ -156,7 +156,7 @@ func TestDeleteManagedAccountSessionsRevokesOnlyTheManagedAccountsSessions(t *te
 		before[accountID] = accountStateSnapshot(t, store, accountID)
 	}
 
-	if err := store.DeleteManagedAccountSessions(ctx, targetID); err != nil {
+	if err := store.DeleteManagedAccountSessions(ctx, targetID, nil); err != nil {
 		t.Fatalf("revoke managed sessions: %v", err)
 	}
 	if rows := countAccountRows(t, store, "sessions", targetID); rows != 0 {
@@ -167,7 +167,7 @@ func TestDeleteManagedAccountSessionsRevokesOnlyTheManagedAccountsSessions(t *te
 	}
 
 	// A self-hosted account handed by its own id keeps every session.
-	if err := store.DeleteManagedAccountSessions(ctx, selfHostedID); err != nil {
+	if err := store.DeleteManagedAccountSessions(ctx, selfHostedID, nil); err != nil {
 		t.Fatalf("revoke on a self-hosted id: want nil like an absent account, got %v", err)
 	}
 	if rows := countAccountRows(t, store, "sessions", selfHostedID); rows != 2 {
@@ -176,10 +176,10 @@ func TestDeleteManagedAccountSessionsRevokesOnlyTheManagedAccountsSessions(t *te
 
 	// An absent account and a repeat on a managed account with no sessions
 	// left are both no-op successes.
-	if err := store.DeleteManagedAccountSessions(ctx, "managed-never-existed"); err != nil {
+	if err := store.DeleteManagedAccountSessions(ctx, "managed-never-existed", nil); err != nil {
 		t.Fatalf("revoke on an absent account: want nil, got %v", err)
 	}
-	if err := store.DeleteManagedAccountSessions(ctx, targetID); err != nil {
+	if err := store.DeleteManagedAccountSessions(ctx, targetID, nil); err != nil {
 		t.Fatalf("repeat revoke: want nil, got %v", err)
 	}
 
@@ -192,7 +192,7 @@ func TestDeleteManagedAccountSessionsSurfacesAStoreFailure(t *testing.T) {
 	store, dbPath := newFileBackedTestStore(t)
 	dropTable(t, dbPath, "sessions")
 
-	err := store.DeleteManagedAccountSessions(context.Background(), "managed-revoke-target")
+	err := store.DeleteManagedAccountSessions(context.Background(), "managed-revoke-target", nil)
 	if err == nil || !strings.Contains(err.Error(), "delete managed account sessions") {
 		t.Fatalf("expected the wrapped delete error, got %v", err)
 	}
