@@ -394,13 +394,11 @@ func (c Config) Validate() error {
 	if token := strings.TrimSpace(c.MetricsBearerToken); token != "" && weakBearerToken(token) {
 		return fmt.Errorf("METRICS_BEARER_TOKEN looks like a placeholder (a repeating pattern or an example word); generate one with `openssl rand -hex 32`")
 	}
-	if !c.AllowDevPlaceholderSecrets {
-		if publishedDevBearerToken(c.ManagedBridgeToken) {
-			return fmt.Errorf("MANAGED_BRIDGE_TOKEN is a dev-only placeholder published in a public compose overlay; generate one with `openssl rand -hex 32`, or set ALLOW_DEV_PLACEHOLDER_SECRETS=true on a throwaway local stack")
-		}
-		if publishedDevBearerToken(c.MetricsBearerToken) {
-			return fmt.Errorf("METRICS_BEARER_TOKEN is a dev-only placeholder published in a public compose overlay; generate one with `openssl rand -hex 32`, or set ALLOW_DEV_PLACEHOLDER_SECRETS=true on a throwaway local stack")
-		}
+	if c.refusesDevPlaceholder(c.ManagedBridgeToken) {
+		return fmt.Errorf("MANAGED_BRIDGE_TOKEN is a dev-only placeholder (published in a public compose overlay, or marked dev-only); generate one with `openssl rand -hex 32`, or set ALLOW_DEV_PLACEHOLDER_SECRETS=true on a throwaway local stack running the published value")
+	}
+	if c.refusesDevPlaceholder(c.MetricsBearerToken) {
+		return fmt.Errorf("METRICS_BEARER_TOKEN is a dev-only placeholder (published in a public compose overlay, or marked dev-only); generate one with `openssl rand -hex 32`, or set ALLOW_DEV_PLACEHOLDER_SECRETS=true on a throwaway local stack running the published value")
 	}
 	for _, value := range c.AllowedOrigins {
 		if err := validateAllowedOrigin(value); err != nil {
@@ -542,6 +540,26 @@ func publishedDevBearerToken(token string) bool {
 	}
 	digest := sha256.Sum256([]byte(token))
 	return slices.Contains(publishedDevBearerTokenSHA256, hex.EncodeToString(digest[:]))
+}
+
+// devOnlyTokenMarkers catch a published dev token that reached the slot
+// altered (quoted by an env file, re-cased), which the digest misses.
+var devOnlyTokenMarkers = []string{"dev-only", "dev_only", "not-a-secret", "not_a_secret", "notasecret"}
+
+// refusesDevPlaceholder reports a token that is, or is marked as, a dev-only
+// placeholder. The opt-in lifts the refusal for the exact published value
+// only, never for a marked variant.
+func (c Config) refusesDevPlaceholder(token string) bool {
+	if publishedDevBearerToken(token) {
+		return !c.AllowDevPlaceholderSecrets
+	}
+	lower := strings.ToLower(token)
+	for _, marker := range devOnlyTokenMarkers {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // DevPlaceholderSecretsWarning is the startup warning while

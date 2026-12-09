@@ -160,10 +160,24 @@ func TestDevPlaceholderOptInAdmitsTheOverlayTokenAndWarns(t *testing.T) {
 	requireRefusal(t, err, "MANAGED_BRIDGE_TOKEN")
 }
 
+func TestAlteredDevOverlayTokensAreRefusedEvenWithTheOptIn(t *testing.T) {
+	// An env file that keeps the quotes, or a re-cased copy, misses the digest.
+	for _, token := range []string{`"` + publishedDevOverlayToken + `"`, strings.ToUpper(publishedDevOverlayToken), "my-Not_A_Secret-bridge-token-4f9c2e81"} {
+		for _, optIn := range []string{"", "true"} {
+			_, err := loadWith(t, map[string]string{"MANAGED_BRIDGE_TOKEN": token, "ALLOW_DEV_PLACEHOLDER_SECRETS": optIn})
+			requireRefusal(t, err, "MANAGED_BRIDGE_TOKEN", token)
+
+			_, err = loadWith(t, map[string]string{"METRICS_ENABLED": "true", "METRICS_BEARER_TOKEN": token, "ALLOW_DEV_PLACEHOLDER_SECRETS": optIn})
+			requireRefusal(t, err, "METRICS_BEARER_TOKEN", token)
+		}
+	}
+}
+
 func TestLoadParseErrorsNameTheVariableNotTheValue(t *testing.T) {
 	const raw = "zq9-raw-value"
 	for _, name := range []string{
 		"REGISTRATION_ENABLED",             // bool
+		"ALLOW_DEV_PLACEHOLDER_SECRETS",    // bool, gates a secret check
 		"SESSION_TTL",                      // duration
 		"HTTP_READ_TIMEOUT",                // positive duration
 		"MAX_DEVICES",                      // positive int
