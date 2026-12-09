@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **TOTP codes:** outer ASCII whitespace is trimmed; a code with an inner space no longer verifies.
 - **Managed step-up refusals answer `403`** (`managed_account_step_up`, `managed_account_delete_via_bridge`) instead of `500`.
 - **The image publish job runs in the `release` environment**, which admits only `main` and `v*` tags.
-- **Startup refuses the bearer token ovumcy-managed's dev overlay publishes** as `MANAGED_BRIDGE_TOKEN` or `METRICS_BEARER_TOKEN`: it passes every shape check but anyone can read it. `ALLOW_DEV_PLACEHOLDER_SECRETS=true` admits it on a throwaway local stack and logs a warning.
+- **Startup refuses the bearer token ovumcy-managed's dev overlay publishes** as `MANAGED_BRIDGE_TOKEN` or `METRICS_BEARER_TOKEN`: it passes every shape check but anyone can read it. `ALLOW_DEV_PLACEHOLDER_SECRETS=true` admits that exact value on a throwaway local stack and logs a warning; a token containing `dev-only` or `not-a-secret` is refused either way.
 
 ### Fixed
 
