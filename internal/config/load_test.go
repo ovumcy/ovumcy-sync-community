@@ -31,6 +31,7 @@ var loadEnvVars = []string{
 	"TOTP_ISSUER",
 	"LAPSED_ACCOUNT_GRACE_PERIOD",
 	"REGISTRATION_ENABLED",
+	"ALLOW_DEV_PLACEHOLDER_SECRETS",
 }
 
 // bridgeTokenFixture is exactly MinManagedBridgeTokenBytes long.
