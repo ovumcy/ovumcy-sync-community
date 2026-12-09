@@ -50,10 +50,6 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
-	if warning := cfg.DevPlaceholderSecretsWarning(); warning != "" {
-		log.Printf("WARNING: %s", warning)
-	}
-
 	command := "serve"
 	if len(args) > 0 {
 		command = args[0]
@@ -61,6 +57,9 @@ func run(args []string) error {
 
 	switch command {
 	case "serve":
+		if warning := cfg.DevPlaceholderSecretsWarning(); warning != "" {
+			log.Printf("WARNING: %s", warning)
+		}
 		return runServe(cfg)
 	case "migrate":
 		return runMigrate(cfg)
