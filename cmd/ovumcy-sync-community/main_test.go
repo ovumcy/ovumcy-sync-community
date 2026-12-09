@@ -31,6 +31,23 @@ func TestRunServeRequiresInitializedSchema(t *testing.T) {
 	}
 }
 
+func TestRunServeWarnsOnADevPlaceholderOptInWithoutEchoingTheToken(t *testing.T) {
+	const publishedDevOverlayToken = "dev-only-bridge-token-not-a-secret-0000"
+	t.Setenv("DB_PATH", filepath.Join(t.TempDir(), "community.sqlite"))
+	t.Setenv("MANAGED_BRIDGE_TOKEN", publishedDevOverlayToken)
+	t.Setenv("ALLOW_DEV_PLACEHOLDER_SECRETS", "true")
+	logs := captureLog(t)
+
+	_ = run([]string{"serve"})
+
+	if !strings.Contains(logs.String(), "WARNING: ALLOW_DEV_PLACEHOLDER_SECRETS") || !strings.Contains(logs.String(), "MANAGED_BRIDGE_TOKEN") {
+		t.Fatalf("serve must warn about the dev placeholder opt-in, got %q", logs.String())
+	}
+	if strings.Contains(logs.String(), publishedDevOverlayToken) {
+		t.Fatal("the warning must never echo the token value")
+	}
+}
+
 // TestRunServeRefusesADatabaseAheadOfThisBuild pins the operator-facing half
 // of the fail-closed rule that docs/self-hosting.md documents: rolling the
 // binary back onto a database a newer build already migrated must abort before

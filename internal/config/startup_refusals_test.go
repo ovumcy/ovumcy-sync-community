@@ -145,6 +145,14 @@ func TestDevPlaceholderOptInAdmitsTheOverlayTokenAndWarns(t *testing.T) {
 		t.Fatalf("the warning must name the variable, not the value: %q", warning)
 	}
 
+	cfg, err = loadWith(t, map[string]string{"METRICS_ENABLED": "true", "METRICS_BEARER_TOKEN": publishedDevOverlayToken, "ALLOW_DEV_PLACEHOLDER_SECRETS": "true"})
+	if err != nil {
+		t.Fatalf("the opt-in must admit the overlay token as the metrics bearer: %v", err)
+	}
+	if warning := cfg.DevPlaceholderSecretsWarning(); !strings.Contains(warning, "METRICS_BEARER_TOKEN") || strings.Contains(warning, publishedDevOverlayToken) {
+		t.Fatalf("the warning must name the metrics variable, not the value: %q", warning)
+	}
+
 	cfg, err = loadWith(t, map[string]string{"MANAGED_BRIDGE_TOKEN": bridgeTokenFixture, "ALLOW_DEV_PLACEHOLDER_SECRETS": "true"})
 	if err != nil || !strings.Contains(cfg.DevPlaceholderSecretsWarning(), "unset it") {
 		t.Fatalf("an idle opt-in must still warn, got %q, %v", cfg.DevPlaceholderSecretsWarning(), err)
