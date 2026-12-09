@@ -28,7 +28,7 @@ Core tracking in the Ovumcy app still remains local-first. This server is for op
 1. Run `ovumcy-sync-community` behind a reverse proxy such as Caddy, Nginx, or Traefik.
 2. Persist `/data` so SQLite survives container restarts.
 3. Expose the service only through HTTPS with a certificate the phone trusts — on the public internet and on a home network alike (see "TLS Is Required For The Mobile App").
-4. Keep `MANAGED_BRIDGE_TOKEN` empty unless you operate a separate trusted managed-auth service. When set it must be at least 32 bytes (`openssl rand -hex 32`); a shorter token is a startup error.
+4. Keep `MANAGED_BRIDGE_TOKEN` empty unless you operate a separate trusted managed-auth service. When set it must be at least 32 bytes (`openssl rand -hex 32`); a shorter token is a startup error, and so is the dev-only default published in ovumcy-managed's `docker-compose.dev.yml` (admitted only with `ALLOW_DEV_PLACEHOLDER_SECRETS=true` on a throwaway local stack).
 5. Set `TRUSTED_PROXY_CIDRS` to the reverse proxy's address so auth rate limiting keys on real client IPs. The proxy must send `X-Forwarded-For`; `X-Real-IP` is not read. Without it every client shares the proxy's single rate-limit bucket, so a handful of failed logins locks everyone out for the window. The bundled `docker-compose.caddy.yml` already does this.
 6. If you enable metrics, set `METRICS_BEARER_TOKEN` (startup refuses metrics without it) and keep `/metrics` internal.
 

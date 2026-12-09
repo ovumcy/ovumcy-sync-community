@@ -1,12 +1,14 @@
 package config
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/netip"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -135,6 +137,10 @@ type Config struct {
 	// by the server's fixed ReadHeaderTimeout.
 	HTTPReadTimeout  time.Duration
 	HTTPWriteTimeout time.Duration
+	// AllowDevPlaceholderSecrets (ALLOW_DEV_PLACEHOLDER_SECRETS, default false)
+	// admits a bearer token published in a public dev overlay, for a throwaway
+	// local stack only; startup logs a warning while it is set.
+	AllowDevPlaceholderSecrets bool
 }
 
 func Load() (Config, error) {
@@ -186,6 +192,11 @@ func Load() (Config, error) {
 	}
 
 	registrationEnabled, err := boolFromEnv("REGISTRATION_ENABLED", true)
+	if err != nil {
+		return Config{}, err
+	}
+
+	allowDevPlaceholderSecrets, err := boolFromEnv("ALLOW_DEV_PLACEHOLDER_SECRETS", false)
 	if err != nil {
 		return Config{}, err
 	}
@@ -282,6 +293,7 @@ func Load() (Config, error) {
 		HTTPWriteTimeout:           httpWriteTimeout,
 
 		LapsedAccountSweepMaxDeletes: lapsedAccountSweepMaxDeletes,
+		AllowDevPlaceholderSecrets:   allowDevPlaceholderSecrets,
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -381,6 +393,14 @@ func (c Config) Validate() error {
 	}
 	if token := strings.TrimSpace(c.MetricsBearerToken); token != "" && weakBearerToken(token) {
 		return fmt.Errorf("METRICS_BEARER_TOKEN looks like a placeholder (a repeating pattern or an example word); generate one with `openssl rand -hex 32`")
+	}
+	if !c.AllowDevPlaceholderSecrets {
+		if publishedDevBearerToken(c.ManagedBridgeToken) {
+			return fmt.Errorf("MANAGED_BRIDGE_TOKEN is a dev-only placeholder published in a public compose overlay; generate one with `openssl rand -hex 32`, or set ALLOW_DEV_PLACEHOLDER_SECRETS=true on a throwaway local stack")
+		}
+		if publishedDevBearerToken(c.MetricsBearerToken) {
+			return fmt.Errorf("METRICS_BEARER_TOKEN is a dev-only placeholder published in a public compose overlay; generate one with `openssl rand -hex 32`, or set ALLOW_DEV_PLACEHOLDER_SECRETS=true on a throwaway local stack")
+		}
 	}
 	for _, value := range c.AllowedOrigins {
 		if err := validateAllowedOrigin(value); err != nil {
@@ -505,6 +525,43 @@ func weakBearerToken(token string) bool {
 		}
 	}
 	return false
+}
+
+// publishedDevBearerTokenSHA256 holds SHA-256 digests of bearer tokens a
+// public dev overlay ships as defaults (ovumcy-managed docker-compose.dev.yml).
+// They clear every shape check, so only an exact match catches them; digests
+// keep the literals out of production code.
+var publishedDevBearerTokenSHA256 = []string{
+	"e060f15a52b6710e10fc07c8ecd2797e81b8c1a30f013657d77947624a490859",
+}
+
+func publishedDevBearerToken(token string) bool {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return false
+	}
+	digest := sha256.Sum256([]byte(token))
+	return slices.Contains(publishedDevBearerTokenSHA256, hex.EncodeToString(digest[:]))
+}
+
+// DevPlaceholderSecretsWarning is the startup warning while
+// ALLOW_DEV_PLACEHOLDER_SECRETS is set, naming the variables (never the
+// values) that run on a published placeholder; empty when the opt-in is off.
+func (c Config) DevPlaceholderSecretsWarning() string {
+	if !c.AllowDevPlaceholderSecrets {
+		return ""
+	}
+	var inUse []string
+	if publishedDevBearerToken(c.ManagedBridgeToken) {
+		inUse = append(inUse, "MANAGED_BRIDGE_TOKEN")
+	}
+	if publishedDevBearerToken(c.MetricsBearerToken) {
+		inUse = append(inUse, "METRICS_BEARER_TOKEN")
+	}
+	if len(inUse) == 0 {
+		return "ALLOW_DEV_PLACEHOLDER_SECRETS is true but no published placeholder is in use; unset it"
+	}
+	return "ALLOW_DEV_PLACEHOLDER_SECRETS is true and " + strings.Join(inUse, ", ") + " run on a public dev-overlay default; never on a deployment"
 }
 
 func allZeroBytes(b []byte) bool {

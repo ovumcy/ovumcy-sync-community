@@ -50,6 +50,9 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
+	if warning := cfg.DevPlaceholderSecretsWarning(); warning != "" {
+		log.Printf("WARNING: %s", warning)
+	}
 
 	command := "serve"
 	if len(args) > 0 {

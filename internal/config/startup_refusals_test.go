@@ -118,6 +118,48 @@ func TestLoadRefusesPlaceholderSecretsWithoutEchoingThem(t *testing.T) {
 	}
 }
 
+// publishedDevOverlayToken is the MANAGED_BRIDGE_TOKEN default in
+// ovumcy-managed's public docker-compose.dev.yml (SYNC-33).
+const publishedDevOverlayToken = "dev-only-bridge-token-not-a-secret-0000"
+
+func TestLoadRefusesThePublishedDevOverlayBearerToken(t *testing.T) {
+	if weakBearerToken(publishedDevOverlayToken) {
+		t.Fatal("the overlay token now trips the shape check; this test no longer pins the digest refusal")
+	}
+	for _, token := range []string{publishedDevOverlayToken, " " + publishedDevOverlayToken + "\t"} {
+		_, err := loadWith(t, map[string]string{"MANAGED_BRIDGE_TOKEN": token})
+		requireRefusal(t, err, "MANAGED_BRIDGE_TOKEN", publishedDevOverlayToken)
+
+		_, err = loadWith(t, map[string]string{"METRICS_ENABLED": "true", "METRICS_BEARER_TOKEN": token})
+		requireRefusal(t, err, "METRICS_BEARER_TOKEN", publishedDevOverlayToken)
+	}
+}
+
+func TestDevPlaceholderOptInAdmitsTheOverlayTokenAndWarns(t *testing.T) {
+	cfg, err := loadWith(t, map[string]string{"MANAGED_BRIDGE_TOKEN": publishedDevOverlayToken, "ALLOW_DEV_PLACEHOLDER_SECRETS": "true"})
+	if err != nil {
+		t.Fatalf("the opt-in must admit the overlay token: %v", err)
+	}
+	warning := cfg.DevPlaceholderSecretsWarning()
+	if !strings.Contains(warning, "MANAGED_BRIDGE_TOKEN") || strings.Contains(warning, publishedDevOverlayToken) {
+		t.Fatalf("the warning must name the variable, not the value: %q", warning)
+	}
+
+	cfg, err = loadWith(t, map[string]string{"MANAGED_BRIDGE_TOKEN": bridgeTokenFixture, "ALLOW_DEV_PLACEHOLDER_SECRETS": "true"})
+	if err != nil || !strings.Contains(cfg.DevPlaceholderSecretsWarning(), "unset it") {
+		t.Fatalf("an idle opt-in must still warn, got %q, %v", cfg.DevPlaceholderSecretsWarning(), err)
+	}
+
+	cfg, err = loadWith(t, map[string]string{"MANAGED_BRIDGE_TOKEN": bridgeTokenFixture})
+	if err != nil || cfg.DevPlaceholderSecretsWarning() != "" {
+		t.Fatalf("no opt-in, no warning; got %q, %v", cfg.DevPlaceholderSecretsWarning(), err)
+	}
+
+	// The opt-in admits only the published value, never a weak shape.
+	_, err = loadWith(t, map[string]string{"MANAGED_BRIDGE_TOKEN": strings.Repeat("a", 40), "ALLOW_DEV_PLACEHOLDER_SECRETS": "true"})
+	requireRefusal(t, err, "MANAGED_BRIDGE_TOKEN")
+}
+
 func TestLoadParseErrorsNameTheVariableNotTheValue(t *testing.T) {
 	const raw = "zq9-raw-value"
 	for _, name := range []string{
