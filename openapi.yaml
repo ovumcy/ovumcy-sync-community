@@ -2762,8 +2762,8 @@ components:
           type: [string, "null"]
           description: Optional. The `phrase_fingerprint_hex` of the package this re-key replaces, 16 hex characters (case-insensitive, normalized to lowercase). When present the write commits only while the stored package carries it; otherwise 409 `recovery_key_conflict` and nothing is written. A server older than this field rejects the body as `400 invalid_json` (unknown field).
         expect_absent:
-          type: boolean
-          description: Optional, default false. When true the write commits only while no package is stored; otherwise 409 `recovery_key_conflict` and nothing is written, unless the stored package equals the body. Excludes a non-null `expected_phrase_fingerprint_hex` (400 `invalid_recovery_package`). A server older than this field rejects the body as `400 invalid_json` (unknown field).
+          type: [boolean, "null"]
+          description: Optional, default false (null reads as false). When true the write commits only while no package is stored; otherwise 409 `recovery_key_conflict` and nothing is written, unless the stored package equals the body. Excludes a non-null `expected_phrase_fingerprint_hex` (400 `invalid_recovery_package`). A server older than this field rejects the body as `400 invalid_json` (unknown field).
       required:
         - algorithm
         - kdf
