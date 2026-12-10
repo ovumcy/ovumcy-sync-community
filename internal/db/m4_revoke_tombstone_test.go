@@ -11,7 +11,7 @@ import (
 
 // A stamped revoke for an id with no account yet is remembered: the mint that
 // creates the account later is still ordered against it, and an erase of the
-// account clears the tombstone with the rest.
+// account keeps one tombstone for it.
 func TestRevokeBeforeTheAccountExistsStillOrdersTheFirstMint(t *testing.T) {
 	store := openTestStore(t)
 	ctx := context.Background()
