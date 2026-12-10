@@ -49,6 +49,7 @@ The Android app accepts only `https://` sync addresses. A plain `http://` addres
 - **Certificate.** Use a publicly trusted certificate (the Caddy example below obtains one through ACME for a public hostname), or one issued by a private CA you installed on the phone. A self-signed certificate is refused.
 - **Home network.** Give the server a hostname and a certificate for it — for example a public domain whose DNS points at the LAN address, with a certificate obtained through the ACME DNS challenge — and enter `https://<that hostname>` in the app.
 - **Symptom.** The app reports it cannot reach the server although `curl http://<address>:8080/healthz` answers: see "The app cannot reach a server that answers over http" in [troubleshooting.md](troubleshooting.md).
+- **Post-quantum key exchange.** Current Caddy and Traefik releases offer the hybrid key exchange `X25519MLKEM768` by default to TLS 1.3 clients that support it, which keeps a recorded session from being decrypted later by a quantum computer. Never set a curve list (Caddy `curves`, Traefik `curvePreferences`, Nginx `ssl_ecdh_curve`) without `X25519MLKEM768` in it: a list replaces the default rather than adding to it. Older Nginx/OpenSSL builds (before OpenSSL 3.5) do not offer it at all. Check with OpenSSL 3.5 or newer: `echo | openssl s_client -connect sync.example.com:443 -groups X25519MLKEM768 -brief 2>&1 | grep -i group` should print `Negotiated TLS1.3 group: X25519MLKEM768`.
 
 ## Recommended Environment Baseline
 
