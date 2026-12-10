@@ -252,11 +252,17 @@ func (s *ManagedBridgeService) RevokeManagedAccountSessionsAsOf(
 // ErrRecoveryKeyConflict and nothing is written, unless the stored package
 // already equals the new one. nil keeps the unconditional replace, so a caller
 // that does not send it yet works unchanged.
+//
+// expectAbsent makes the write a first put instead: it commits only while no
+// package is stored, else ErrRecoveryKeyConflict, unless the stored package
+// already equals the new one. It excludes expectedFingerprint (both set is
+// ErrInvalidRecoveryPackage).
 func (s *ManagedBridgeService) ReplaceManagedRecoveryKeyPackage(
 	ctx context.Context,
 	accountID string,
 	input PutRecoveryKeyPackageInput,
 	expectedFingerprint *string,
+	expectAbsent bool,
 ) error {
 	accountID, err := normalizeManagedAccountID(accountID)
 	if err != nil {
@@ -267,6 +273,9 @@ func (s *ManagedBridgeService) ReplaceManagedRecoveryKeyPackage(
 	if err := validateRecoveryKeyPackage(recoveryKeyPackage); err != nil {
 		return err
 	}
+	if expectAbsent && expectedFingerprint != nil {
+		return ErrInvalidRecoveryPackage
+	}
 	if expectedFingerprint != nil {
 		normalized := strings.TrimSpace(strings.ToLower(*expectedFingerprint))
 		if len(normalized) != 16 || !lowercaseHexPattern.MatchString(normalized) {
@@ -276,7 +285,11 @@ func (s *ManagedBridgeService) ReplaceManagedRecoveryKeyPackage(
 	}
 	recoveryKeyPackage.UpdatedAt = s.now().UTC()
 
-	err = s.store.ReplaceManagedRecoveryKeyPackageExpecting(ctx, recoveryKeyPackage, expectedFingerprint)
+	if expectAbsent {
+		err = s.store.InsertManagedRecoveryKeyPackageIfAbsent(ctx, recoveryKeyPackage)
+	} else {
+		err = s.store.ReplaceManagedRecoveryKeyPackageExpecting(ctx, recoveryKeyPackage, expectedFingerprint)
+	}
 	switch {
 	case errors.Is(err, db.ErrNotFound):
 		return ErrManagedAccountNotFound

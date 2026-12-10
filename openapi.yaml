@@ -1423,6 +1423,14 @@ paths:
         null) the replace stays unconditional. The account check runs before
         the fingerprint comparison, so an unknown id with a valid body still
         answers 404, never 409.
+
+        Optional `expect_absent: true` makes the put a first put instead: it
+        commits only while no package is stored, decided by the writing
+        statement itself; a stored package answers `409 recovery_key_conflict`
+        and is left as it is, so two racing first puts cannot overwrite each
+        other. A body equal to the stored package is still the no-op 200.
+        `expect_absent` together with a non-null
+        `expected_phrase_fingerprint_hex` answers `400 invalid_recovery_package`.
       security:
         - managedBridgeAuth: []
       parameters:
@@ -1449,7 +1457,7 @@ paths:
                 replaced:
                   value: { status: recovery_key_replaced }
         "400":
-          description: account_id fails the managed-account id pattern, the body is not acceptable JSON (malformed, an unknown field, trailing data or over 8 KiB; `invalid_json`, see `InvalidJSON`), or the package or `expected_phrase_fingerprint_hex` fails validation (`invalid_recovery_package`).
+          description: account_id fails the managed-account id pattern, the body is not acceptable JSON (malformed, an unknown field, trailing data or over 8 KiB; `invalid_json`, see `InvalidJSON`), or the package or `expected_phrase_fingerprint_hex` fails validation, or `expect_absent` is true together with a non-null `expected_phrase_fingerprint_hex` (`invalid_recovery_package`).
           content:
             application/json:
               schema:
@@ -1480,7 +1488,7 @@ paths:
                 notFound:
                   value: { error: managed_account_not_found }
         "409":
-          description: '`expected_phrase_fingerprint_hex` was sent, the stored package carries another fingerprint (or no package is stored), and the body is not the stored package. Nothing is written.'
+          description: '`expected_phrase_fingerprint_hex` was sent and the stored package carries another fingerprint (or no package is stored), or `expect_absent` was true and a package is stored; in both cases the body is not the stored package. Nothing is written.'
           content:
             application/json:
               schema:
@@ -2753,6 +2761,9 @@ components:
         expected_phrase_fingerprint_hex:
           type: [string, "null"]
           description: Optional. The `phrase_fingerprint_hex` of the package this re-key replaces, 16 hex characters (case-insensitive, normalized to lowercase). When present the write commits only while the stored package carries it; otherwise 409 `recovery_key_conflict` and nothing is written. A server older than this field rejects the body as `400 invalid_json` (unknown field).
+        expect_absent:
+          type: boolean
+          description: Optional, default false. When true the write commits only while no package is stored; otherwise 409 `recovery_key_conflict` and nothing is written, unless the stored package equals the body. Excludes a non-null `expected_phrase_fingerprint_hex` (400 `invalid_recovery_package`). A server older than this field rejects the body as `400 invalid_json` (unknown field).
       required:
         - algorithm
         - kdf

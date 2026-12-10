@@ -1122,7 +1122,7 @@ func (s *Server) handleManagedAccountRecoveryKey(writer http.ResponseWriter, req
 		WrapNonceHex:         payload.WrapNonceHex,
 		WrappedMasterKeyHex:  payload.WrappedMasterKeyHex,
 		PhraseFingerprintHex: payload.PhraseFingerprintHex,
-	}, payload.ExpectedPhraseFingerprintHex)
+	}, payload.ExpectedPhraseFingerprintHex, payload.ExpectAbsent)
 	if err != nil {
 		switch {
 		case errors.Is(err, services.ErrInvalidManagedAccount):
@@ -2213,7 +2213,8 @@ type blobResponse struct {
 // managedRecoveryKeyPackageRequest is the bridge re-key body: the package
 // fields of recoveryKeyPackageRequest without the step-up ones, which the
 // bridge does not take (an unknown field is refused), plus the optional
-// expected fingerprint of the package being replaced.
+// expected fingerprint of the package being replaced, or expect_absent for a
+// first put that must not overwrite one.
 type managedRecoveryKeyPackageRequest struct {
 	Algorithm                    string  `json:"algorithm"`
 	KDF                          string  `json:"kdf"`
@@ -2222,6 +2223,7 @@ type managedRecoveryKeyPackageRequest struct {
 	WrappedMasterKeyHex          string  `json:"wrapped_master_key_hex"`
 	PhraseFingerprintHex         string  `json:"phrase_fingerprint_hex"`
 	ExpectedPhraseFingerprintHex *string `json:"expected_phrase_fingerprint_hex"`
+	ExpectAbsent                 bool    `json:"expect_absent"`
 }
 
 type recoveryKeyPackageRequest struct {
