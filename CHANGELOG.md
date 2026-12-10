@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A managed mint's `authorized_at` may be at most 30 days old** (older → `400 invalid_managed_instant`; a mint without the field is unchanged), and the expired-rows sweep prunes revoke tombstones older than that.
 - **Erasing a managed account keeps its revoke stamp.** The bridge purge and the lapsed sweep leave one row for an account with a stamped revoke, its id and the newest revoke time, so a mint authorized before the revoke cannot recreate the erased account with a session.
 - **New startup refusals:** placeholder or repeating secrets, an explicit sweep cap of `0`, rate-limit windows over `24h`, `MAX_BLOB_BYTES` over 64 MiB, an `ALLOWED_HOSTS` that lists no host, and `DB_PATH` pragma overrides. `ALLOWED_HOSTS` accepts `name:port` (never `:80` / `:443`, which a client does not send).
 - **TOTP codes:** outer ASCII whitespace is trimmed; a code with an inner space no longer verifies.
