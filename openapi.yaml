@@ -1120,7 +1120,7 @@ paths:
             type: string
       responses:
         "200":
-          description: Managed account and every row referencing it erased (or already gone).
+          description: Managed account and every row referencing it erased (or already gone), except one revoke tombstone (id + newest stamp) when a stamped revoke exists.
           content:
             application/json:
               schema:

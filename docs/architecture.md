@@ -123,7 +123,7 @@ detected and refused (`internal/db/migrations_schema_ahead_test.go`).
 
 | Table | Introduced | Purpose |
 | --- | --- | --- |
-| `accounts` | 0001 | Account id, normalized login, password hash; later columns: `recovery_code_hash` (0004), `mode` and `premium_active` (0003), `totp_secret_encrypted`, `totp_enabled`, `totp_last_used_step` (0005), `lapsed_at` (0008), `entitlement_signal_as_of` (0011) |
+| `accounts` | 0001 | Account id, normalized login, password hash; later columns: `recovery_code_hash` (0004), `mode` and `premium_active` (0003), `totp_secret_encrypted`, `totp_enabled`, `totp_last_used_step` (0005), `lapsed_at` (0008), `entitlement_signal_as_of` (0011), `sessions_revoked_as_of` (0014) |
 | `sessions` | 0001 | Hashed session token, created / last seen / expiry times; `device_id` (bound device, nullable) added in 0010 |
 | `devices` | 0001 | Per-account device id and label |
 | `encrypted_blobs` | 0001 | One ciphertext blob per account: schema version, generation, SHA-256 checksum, size |
@@ -131,8 +131,9 @@ detected and refused (`internal/db/migrations_schema_ahead_test.go`).
 | `password_reset_tokens` | 0004 | One hashed reset token per account; `consumed_at` added in 0007 |
 | `totp_challenges` | 0005 | Hashed login second-factor challenge ids; `failed_attempts` added in 0006 |
 | `totp_failure_windows` | 0009 | Per-account failed-TOTP count and window start (unix seconds) |
+| `managed_revoke_tombstones` | 0015 | Newest stamped managed revoke for an id with no account row when it arrived, or whose account was erased; no foreign key |
 
-Every child table references `accounts(id)` with `ON DELETE CASCADE`, so account erasure is one delete.
+Every child table except `managed_revoke_tombstones` references `accounts(id)` with `ON DELETE CASCADE`; an erase still deletes each table explicitly (`accountChildTables`) and then keeps one tombstone for a stamped managed account.
 
 ## Deployment topology
 

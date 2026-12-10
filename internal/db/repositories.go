@@ -498,7 +498,8 @@ func (s *Store) ChangeAccountPassword(
 }
 
 // DeleteManagedAccount erases accountID for the bridge purge: every row this
-// server holds for it (deleteAccountRows), in one transaction, but the account
+// server holds for it but the revoke tombstone (deleteAccountRows), in one
+// transaction, and the account
 // row goes only while mode = 'managed', so the bridge credential cannot erase a
 // self-hosted account even if the caller's own mode check is wrong.
 // ErrNotFound when the account is gone or not managed; nothing is erased then.
@@ -931,7 +932,8 @@ func (s *Store) ListLapsedManagedAccountIDs(ctx context.Context, cutoff time.Tim
 }
 
 // DeleteLapsedManagedAccount erases accountID like DeleteManagedAccount —
-// every row this server holds for it, in one transaction — but ONLY when it
+// every row this server holds for it but the revoke tombstone, in one
+// transaction — but ONLY when it
 // is still a managed account whose lapsed_at marker is set and strictly
 // older than cutoff at the moment the transaction runs. This is the
 // delete-time entitlement re-check the lapse-cleanup design requires: a
