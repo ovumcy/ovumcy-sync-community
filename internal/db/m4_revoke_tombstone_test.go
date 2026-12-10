@@ -66,8 +66,8 @@ func TestRevokeBeforeTheAccountExistsStillOrdersTheFirstMint(t *testing.T) {
 	if err := store.DeleteManagedAccount(ctx, accountID); err != nil {
 		t.Fatalf("purge: %v", err)
 	}
-	if rows := countAccountRows(t, store, "managed_revoke_tombstones", accountID); rows != 0 {
-		t.Fatalf("tombstone rows after purge = %d, want 0", rows)
+	if rows := countAccountRows(t, store, "managed_revoke_tombstones", accountID); rows != 1 {
+		t.Fatalf("tombstone rows after purge = %d, want 1", rows)
 	}
 }
 

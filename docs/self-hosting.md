@@ -265,7 +265,7 @@ your container registry credentials.
 
 ## Account Deletion
 
-`DELETE /account` lets an authenticated owner permanently erase their own account and every row this server holds for it: sessions, devices, the encrypted sync blob, the wrapped recovery-key package, any pending password reset token, and any pending TOTP login challenge. This exists for Google Play data-deletion compliance and general privacy hygiene.
+`DELETE /account` lets an authenticated owner permanently erase their own account and every row this server holds for it: sessions, devices, the encrypted sync blob, the wrapped recovery-key package, any pending password reset token, and any pending TOTP login challenge. The bridge purge and the lapsed sweep erase a managed account the same way, except that one with a stamped revoke keeps a single row: its id and the newest revoke time (`managed_revoke_tombstones`). This exists for Google Play data-deletion compliance and general privacy hygiene.
 
 Operational notes:
 

@@ -268,8 +268,12 @@ func assertAccountEraseErasesEveryChildRow(t *testing.T, tc accountErase) {
 	}
 
 	for _, table := range accountChildTables {
-		if rows := countAccountRows(t, store, table, targetAccountID); rows != 0 {
-			t.Fatalf("expected the target's %s rows erased, found %d", table, rows)
+		want := 0
+		if table == "managed_revoke_tombstones" && tc.mode == "managed" {
+			want = 1 // the stamp an erased managed account keeps
+		}
+		if rows := countAccountRows(t, store, table, targetAccountID); rows != want {
+			t.Fatalf("expected %d of the target's %s rows after the erase, found %d", want, table, rows)
 		}
 		if rows := countAccountRows(t, store, table, otherAccountID); rows == 0 {
 			t.Fatalf("expected the bystander's %s rows intact, found none", table)

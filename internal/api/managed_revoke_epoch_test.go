@@ -51,6 +51,22 @@ func TestManagedMintAuthorizedBeforeARevokeIsRefused(t *testing.T) {
 	performJSONRequest(t, handler, http.MethodGet, "/auth/session", nil, token, http.StatusOK)
 }
 
+// mint → revoke(T) → erase → a stale mint authorized at or before T cannot
+// recreate the erased account with a session; a later authorization can.
+func TestManagedMintAuthorizedBeforeARevokeIsRefusedAfterTheErase(t *testing.T) {
+	handler := newTestServer(t)
+	const accountID = "managedepoch06"
+	revokeAt := time.Now().UTC().Add(-time.Minute)
+	mintManagedAt(t, handler, accountID, revokeAt.Add(-time.Hour), http.StatusOK)
+	revokeManagedAsOf(t, handler, accountID, revokeAt)
+	performJSONRequest(t, handler, http.MethodDelete, "/managed/accounts/"+accountID, nil, bridgeToken, http.StatusOK)
+
+	mintManagedAt(t, handler, accountID, revokeAt.Add(-time.Second), http.StatusConflict)
+	mintManagedAt(t, handler, accountID, revokeAt, http.StatusConflict)
+	token := mintManagedAt(t, handler, accountID, revokeAt.Add(time.Nanosecond), http.StatusOK)
+	performJSONRequest(t, handler, http.MethodGet, "/auth/session", nil, token, http.StatusOK)
+}
+
 // A session minted before a stamped revoke is deleted by it.
 func TestManagedRevokeAfterAMintDeletesItsSession(t *testing.T) {
 	handler := newTestServer(t)

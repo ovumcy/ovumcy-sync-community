@@ -1095,7 +1095,10 @@ paths:
         this server holds for that account — the account row, sessions,
         devices, the encrypted sync blob, the wrapped recovery-key package,
         pending password-reset tokens, and TOTP challenges — is erased in a
-        single transaction and nothing is orphaned on the sync plane. Requires
+        single transaction and nothing is orphaned on the sync plane. An
+        account with a stamped revoke keeps one row, its id and the newest
+        revoke time, so a mint authorized at or before it still answers
+        `409 managed_authorization_revoked`. Requires
         the same `MANAGED_BRIDGE_TOKEN` bearer credential as
         `POST /managed/session`; the route is disabled (503) whenever that
         token is not configured on this server.
