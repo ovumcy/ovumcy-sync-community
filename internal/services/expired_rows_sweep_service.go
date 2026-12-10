@@ -51,6 +51,13 @@ type expiredRowsStore interface {
 // grace period: expiry is monotonic (an expired row can never become live
 // again), so deleting strictly-expired rows cannot race any valid use by
 // construction.
+//
+// It also prunes managed revoke tombstones older than
+// ManagedAuthorizationMaxAge. That one is not pure minimization: it is safe
+// only because CreateManagedSessionAuthorizedAt refuses an authorized_at
+// past the same bound on the same clock. Change the two together. A host
+// clock run far ahead during a sweep drops tombstones that still order
+// mints once the clock is corrected.
 type ExpiredRowsSweepService struct {
 	store expiredRowsStore
 	now   func() time.Time
