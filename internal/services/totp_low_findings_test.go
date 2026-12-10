@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ovumcy/ovumcy-sync-community/internal/db"
 	"github.com/ovumcy/ovumcy-sync-community/internal/security"
 )
 
@@ -238,6 +239,14 @@ func TestVerifyChallengeRefusesAnExhaustedChallengeThatWasNotBurnt(t *testing.T)
 	}
 	if n := countSessions(t, dbPath, accountID); n != 1 {
 		t.Fatalf("an exhausted challenge minted a session: %d sessions (the registration one expected)", n)
+	}
+	// Refused before the sign-in budget, and the dead row pruned.
+	budget := totp.budget(ctx, totpPurposeSignIn, accountID)
+	if got := bucketCount(totp, budget.account) + bucketCount(totp, budget.client); got != 0 {
+		t.Fatalf("an exhausted challenge charged the sign-in budget: %d", got)
+	}
+	if _, err := totp.store.FindTOTPChallengeByHash(ctx, security.HashToken(challengeID)); !errors.Is(err, db.ErrNotFound) {
+		t.Fatalf("expected the exhausted challenge pruned, got %v", err)
 	}
 }
 

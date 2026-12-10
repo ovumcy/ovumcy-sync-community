@@ -306,14 +306,15 @@ func (s *SyncService) PutBlob(
 
 // validatedBlob runs every blob write's shape checks and returns the row to
 // store with the generation ceiling it was checked against. A generation
-// above the ceiling passes only as expected + 1, the one shape the store's
-// above-ceiling advance can accept; the store decides whether it does.
+// above the ceiling passes only as the successor of an expected generation
+// itself above the ceiling, the one shape the store's above-ceiling advance
+// can accept; the store decides whether it does.
 func (s *SyncService) validatedBlob(accountID string, input PutBlobInput, expected *int64) (models.EncryptedBlob, int64, error) {
 	if input.SchemaVersion <= 0 || input.Generation <= 0 || len(input.Ciphertext) == 0 {
 		return models.EncryptedBlob{}, 0, ErrInvalidBlob
 	}
 	ceiling := maxAcceptableBlobGeneration(s.now())
-	if input.Generation > ceiling && (expected == nil || *expected <= 0 || input.Generation-1 != *expected) {
+	if input.Generation > ceiling && (expected == nil || *expected <= ceiling || input.Generation-1 != *expected) {
 		return models.EncryptedBlob{}, 0, ErrInvalidBlob
 	}
 	checksum := strings.ToLower(strings.TrimSpace(input.ChecksumSHA256))

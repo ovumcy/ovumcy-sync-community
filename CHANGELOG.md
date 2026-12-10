@@ -36,7 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Per-account session budget.** Successful logins and TOTP completions are limited per account (30 sessions per 15 minutes at the defaults); past that, a sign-in is answered as a wrong credential (generic `401`), so the limit reveals nothing about the password.
 - **The database file and its `-wal` / `-shm` are set to owner-only `0600` at startup** (a file owned by another user keeps its mode instead of stopping startup). Legacy accounts whose hash predates the current cost are re-hashed at login. A pre-v0.3.0 self-hosted `managed:` login can no longer sign in, and startup warns with a count when such rows exist.
-- **A session that expires mid-request no longer completes its write;** the in-transaction session check reads `expires_at`.
+- **A session that expires mid-request no longer completes its write** (a password change included); the in-transaction session check reads `expires_at`. A login whose session write fails no longer spends a slot of the per-account session budget.
 - **A backward server-clock step no longer lets an older write replace the stored blob.** Only a generation more than a year above the bound counts as a pre-upgrade row; a v0.3.0 row stored up to a year ahead refuses older writes until the clock passes it (its exact successor still writes, `docs/upgrading.md`).
 
 ## [0.4.0] - 2026-12-07

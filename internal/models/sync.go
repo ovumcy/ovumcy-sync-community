@@ -27,6 +27,8 @@ type TOTPChallenge struct {
 	AccountID       string
 	CreatedAt       time.Time
 	ExpiresAt       time.Time
+	// FailedAttempts is read back only; UpsertTOTPChallenge ignores it.
+	FailedAttempts int
 }
 
 type Session struct {
