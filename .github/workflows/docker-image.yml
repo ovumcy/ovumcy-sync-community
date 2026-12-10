@@ -199,7 +199,24 @@ jobs:
           skopeo copy --all --preserve-digests --src-tls-verify=false \
             "docker://localhost:5000/ovumcy-sync-community@${digest}" \
             "docker://${dest_repo}:publish-candidate"
-          cosign sign --yes "${dest_repo}@${digest}"
+          # GHCR can answer 404 for a manifest skopeo pushed seconds earlier
+          # (v0.4.1's first publish). Retry the signature against this same
+          # digest only: never re-push, never sign by tag. Exhausted retries
+          # still fail the job. The attest steps below run after a successful
+          # sign, i.e. once the manifest is readable, so they need no loop.
+          signed=false
+          for attempt in 1 2 3 4 5; do
+            if cosign sign --yes "${dest_repo}@${digest}"; then
+              signed=true
+              break
+            fi
+            echo "::warning::cosign sign attempt $attempt/5 failed for ${digest}"
+            [ "$attempt" -lt 5 ] && sleep $((attempt * 15))
+          done
+          if [ "$signed" != true ]; then
+            echo "::error::cosign sign failed 5 times for ${digest}; nothing consumable was published"
+            exit 1
+          fi
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
