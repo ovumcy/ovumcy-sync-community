@@ -549,7 +549,8 @@ const (
 // alone. TestAccountChildTablesCoverEveryAccountKeyedTable fails when a table
 // keyed by account_id is missing here. managed_revoke_tombstones has no
 // foreign key (its rows exist for ids with no account yet), so for it the
-// explicit delete is the only one.
+// explicit delete is the only one; keepRevokeTombstone then writes back the
+// single row an erased managed account with a stamped revoke keeps.
 var accountChildTables = [...]string{
 	"sessions",
 	"devices",
@@ -579,9 +580,14 @@ func deleteAccountChildRows(ctx context.Context, tx *sql.Tx, accountID string) e
 
 // deleteAccountRows erases every row this server holds for accountID inside
 // the caller's transaction: the child rows, then the account row through
-// accountDelete. ErrNotFound when accountDelete removes no account row; the
-// caller's rollback then restores the child rows.
+// accountDelete, keeping the revoke tombstone (keepRevokeTombstone).
+// ErrNotFound when accountDelete removes no account row; the caller's
+// rollback then restores the child rows.
 func deleteAccountRows(ctx context.Context, tx *sql.Tx, accountID, accountDelete string) error {
+	revokedAsOf, err := revokeStampBeforeErase(ctx, tx, accountID)
+	if err != nil {
+		return err
+	}
 	if err := deleteAccountChildRows(ctx, tx, accountID); err != nil {
 		return err
 	}
@@ -597,6 +603,42 @@ func deleteAccountRows(ctx context.Context, tx *sql.Tx, accountID, accountDelete
 	}
 	if affected == 0 {
 		return ErrNotFound
+	}
+	return keepRevokeTombstone(ctx, tx, accountID, revokedAsOf)
+}
+
+// revokeStampBeforeErase reads, before an erase, the newest stamped revoke of
+// accountID when it is a managed account (revokedAsOfSQL), -1 when there is
+// none or the account is absent or self-hosted.
+func revokeStampBeforeErase(ctx context.Context, tx *sql.Tx, accountID string) (int64, error) {
+	var revokedAsOf int64 = -1
+	err := tx.QueryRowContext(
+		ctx,
+		`SELECT `+revokedAsOfSQL+` FROM accounts WHERE id = ? AND mode = 'managed'`,
+		accountID,
+	).Scan(&revokedAsOf)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return -1, fmt.Errorf("read revoke stamp before erase: %w", err)
+	}
+	return revokedAsOf, nil
+}
+
+// keepRevokeTombstone runs after an erase removed the account row: an erased
+// managed account with a stamped revoke leaves exactly one row behind, a
+// managed_revoke_tombstones row holding its id and the newest stamp, so a mint
+// the managed service authorized at or before that revoke cannot recreate the
+// account with a session.
+func keepRevokeTombstone(ctx context.Context, tx *sql.Tx, accountID string, revokedAsOf int64) error {
+	if revokedAsOf < 0 {
+		return nil
+	}
+	if _, err := tx.ExecContext(
+		ctx,
+		`INSERT INTO managed_revoke_tombstones (account_id, revoked_as_of) VALUES (?, ?)`,
+		accountID,
+		revokedAsOf,
+	); err != nil {
+		return fmt.Errorf("keep revoke tombstone after erase: %w", err)
 	}
 	return nil
 }
@@ -916,6 +958,10 @@ func (s *Store) DeleteLapsedManagedAccount(ctx context.Context, accountID string
 		_ = tx.Rollback()
 	}()
 
+	revokedAsOf, err := revokeStampBeforeErase(ctx, tx, accountID)
+	if err != nil {
+		return err
+	}
 	if err := deleteAccountChildRows(ctx, tx, accountID); err != nil {
 		return err
 	}
@@ -936,6 +982,9 @@ func (s *Store) DeleteLapsedManagedAccount(ctx context.Context, accountID string
 	}
 	if affected == 0 {
 		return ErrNotFound
+	}
+	if err := keepRevokeTombstone(ctx, tx, accountID, revokedAsOf); err != nil {
+		return err
 	}
 
 	if err := tx.Commit(); err != nil {

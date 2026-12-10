@@ -28,13 +28,14 @@ decrypted payloads.
 | `recovery_key_packages` | `account_id`, `algorithm`, `kdf`, `mnemonic_word_count`, `wrap_nonce_hex`, `wrapped_master_key_hex`, `phrase_fingerprint_hex`, `updated_at` | Ciphertext, credential | Wrapped master key; the phrase is not stored |
 | `password_reset_tokens` | `account_id`, `token_hash`, `created_at`, `expires_at`, `consumed_at` | Credential (hash) | One row per account; token valid for 30 minutes and single-use |
 | `totp_challenges` | `challenge_id_hash`, `account_id`, `created_at`, `expires_at`, `failed_attempts` | Credential (hash) | Valid for 5 minutes, locked after 5 failed attempts |
+| `managed_revoke_tombstones` | `account_id`, `revoked_as_of` | Metadata | Managed accounts only: the newest stamped bridge revoke for an id with no account row (not created yet, or erased), so a mint authorized before it issues no session |
 | `totp_failure_windows` | `account_id`, `window_started_unix`, `failed_attempts` | Metadata | One row per account (the pending enrollment secret's lifetime guess count); cleared by an enrollment start or a completed enrollment |
 
 ## Retention and deletion
 
 | Data | Leaves the database when |
 | --- | --- |
-| Everything for an account | The account is deleted: one transaction removes rows from `sessions`, `devices`, `encrypted_blobs`, `recovery_key_packages`, `password_reset_tokens`, `totp_challenges` and `totp_failure_windows`, then the `accounts` row. `DELETE /account` (`Store.DeleteAccountForSession`), the managed-bridge purge (`Store.DeleteManagedAccount`) and the lapsed-account sweep (`Store.DeleteLapsedManagedAccount`) all clear the same table list (`accountChildTables`, `internal/db/repositories.go`) |
+| Everything for an account | The account is deleted: one transaction removes rows from `sessions`, `devices`, `encrypted_blobs`, `recovery_key_packages`, `password_reset_tokens`, `totp_challenges`, `totp_failure_windows` and `managed_revoke_tombstones`, then the `accounts` row. A managed account with a stamped revoke keeps one row: a `managed_revoke_tombstones` row with its id and the newest revoke time, so a stale managed sign-in cannot recreate it. `DELETE /account` (`Store.DeleteAccountForSession`), the managed-bridge purge (`Store.DeleteManagedAccount`) and the lapsed-account sweep (`Store.DeleteLapsedManagedAccount`) all clear the same table list (`accountChildTables`, `internal/db/repositories.go`) |
 | A managed account on bridge request | `DELETE /managed/accounts/{account_id}` behind the managed-bridge token purges the account |
 | A single session | Logout, a password change (every other session), or a recovery-based reset |
 | Expired sessions, reset tokens, TOTP challenges | The expired-rows sweep removes rows past `expires_at`. Interval `EXPIRED_ROWS_SWEEP_INTERVAL` (default 24 h; the in-process sweep can be disabled), batch size `EXPIRED_ROWS_SWEEP_LIMIT` (0 uses the built-in default); each run repeats batches until every expired row is gone. Expiry is already enforced at use time, so an expired row is unusable before it is erased |
