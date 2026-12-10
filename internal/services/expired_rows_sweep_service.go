@@ -18,12 +18,15 @@ type ExpiredRowsSweepResult struct {
 	Sessions       int64
 	ResetTokens    int64
 	TOTPChallenges int64
+	// RevokeTombstones counts managed revoke tombstones older than
+	// ManagedAuthorizationMaxAge.
+	RevokeTombstones int64
 }
 
 // Total is the sum a caller logs or branches on to decide whether the run
 // did anything at all.
 func (r ExpiredRowsSweepResult) Total() int64 {
-	return r.Sessions + r.ResetTokens + r.TOTPChallenges
+	return r.Sessions + r.ResetTokens + r.TOTPChallenges + r.RevokeTombstones
 }
 
 // expiredRowsStore is the persistence surface ExpiredRowsSweepService needs,
@@ -33,6 +36,7 @@ type expiredRowsStore interface {
 	DeleteExpiredSessions(ctx context.Context, cutoff time.Time, limit int) (int64, error)
 	DeleteExpiredPasswordResetTokens(ctx context.Context, cutoff time.Time, limit int) (int64, error)
 	DeleteExpiredTOTPChallenges(ctx context.Context, cutoff time.Time, limit int) (int64, error)
+	DeleteStaleRevokeTombstones(ctx context.Context, cutoff time.Time, limit int) (int64, error)
 }
 
 // ExpiredRowsSweepService erases rows whose expiry has passed: sessions,
@@ -93,6 +97,7 @@ func (s *ExpiredRowsSweepService) Run(ctx context.Context, limit int) (ExpiredRo
 		{s.store.DeleteExpiredSessions, &result.Sessions},
 		{s.store.DeleteExpiredPasswordResetTokens, &result.ResetTokens},
 		{s.store.DeleteExpiredTOTPChallenges, &result.TOTPChallenges},
+		{s.deleteStaleRevokeTombstones, &result.RevokeTombstones},
 	} {
 		deleted, err := drainExpiredRows(ctx, table.deleteBatch, cutoff, limit)
 		*table.total = deleted
@@ -102,6 +107,13 @@ func (s *ExpiredRowsSweepService) Run(ctx context.Context, limit int) (ExpiredRo
 	}
 
 	return result, errors.Join(errs...)
+}
+
+// deleteStaleRevokeTombstones moves the run's cutoff back by the mint's
+// authorized_at age bound: a tombstone is stale once no accepted mint can be
+// authorized at or before it.
+func (s *ExpiredRowsSweepService) deleteStaleRevokeTombstones(ctx context.Context, cutoff time.Time, limit int) (int64, error) {
+	return s.store.DeleteStaleRevokeTombstones(ctx, cutoff.Add(-ManagedAuthorizationMaxAge), limit)
 }
 
 type expiredRowsBatchDelete func(ctx context.Context, cutoff time.Time, limit int) (int64, error)

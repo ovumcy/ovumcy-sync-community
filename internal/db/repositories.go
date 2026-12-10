@@ -3010,6 +3010,30 @@ func (s *Store) DeleteExpiredTOTPChallenges(ctx context.Context, cutoff time.Tim
 	return deleted, nil
 }
 
+// deleteStaleRevokeTombstonesSQL scans the table: it holds only revokes of
+// the last ManagedAuthorizationMaxAge for ids with no account (or kept beside
+// one), small enough that an index would cost more than it saves.
+const deleteStaleRevokeTombstonesSQL = `DELETE FROM managed_revoke_tombstones WHERE rowid IN (SELECT rowid FROM managed_revoke_tombstones WHERE revoked_as_of < ? LIMIT ?)`
+
+// DeleteStaleRevokeTombstones deletes up to limit managed_revoke_tombstones
+// rows whose stamp is before cutoff. The caller passes now minus the mint's
+// authorized_at age bound, so a mint such a row would refuse is refused by
+// the bound already and the row orders nothing.
+func (s *Store) DeleteStaleRevokeTombstones(ctx context.Context, cutoff time.Time, limit int) (int64, error) {
+	if limit <= 0 {
+		limit = DefaultExpiredRowsSweepLimit
+	}
+	result, err := s.db.ExecContext(ctx, deleteStaleRevokeTombstonesSQL, cutoff.UnixNano(), limit)
+	if err != nil {
+		return 0, fmt.Errorf("delete stale revoke tombstones: %w", err)
+	}
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("delete stale revoke tombstones rows affected: %w", err) // codecov:ignore -- same fake-driver-only seam as DeleteExpiredSessions.
+	}
+	return deleted, nil
+}
+
 // parseStoredTime parses a timestamp this package previously persisted.
 // Every write path formats time.RFC3339Nano; SQLite's own CURRENT_TIMESTAMP
 // format is accepted as a defensive fallback for rows written by a different

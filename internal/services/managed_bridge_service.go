@@ -39,8 +39,14 @@ var ErrRecoveryKeyConflict = errors.New("recovery_key_conflict")
 var ErrManagedAuthorizationRevoked = errors.New("managed_authorization_revoked")
 
 // ErrInvalidManagedInstant: a revoke as_of or a mint authorized_at outside
-// the bounds of an entitlement signal's as_of.
+// the bounds of an entitlement signal's as_of, or a mint authorized_at older
+// than ManagedAuthorizationMaxAge.
 var ErrInvalidManagedInstant = errors.New("invalid_managed_instant")
+
+// ManagedAuthorizationMaxAge is the oldest authorized_at a mint may carry.
+// The expired-rows sweep prunes revoke tombstones older than this bound: a
+// mint that such a tombstone would refuse is already refused by the bound.
+const ManagedAuthorizationMaxAge = 30 * 24 * time.Hour
 
 // maxEntitlementSignalSkew bounds how far a signal's as-of may run ahead of
 // this server's clock: the stored ordering point only moves forward, so one
@@ -104,7 +110,8 @@ func (s *ManagedBridgeService) CreateManagedSessionAuthorizedAt(
 	if err != nil {
 		return AuthResult{}, err
 	}
-	if !validManagedInstant(authorizedAt, s.now().UTC()) {
+	now := s.now().UTC()
+	if !validManagedInstant(authorizedAt, now) || authorizedAt != nil && authorizedAt.Before(now.Add(-ManagedAuthorizationMaxAge)) {
 		return AuthResult{}, ErrInvalidManagedInstant
 	}
 
@@ -116,7 +123,6 @@ func (s *ManagedBridgeService) CreateManagedSessionAuthorizedAt(
 		return AuthResult{}, ErrInvalidManagedAccount
 	}
 
-	now := s.now().UTC()
 	_, err = s.store.UpsertManagedAccount(ctx, models.Account{
 		ID:            accountID,
 		Login:         "managed:" + accountID,

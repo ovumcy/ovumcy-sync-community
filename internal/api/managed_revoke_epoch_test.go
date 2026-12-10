@@ -67,6 +67,25 @@ func TestManagedMintAuthorizedBeforeARevokeIsRefusedAfterTheErase(t *testing.T) 
 	performJSONRequest(t, handler, http.MethodGet, "/auth/session", nil, token, http.StatusOK)
 }
 
+// An authorized_at older than 30 days is refused before any write; one inside
+// the bound mints, and a mint without the field is unaffected.
+func TestManagedMintRefusesAnAuthorizationOlderThanThirtyDays(t *testing.T) {
+	handler := newTestServer(t)
+	const accountID = "managedepoch07"
+	now := time.Now().UTC()
+	response := performJSONRequest(t, handler, http.MethodPost, "/managed/session", map[string]string{
+		"account_id":    accountID,
+		"authorized_at": now.Add(-30*24*time.Hour - time.Minute).Format(time.RFC3339Nano),
+	}, bridgeToken, http.StatusBadRequest)
+	var payload map[string]string
+	decodeResponse(t, response.Body.Bytes(), &payload)
+	if payload["error"] != "invalid_managed_instant" {
+		t.Fatalf("error = %q, want invalid_managed_instant", payload["error"])
+	}
+	mintManagedAt(t, handler, accountID, now.Add(-30*24*time.Hour+time.Minute), http.StatusOK)
+	performJSONRequest(t, handler, http.MethodPost, "/managed/session", map[string]string{"account_id": accountID}, bridgeToken, http.StatusOK)
+}
+
 // A session minted before a stamped revoke is deleted by it.
 func TestManagedRevokeAfterAMintDeletesItsSession(t *testing.T) {
 	handler := newTestServer(t)

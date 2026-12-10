@@ -382,8 +382,8 @@ func runExpiredRowsSweepLoop(
 			// never row contents (see SECURITY.md).
 			if result.Total() > 0 {
 				log.Printf(
-					"expired-rows sweep deleted %d sessions, %d password reset tokens, %d totp challenges",
-					result.Sessions, result.ResetTokens, result.TOTPChallenges,
+					"expired-rows sweep deleted %d sessions, %d password reset tokens, %d totp challenges, %d revoke tombstones",
+					result.Sessions, result.ResetTokens, result.TOTPChallenges, result.RevokeTombstones,
 				)
 			}
 			if err != nil {

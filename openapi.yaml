@@ -1012,7 +1012,8 @@ paths:
         re-send the account's entitlement state after a mint that may have
         created it. This server cannot enforce that re-send.
 
-        Optional `authorized_at` (RFC 3339, the managed service's clock) is
+        Optional `authorized_at` (RFC 3339, the managed service's clock, at
+        most 30 days old) is
         when the managed service authorized this sign-in. If it is at or
         before the newest `as_of` stamped by
         `POST /managed/accounts/{account_id}/sessions/revoke`, no session is
@@ -1038,7 +1039,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/AuthResult"
         "400":
-          description: "account_id fails the managed-account id pattern, names an existing non-managed account, or the body is not acceptable JSON (`invalid_json`, see `InvalidJSON`). `invalid_managed_instant`, before anything is written: `authorized_at` is zero, before the Unix epoch, or more than 5 minutes ahead of this server's clock."
+          description: "account_id fails the managed-account id pattern, names an existing non-managed account, or the body is not acceptable JSON (`invalid_json`, see `InvalidJSON`). `invalid_managed_instant`, before anything is written: `authorized_at` is zero, before the Unix epoch, more than 5 minutes ahead of this server's clock, or more than 30 days before it."
           content:
             application/json:
               schema:
