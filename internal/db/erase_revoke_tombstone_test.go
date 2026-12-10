@@ -47,53 +47,64 @@ func tombstoneStamp(t *testing.T, store *Store, accountID string) int64 {
 
 // mint → revoke(T) → erase → a mint authorized at or before T issues no
 // session; one authorized after T does. The kept tombstone holds the newer of
-// the account's stamp and an older tombstone for its id.
+// the account's stamp and a tombstone for its id, whichever holds it.
 func TestEraseKeepsOneTombstoneThatStillOrdersTheNextMint(t *testing.T) {
 	for _, tc := range managedAccountErases() {
-		t.Run(tc.name, func(t *testing.T) {
-			store := openTestStore(t)
-			ctx := context.Background()
-			const accountID = "managed-erased-after-revoke"
-			now := time.Now().UTC()
-			revokedAt := now.Add(-time.Minute)
+		for _, newer := range []string{"account stamp", "tombstone"} {
+			t.Run(tc.name+"/"+newer+" newer", func(t *testing.T) {
+				assertEraseKeepsNewestStamp(t, tc, newer == "tombstone")
+			})
+		}
+	}
+}
 
-			seedStampedManagedAccount(t, store, tc, accountID, revokedAt)
-			if _, err := store.db.ExecContext(ctx,
-				`UPDATE managed_revoke_tombstones SET revoked_as_of = ? WHERE account_id = ?`,
-				revokedAt.Add(-time.Hour).UnixNano(), accountID,
-			); err != nil {
-				t.Fatalf("age tombstone: %v", err)
-			}
-			seedRevokeTombstone(t, store, accountID+"-unrelated", now.UnixNano())
+func assertEraseKeepsNewestStamp(t *testing.T, tc accountErase, tombstoneNewer bool) {
+	t.Helper()
+	store := openTestStore(t)
+	ctx := context.Background()
+	const accountID = "managed-erased-after-revoke"
+	now := time.Now().UTC()
+	revokedAt := now.Add(-time.Minute)
+	accountStamp, tombstoneAt := revokedAt, revokedAt.Add(-time.Hour)
+	if tombstoneNewer {
+		accountStamp, tombstoneAt = tombstoneAt, revokedAt
+	}
 
-			if err := tc.erase(ctx, store, accountID); err != nil {
-				t.Fatalf("erase: %v", err)
-			}
-			if rows := countAccountRows(t, store, "managed_revoke_tombstones", accountID); rows != 1 {
-				t.Fatalf("tombstone rows after erase = %d, want 1", rows)
-			}
-			if got := tombstoneStamp(t, store, accountID); got != revokedAt.UnixNano() {
-				t.Fatalf("tombstone stamp = %d, want the newest revoke %d", got, revokedAt.UnixNano())
-			}
+	seedStampedManagedAccount(t, store, tc, accountID, accountStamp)
+	if _, err := store.db.ExecContext(ctx,
+		`UPDATE managed_revoke_tombstones SET revoked_as_of = ? WHERE account_id = ?`,
+		tombstoneAt.UnixNano(), accountID,
+	); err != nil {
+		t.Fatalf("set tombstone: %v", err)
+	}
+	seedRevokeTombstone(t, store, accountID+"-unrelated", now.UnixNano())
 
-			if _, err := store.UpsertManagedAccount(ctx, models.Account{
-				ID: accountID, Login: "managed:" + accountID, PasswordHash: "!", Mode: "managed", CreatedAt: now,
-			}); err != nil {
-				t.Fatalf("recreate managed account: %v", err)
-			}
-			mint := func(id string, authorizedAt time.Time) error {
-				return store.CreateSessionForUnlapsedManagedAccount(ctx, models.Session{
-					ID: id, AccountID: accountID, TokenHash: id + "-hash",
-					CreatedAt: now, LastSeenAt: now, ExpiresAt: now.Add(time.Hour),
-				}, 10, &authorizedAt)
-			}
-			if err := mint("stale", revokedAt); !errors.Is(err, ErrManagedAuthorizationRevoked) {
-				t.Fatalf("mint authorized at the revoke: want ErrManagedAuthorizationRevoked, got %v", err)
-			}
-			if err := mint("fresh", revokedAt.Add(time.Nanosecond)); err != nil {
-				t.Fatalf("mint authorized after the revoke: %v", err)
-			}
-		})
+	if err := tc.erase(ctx, store, accountID); err != nil {
+		t.Fatalf("erase: %v", err)
+	}
+	if rows := countAccountRows(t, store, "managed_revoke_tombstones", accountID); rows != 1 {
+		t.Fatalf("tombstone rows after erase = %d, want 1", rows)
+	}
+	if got := tombstoneStamp(t, store, accountID); got != revokedAt.UnixNano() {
+		t.Fatalf("tombstone stamp = %d, want the newest revoke %d", got, revokedAt.UnixNano())
+	}
+
+	if _, err := store.UpsertManagedAccount(ctx, models.Account{
+		ID: accountID, Login: "managed:" + accountID, PasswordHash: "!", Mode: "managed", CreatedAt: now,
+	}); err != nil {
+		t.Fatalf("recreate managed account: %v", err)
+	}
+	mint := func(id string, authorizedAt time.Time) error {
+		return store.CreateSessionForUnlapsedManagedAccount(ctx, models.Session{
+			ID: id, AccountID: accountID, TokenHash: id + "-hash",
+			CreatedAt: now, LastSeenAt: now, ExpiresAt: now.Add(time.Hour),
+		}, 10, &authorizedAt)
+	}
+	if err := mint("stale", revokedAt); !errors.Is(err, ErrManagedAuthorizationRevoked) {
+		t.Fatalf("mint authorized at the revoke: want ErrManagedAuthorizationRevoked, got %v", err)
+	}
+	if err := mint("fresh", revokedAt.Add(time.Nanosecond)); err != nil {
+		t.Fatalf("mint authorized after the revoke: %v", err)
 	}
 }
 
