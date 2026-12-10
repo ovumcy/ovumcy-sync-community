@@ -139,7 +139,7 @@ are dropped (an inner space no longer verifies), and a `managed` session's step-
 ## Upgrading past v0.4.0: migrations 0014 and 0015
 
 Migration 0014 adds the managed-bridge revoke stamp (`accounts.sessions_revoked_as_of`); 0015 adds
-`managed_revoke_tombstones`, which keeps that stamp for an account id the server holds no account for (not created yet, or erased).
+`managed_revoke_tombstones`, which keeps that stamp for an account id the server holds no account for (not created yet, or erased). The expired-rows sweep drops a tombstone once it is more than 30 days old (the migration's own comment predates both).
 After they run, a v0.4.0 image refuses the database at startup (the schema-ahead check), so rolling back means
 restoring the backup taken before `migrate`, not swapping the image alone. Self-hosted deployments
 that never set `MANAGED_BRIDGE_TOKEN` see no behaviour change.

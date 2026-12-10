@@ -74,13 +74,15 @@ func NewExpiredRowsSweepService(store *db.Store) *ExpiredRowsSweepService {
 }
 
 // Run drains every row that expired at or before one cutoff, computed once
-// at the start so all three tables see the same clock. Each table is deleted
+// at the start so every table sees the same clock. Each table is deleted
 // in batches of limit rows until a batch comes back short: one bounded
 // statement at a time leaves the single pooled connection free for requests
 // between batches, while a once-a-day tick still clears a backlog instead of
 // shaving one page off it. The drain terminates because the cutoff is fixed
 // and rows are written with a future expiry, so the qualifying set only
-// shrinks.
+// shrinks; an already-stale tombstone can still be written mid-drain (a
+// revoke with an old as_of, an erase carrying an old stamp), but only by the
+// bridge-token holder, and the cancelled ctx still ends the run.
 //
 // Failure policy mirrors LapsedAccountSweepService.Run: a table's delete
 // failing stops that table's drain and is collected via errors.Join, and the
@@ -116,11 +118,16 @@ func (s *ExpiredRowsSweepService) Run(ctx context.Context, limit int) (ExpiredRo
 	return result, errors.Join(errs...)
 }
 
+// tombstonePruneMargin keeps a tombstone an hour past the mint bound, so a
+// mint that read the clock just before this run, or a small clock step back,
+// still finds it.
+const tombstonePruneMargin = time.Hour
+
 // deleteStaleRevokeTombstones moves the run's cutoff back by the mint's
-// authorized_at age bound: a tombstone is stale once no accepted mint can be
-// authorized at or before it.
+// authorized_at age bound and tombstonePruneMargin: a tombstone is stale once
+// no accepted mint can be authorized at or before it.
 func (s *ExpiredRowsSweepService) deleteStaleRevokeTombstones(ctx context.Context, cutoff time.Time, limit int) (int64, error) {
-	return s.store.DeleteStaleRevokeTombstones(ctx, cutoff.Add(-ManagedAuthorizationMaxAge), limit)
+	return s.store.DeleteStaleRevokeTombstones(ctx, cutoff.Add(-ManagedAuthorizationMaxAge-tombstonePruneMargin), limit)
 }
 
 type expiredRowsBatchDelete func(ctx context.Context, cutoff time.Time, limit int) (int64, error)

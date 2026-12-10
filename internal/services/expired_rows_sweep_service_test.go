@@ -78,8 +78,8 @@ func TestExpiredRowsSweepRunAggregatesCounts(t *testing.T) {
 	if len(store.limits) != 4 {
 		t.Fatalf("expected all four tables to run, got %d calls", len(store.limits))
 	}
-	if len(store.tombstoneCutoffs) != 1 || !store.tombstoneCutoffs[0].Equal(now.Add(-ManagedAuthorizationMaxAge)) {
-		t.Fatalf("tombstone cutoff = %v, want now minus ManagedAuthorizationMaxAge", store.tombstoneCutoffs)
+	if len(store.tombstoneCutoffs) != 1 || !store.tombstoneCutoffs[0].Equal(now.Add(-ManagedAuthorizationMaxAge-tombstonePruneMargin)) {
+		t.Fatalf("tombstone cutoff = %v, want now minus ManagedAuthorizationMaxAge and the margin", store.tombstoneCutoffs)
 	}
 	for _, limit := range store.limits {
 		if limit != 25 {
@@ -323,13 +323,13 @@ func TestExpiredRowsSweepServiceDrainsRealBacklog(t *testing.T) {
 
 // TestExpiredRowsSweepPrunesOnlyTombstonesPastTheMintAgeBound drives the
 // wired constructor against a real store: a tombstone older than
-// ManagedAuthorizationMaxAge goes, one inside it stays.
+// ManagedAuthorizationMaxAge and the margin goes, one inside them stays.
 func TestExpiredRowsSweepPrunesOnlyTombstonesPastTheMintAgeBound(t *testing.T) {
 	store := openTestStore(t)
 	ctx := context.Background()
 	now := time.Now().UTC()
-	old := now.Add(-ManagedAuthorizationMaxAge - time.Second)
-	recent := now.Add(-ManagedAuthorizationMaxAge + time.Hour)
+	old := now.Add(-ManagedAuthorizationMaxAge - tombstonePruneMargin - time.Nanosecond)
+	recent := now.Add(-ManagedAuthorizationMaxAge - tombstonePruneMargin)
 	if err := store.DeleteManagedAccountSessions(ctx, "managed-old-tombstone", &old); err != nil {
 		t.Fatalf("old revoke: %v", err)
 	}
