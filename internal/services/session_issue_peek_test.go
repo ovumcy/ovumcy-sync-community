@@ -117,3 +117,18 @@ func TestSessionIssueSlotIsRefundedWhenNoSessionIsWritten(t *testing.T) {
 		t.Fatalf("after a written session: charged %d, refunded %d; want 3 and 2", charged, refunded)
 	}
 }
+
+// TestNilRefundFromGateIsCallable: a gate that admits without a refund still
+// hands the caller a callable no-op, so a failed write cannot panic.
+func TestNilRefundFromGateIsCallable(t *testing.T) {
+	service := NewAuthService(openTestStore(t), 24*time.Hour)
+	service.SetSessionIssueGate(
+		func(string) bool { return false },
+		func(string) (func(), bool) { return nil, true },
+	)
+	refund, ok := service.chargeSessionIssueBudget("account-a")
+	if !ok || refund == nil {
+		t.Fatalf("ok = %v, refund nil = %v; want true and a callable refund", ok, refund == nil)
+	}
+	refund()
+}
