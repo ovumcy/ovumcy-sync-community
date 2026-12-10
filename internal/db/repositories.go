@@ -2243,7 +2243,8 @@ func (s *Store) ListDevicesForAccount(ctx context.Context, accountID string) ([]
 // itself, so no concurrent attach can slip between a read and the write; a
 // ceiling rejection rolls the bind back. Scoped by account, so a token hash
 // never binds another account's session; a session that no longer exists
-// (revoked while the body was in flight) attaches nothing: ErrSessionRevoked.
+// (revoked while the body was in flight) or has expired at the store clock
+// attaches nothing: ErrSessionRevoked.
 func (s *Store) AttachDeviceForSession(
 	ctx context.Context,
 	device models.Device,
@@ -2262,11 +2263,12 @@ func (s *Store) AttachDeviceForSession(
 	err = tx.QueryRowContext(
 		ctx,
 		`UPDATE sessions SET device_id = COALESCE(device_id, ?1)
-WHERE account_id = ?2 AND token_hash = ?3
+WHERE account_id = ?2 AND token_hash = ?3 AND julianday(expires_at) > julianday(?4)
 RETURNING device_id`,
 		device.DeviceID,
 		device.AccountID,
 		tokenHash,
+		s.now().UTC().Format(time.RFC3339Nano),
 	).Scan(&boundDeviceID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):

@@ -429,13 +429,8 @@ func dropTOTPChallengesExpiresAtColumn(t *testing.T, dbPath string) {
 	dropColumn(t, dbPath, "totp_challenges", "expires_at")
 }
 
-// dropTOTPChallengesFailedAttemptsColumn removes
-// totp_challenges.failed_attempts out from under a live store.
-// IncrementTOTPChallengeFailedAttempts's `UPDATE ... RETURNING
-// failed_attempts` names the column explicitly and so fails once it is gone,
-// while FindTOTPChallengeByHash's SELECT never names failed_attempts and
-// keeps working — isolating VerifyChallenge's failed-attempt bookkeeping
-// step from its own preceding challenge lookup.
+// dropColumn removes table.column out from under a live store, so the first
+// statement that names it fails.
 func dropColumn(t *testing.T, dbPath, table, column string) {
 	t.Helper()
 
