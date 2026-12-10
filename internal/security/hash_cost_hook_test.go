@@ -37,6 +37,13 @@ func TestSetHashCostForTestsLowersAndRestores(t *testing.T) {
 	if PasswordHashNeedsRehash(hash) {
 		t.Fatal("a hash at the lowered cost must not need a rehash")
 	}
+	rehash, err := HashPasswordForRehash("short")
+	if err != nil {
+		t.Fatalf("rehash: %v", err)
+	}
+	if cost, _ := bcrypt.Cost([]byte(rehash)); cost != bcrypt.MinCost {
+		t.Fatalf("rehash cost %d, want the lowered %d", cost, bcrypt.MinCost)
+	}
 
 	restore()
 	if hashCost != PasswordHashCost {

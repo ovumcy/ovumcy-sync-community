@@ -30,7 +30,8 @@ judge_body() {
   else
     pairs=$title
   fi
-  if grep -qE '(^|[ `])golang`? from ' <<<"$pairs"; then
+  # Dependabot links the name in a PR body: "Bumps [golang](https://...) from".
+  if grep -qE '(^|[ `[])golang(`|\]\([^)]*\))? from ' <<<"$pairs"; then
     reason "golang image: toolchain bump moves go directive and analyser pins together"
     return 1
   fi

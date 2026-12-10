@@ -37,6 +37,12 @@ expect refused "golang image patch (body)" "bump golang" $'Bumps golang from 1.2
 expect refused "golang image in a group" "bump" \
   $'Updates `modernc.org/sqlite` from 1.63.0 to 1.64.0\nUpdates `golang` from 1.27-bookworm to 1.28-bookworm'
 expect eligible "golang.org module is not the image" "bump" $'Updates `golang.org/x/net` from 1.2.0 to 1.3.0'
+expect refused "golang image, linked name (#293)" "bump golang" \
+  $'Bumps [golang](https://github.com/docker-library/golang) from 1.27-bookworm to 1.28-bookworm.\n'
+expect refused "golang image in a group, linked name" "bump" \
+  $'Updates `modernc.org/sqlite` from 1.63.0 to 1.64.0\nUpdates [golang](https://github.com/docker-library/golang) from 1.27-bookworm to 1.28-bookworm'
+expect eligible "linked golang.org module is not the image" "bump" \
+  $'Updates [golang.org/x/net](https://github.com/golang/net) from 1.2.0 to 1.3.0'
 expect refused "one major among members" "bump" \
   $'Updates `a` from 1.2.0 to 1.3.0\nUpdates `b` from 3.0.0 to 4.0.0'
 expect refused "dotless member line" "bump" $'Updates `a` from 1.2.0 to 1.3.0\nUpdates `b` from 6 to 7'
