@@ -1099,7 +1099,11 @@ paths:
         single transaction and nothing is orphaned on the sync plane. An
         account with a stamped revoke keeps one row, its id and the newest
         revoke time, so a mint authorized at or before it still answers
-        `409 managed_authorization_revoked`. Requires
+        `409 managed_authorization_revoked`. The caller sends
+        `POST /managed/accounts/{account_id}/sessions/revoke` with `as_of`
+        first and does not erase when it fails: an erase of an account
+        without a stamped revoke keeps no row, so a mint authorized before
+        it would create the account again. Requires
         the same `MANAGED_BRIDGE_TOKEN` bearer credential as
         `POST /managed/session`; the route is disabled (503) whenever that
         token is not configured on this server.
