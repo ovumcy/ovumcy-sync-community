@@ -1107,8 +1107,9 @@ func (s *Server) handleManagedAccountSessionsRevoke(writer http.ResponseWriter, 
 // re-authentication, since a managed session can store only a first package.
 // Gated by withManagedBridge; ManagedBridgeService.ReplaceManagedRecoveryKeyPackage
 // owns normalization, the package validation shared with PUT /sync/recovery-key,
-// and the managed-mode scope. The answer carries a status only: the package is
-// ciphertext the caller already holds.
+// and the managed-mode scope, and the optional preconditions
+// (expected_phrase_fingerprint_hex, expect_absent). The answer carries a
+// status only: the package is ciphertext the caller already holds.
 func (s *Server) handleManagedAccountRecoveryKey(writer http.ResponseWriter, request *http.Request) {
 	var payload managedRecoveryKeyPackageRequest
 	if !decodeJSON(writer, request, &payload, 8<<10) {

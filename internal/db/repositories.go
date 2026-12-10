@@ -37,8 +37,10 @@ var ErrManagedAuthorizationRevoked = errors.New("managed_authorization_revoked")
 
 // ErrRecoveryKeyConflict is returned by ReplaceManagedRecoveryKeyPackageExpecting
 // when the stored package's fingerprint is not the expected one (or no package
-// is stored). The check lives in the writing UPDATE; never pre-check via
-// GetRecoveryKeyPackage (TOCTOU).
+// is stored), and by InsertManagedRecoveryKeyPackageIfAbsent when a package is
+// stored. The check lives in the writing statement (the UPDATE's WHERE, the
+// INSERT's ON CONFLICT DO NOTHING); never pre-check via GetRecoveryKeyPackage
+// (TOCTOU).
 var ErrRecoveryKeyConflict = errors.New("recovery_key_conflict")
 
 // ErrDeviceLimitReached is returned by UpsertDevice when the account is already
