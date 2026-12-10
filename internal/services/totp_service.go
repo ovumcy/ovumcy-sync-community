@@ -596,9 +596,10 @@ func (s *TOTPService) VerifyChallenge(
 	}
 
 	now := s.now().UTC()
-	if !challenge.ExpiresAt.After(now) {
-		// Best-effort prune of the dead row; the challenge is already invalid
-		// and we return the terminal error regardless of the delete outcome.
+	if !challenge.ExpiresAt.After(now) || challenge.FailedAttempts >= maxTOTPChallengeFailedAttempts {
+		// An exhausted challenge whose best-effort burn failed is dead too:
+		// refuse it before the decrypt and the sign-in budget. Best-effort
+		// prune of the dead row; the terminal error stands either way.
 		_ = s.store.DeleteTOTPChallengeByHash(ctx, security.HashToken(challengeID))
 		s.observeChallengeCompletion("challenge_invalid")
 		return AuthResult{}, ErrTOTPChallengeInvalid

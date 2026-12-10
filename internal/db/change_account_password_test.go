@@ -46,6 +46,12 @@ func TestChangeAccountPasswordGuards(t *testing.T) {
 	if err := store.ChangeAccountPassword(ctx, "missing", "hash", "", "new-hash", "new-recovery", "caller"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound for a missing account, got %v", err)
 	}
+	restore := store.SetClockForTests(func() time.Time { return time.Now().Add(2 * time.Hour) })
+	err := store.ChangeAccountPassword(ctx, "account-target", "hash", "", "new-hash", "new-recovery", "caller")
+	restore()
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for an expired caller session, got %v", err)
+	}
 	if _, err := store.FindSessionByTokenHash(ctx, "other"); err != nil {
 		t.Fatalf("a refused change must not revoke sessions: %v", err)
 	}

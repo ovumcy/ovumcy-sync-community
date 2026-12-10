@@ -1891,10 +1891,11 @@ func (s *Server) sessionIssuePeek(accountID string) bool {
 // sessionIssueGate charges one issued session to the account's bucket. The
 // service calls it only after the credentials verified, and answers a refusal
 // as a wrong credential (the peek before verification already does so for a
-// full bucket). The managed bridge mint never calls it.
-func (s *Server) sessionIssueGate(accountID string) bool {
-	_, ok := s.sessionIssueLimiter.Reserve("session_issue:" + accountID)
-	return ok
+// full bucket). The managed bridge mint never calls it. The refund returns
+// the slot when the session write fails.
+func (s *Server) sessionIssueGate(accountID string) (refund func(), ok bool) {
+	reservation, ok := s.sessionIssueLimiter.Reserve("session_issue:" + accountID)
+	return func() { s.sessionIssueLimiter.Refund(reservation) }, ok
 }
 
 // sessionReadRateLimitCount derives the read budget, leaving a non-positive or

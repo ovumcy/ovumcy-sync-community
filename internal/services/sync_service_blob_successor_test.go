@@ -141,6 +141,10 @@ func TestPutBlobAboveTheBoundRefusesAnythingButTheExactSuccessor(t *testing.T) {
 	if got := storedBlobGeneration(t, sync, accountID); got != ceiling {
 		t.Fatalf("stored generation = %d, want %d", got, ceiling)
 	}
+	// The shape check itself refuses it, before the store is asked.
+	if _, _, err := sync.validatedBlob(accountID, input, input.ExpectedGeneration); !errors.Is(err, ErrInvalidBlob) {
+		t.Fatalf("validatedBlob(ceiling+1, expected=ceiling): want ErrInvalidBlob, got %v", err)
+	}
 }
 
 // Writers that all saw an empty account and send expected generation 0:

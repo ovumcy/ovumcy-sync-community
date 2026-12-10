@@ -436,11 +436,6 @@ func dropTOTPChallengesExpiresAtColumn(t *testing.T, dbPath string) {
 // while FindTOTPChallengeByHash's SELECT never names failed_attempts and
 // keeps working — isolating VerifyChallenge's failed-attempt bookkeeping
 // step from its own preceding challenge lookup.
-func dropTOTPChallengesFailedAttemptsColumn(t *testing.T, dbPath string) {
-	t.Helper()
-	dropColumn(t, dbPath, "totp_challenges", "failed_attempts")
-}
-
 func dropColumn(t *testing.T, dbPath, table, column string) {
 	t.Helper()
 
@@ -692,20 +687,27 @@ func TestVerifyChallengeSurfacesDecryptFieldError(t *testing.T) {
 }
 
 // TestVerifyChallengeSurfacesFailedAttemptsStoreError exercises
-// IncrementTOTPChallengeFailedAttempts' generic-error branch: dropping
-// totp_challenges.failed_attempts leaves the challenge lookup (which never
-// selects that column) working, so a wrong code reaches the increment step
-// and fails there.
+// IncrementTOTPChallengeFailedAttempts' generic-error branch: a trigger that
+// aborts every update of totp_challenges.failed_attempts leaves the challenge
+// lookup working, so a wrong code reaches the increment step and fails there.
 func TestVerifyChallengeSurfacesFailedAttemptsStoreError(t *testing.T) {
 	auth, totp, dbPath, now := newFileBackedTOTPServices(t)
 	ctx := context.Background()
 	_, challengeID, secret := enrollAndChallengeTOTP(t, auth, totp, now)
 
-	dropTOTPChallengesFailedAttemptsColumn(t, dbPath)
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	if _, err := raw.Exec(`CREATE TRIGGER fail_attempts_increment BEFORE UPDATE OF failed_attempts ON totp_challenges
+		BEGIN SELECT RAISE(ABORT, 'increment fault'); END`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+	_ = raw.Close()
 
 	step := now.UTC().Unix() / security.TOTPStepSeconds
 	wrongCode := security.GenerateTOTPCode(secret, step+50)
-	_, err := totp.VerifyChallenge(ctx, challengeID, wrongCode)
+	_, err = totp.VerifyChallenge(ctx, challengeID, wrongCode)
 	if err == nil || errors.Is(err, ErrTOTPInvalidCode) {
 		t.Fatalf("expected a store-failure error, not ErrTOTPInvalidCode, got %v", err)
 	}

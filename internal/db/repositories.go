@@ -412,7 +412,8 @@ func (s *Store) UpdateAccountRecoveryCodeHash(
 // intact. The write also needs the caller's session (keepTokenHash) to still
 // exist: a session revoked during the step-up — by a TOTP enrollment, say —
 // must not set a password and then delete the owner's sessions. ErrNotFound
-// when the account or the caller's session is gone; ErrConflict when either
+// when the account or the caller's session is gone (or expired at the store
+// clock); ErrConflict when either
 // hash moved on (a reset, another change, a regeneration, a TOTP enable).
 //
 // A pending enrollment secret (TOTP still off) is cleared too: enrollment
@@ -435,6 +436,7 @@ func (s *Store) ChangeAccountPassword(
 	defer func() {
 		_ = tx.Rollback()
 	}()
+	now := s.now().UTC().Format(time.RFC3339Nano)
 
 	result, err := tx.ExecContext(
 		ctx,
@@ -442,13 +444,14 @@ func (s *Store) ChangeAccountPassword(
 		     totp_secret_encrypted = CASE WHEN totp_enabled = 0 THEN '' ELSE totp_secret_encrypted END,
 		     totp_last_used_step = CASE WHEN totp_enabled = 0 THEN 0 ELSE totp_last_used_step END
 		 WHERE id = ? AND password_hash = ? AND recovery_code_hash = ?
-		   AND EXISTS (SELECT 1 FROM sessions WHERE account_id = accounts.id AND token_hash = ?)`,
+		   AND `+liveSessionSQL,
 		newHash,
 		newRecoveryHash,
 		accountID,
 		verifiedHash,
 		verifiedRecoveryHash,
 		keepTokenHash,
+		now,
 	)
 	if err != nil {
 		return fmt.Errorf("change account password: %w", err)
@@ -461,9 +464,11 @@ func (s *Store) ChangeAccountPassword(
 		var one int
 		if err := tx.QueryRowContext(
 			ctx,
-			`SELECT 1 FROM sessions WHERE account_id = ? AND token_hash = ?`,
+			`SELECT 1 FROM sessions WHERE account_id = ? AND token_hash = ?
+			   AND julianday(expires_at) > julianday(?)`,
 			accountID,
 			keepTokenHash,
+			now,
 		).Scan(&one); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrNotFound
@@ -1578,7 +1583,7 @@ func (s *Store) FindTOTPChallengeByHash(
 ) (models.TOTPChallenge, error) {
 	row := s.db.QueryRowContext(
 		ctx,
-		`SELECT challenge_id_hash, account_id, created_at, expires_at FROM totp_challenges WHERE challenge_id_hash = ?`,
+		`SELECT challenge_id_hash, account_id, created_at, expires_at, failed_attempts FROM totp_challenges WHERE challenge_id_hash = ?`,
 		challengeIDHash,
 	)
 
@@ -1590,6 +1595,7 @@ func (s *Store) FindTOTPChallengeByHash(
 		&challenge.AccountID,
 		&createdAt,
 		&expiresAt,
+		&challenge.FailedAttempts,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return models.TOTPChallenge{}, ErrNotFound

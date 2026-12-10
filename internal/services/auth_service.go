@@ -56,8 +56,9 @@ type AuthService struct {
 	rehashPassword func(string) (string, error)
 	totpChallenges TOTPChallengeIssuer
 	// sessionIssueGate charges one issued session to the account's budget
-	// (nil = unmetered) and reports whether it fit.
-	sessionIssueGate func(accountID string) (ok bool)
+	// (nil = unmetered) and reports whether it fit; refund gives the slot back
+	// when no session was written after all.
+	sessionIssueGate func(accountID string) (refund func(), ok bool)
 	// sessionIssuePeek reports a full budget without charging it. It runs
 	// BEFORE the password or code check, and a full budget is answered as a
 	// wrong credential, so it tells a guesser nothing about the credential
@@ -70,7 +71,7 @@ type AuthService struct {
 // bridge mint and registration never consult it.
 func (s *AuthService) SetSessionIssueGate(
 	peek func(accountID string) (full bool),
-	gate func(accountID string) (ok bool),
+	gate func(accountID string) (refund func(), ok bool),
 ) {
 	s.sessionIssuePeek = peek
 	s.sessionIssueGate = gate
@@ -86,9 +87,18 @@ func (s *AuthService) sessionIssueBudgetFull(accountID string) bool {
 // A false here means the peek passed but concurrent sign-ins filled the budget
 // meanwhile; only a correct password or code reaches it, the window is bounded
 // by the holder's own concurrency, and the caller answers it as a wrong
-// credential like the peek does.
-func (s *AuthService) chargeSessionIssueBudget(accountID string) bool {
-	return s.sessionIssueGate == nil || s.sessionIssueGate(accountID)
+// credential like the peek does. The returned refund (never nil) gives the
+// slot back when the session write then fails: the budget meters issued
+// sessions, not attempts that reached the store.
+func (s *AuthService) chargeSessionIssueBudget(accountID string) (refund func(), ok bool) {
+	if s.sessionIssueGate == nil {
+		return func() {}, true
+	}
+	refund, ok = s.sessionIssueGate(accountID)
+	if refund == nil {
+		refund = func() {}
+	}
+	return refund, ok
 }
 
 type AuthResult struct {
@@ -757,14 +767,17 @@ func (s *AuthService) createSessionForVerifiedPassword(
 	accountID string,
 	verifiedHash string,
 ) (AuthResult, error) {
-	if !s.chargeSessionIssueBudget(accountID) {
+	refund, ok := s.chargeSessionIssueBudget(accountID)
+	if !ok {
 		return AuthResult{}, ErrInvalidCredentials
 	}
 	session, result, err := s.newSession(accountID, s.now().UTC())
 	if err != nil {
+		refund() // codecov:ignore -- newSession's crypto-primitive failure, see below.
 		return AuthResult{}, err // codecov:ignore -- newSession fails only on a crypto-primitive error that cannot occur in practice (see its own codecov:ignore annotations).
 	}
 	if err := s.store.CreateSessionForVerifiedPassword(ctx, session, verifiedHash, s.maxSessions); err != nil {
+		refund()
 		if errors.Is(err, db.ErrNotFound) {
 			return AuthResult{}, errLoginStateMoved
 		}
@@ -782,14 +795,17 @@ func (s *AuthService) createSessionConsumingChallenge(
 	accountID string,
 	challengeIDHash string,
 ) (AuthResult, error) {
-	if !s.chargeSessionIssueBudget(accountID) {
+	refund, ok := s.chargeSessionIssueBudget(accountID)
+	if !ok {
 		return AuthResult{}, ErrTOTPInvalidCode
 	}
 	session, result, err := s.newSession(accountID, s.now().UTC())
 	if err != nil {
+		refund() // codecov:ignore -- newSession's crypto-primitive failure, see below.
 		return AuthResult{}, err // codecov:ignore -- newSession fails only on a crypto-primitive error that cannot occur in practice (see its own codecov:ignore annotations).
 	}
 	if err := s.store.ConsumeTOTPChallengeAndCreateSession(ctx, challengeIDHash, session, s.maxSessions, maxTOTPChallengeFailedAttempts); err != nil {
+		refund()
 		if errors.Is(err, db.ErrNotFound) {
 			return AuthResult{}, ErrTOTPChallengeInvalid
 		}

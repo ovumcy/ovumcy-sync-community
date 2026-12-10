@@ -148,24 +148,33 @@ func TestTOTPChallengeCompletionIsMeteredPerAccount(t *testing.T) {
 // refuses and admits again once its window ends.
 func TestSessionIssueBudgetWindowRolls(t *testing.T) {
 	server := &Server{sessionIssueLimiter: security.NewRateLimiter(2, 80*time.Millisecond)}
+	gate := func(accountID string) bool {
+		_, ok := server.sessionIssueGate(accountID)
+		return ok
+	}
 
+	refund, ok := server.sessionIssueGate("account-a")
+	if !ok {
+		t.Fatal("a session inside the budget was refused")
+	}
+	refund()
 	for range 2 {
-		if !server.sessionIssueGate("account-a") {
-			t.Fatal("a session inside the budget was refused")
+		if !gate("account-a") {
+			t.Fatal("a session inside the budget was refused (a refunded slot was not returned)")
 		}
 	}
-	if server.sessionIssueGate("account-a") || !server.sessionIssuePeek("account-a") {
+	if gate("account-a") || !server.sessionIssuePeek("account-a") {
 		t.Fatal("N+1st was admitted, or the spent bucket does not peek as full")
 	}
 	if server.sessionIssuePeek("account-b") {
 		t.Fatal("another account peeks as full")
 	}
-	if !server.sessionIssueGate("account-b") {
+	if !gate("account-b") {
 		t.Fatal("another account was refused")
 	}
 
 	time.Sleep(120 * time.Millisecond)
-	if server.sessionIssuePeek("account-a") || !server.sessionIssueGate("account-a") {
+	if server.sessionIssuePeek("account-a") || !gate("account-a") {
 		t.Fatal("the budget did not reopen after its window")
 	}
 }
