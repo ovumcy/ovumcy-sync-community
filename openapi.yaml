@@ -1021,7 +1021,7 @@ paths:
         A revoke sent while the account does not exist here (before its
         first mint, or after an erase or the lapsed-account sweep) is still
         remembered, so the first mint after it is ordered the same way; an
-        erase of the account drops the stamps it held. Omitted, the mint is not ordered against revokes (v0.4.0 behaviour).
+        erase of the account keeps its newest stamp the same way. Omitted, the mint is not ordered against revokes (v0.4.0 behaviour).
       security:
         - managedBridgeAuth: []
       requestBody:
