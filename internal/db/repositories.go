@@ -2009,6 +2009,65 @@ func (s *Store) ReplaceManagedRecoveryKeyPackageExpecting(
 	return nil
 }
 
+// InsertManagedRecoveryKeyPackageIfAbsent is the expect-absent form of
+// ReplaceManagedRecoveryKeyPackageExpecting: the write commits only while no
+// package is stored, decided by the INSERT's own ON CONFLICT DO NOTHING. A
+// stored package answers ErrRecoveryKeyConflict and is left as it is, unless it
+// already equals recoveryKeyPackage (the retry of a first put that committed),
+// which answers nil. The managed-mode scope is ReplaceManagedRecoveryKeyPackage's.
+func (s *Store) InsertManagedRecoveryKeyPackageIfAbsent(ctx context.Context, recoveryKeyPackage models.RecoveryKeyPackage) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin insert managed recovery key package: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	var managed int
+	err = tx.QueryRowContext(ctx,
+		`SELECT 1 FROM accounts WHERE id = ? AND mode = 'managed'`,
+		recoveryKeyPackage.AccountID,
+	).Scan(&managed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("find managed account for recovery key: %w", err)
+	}
+
+	args := recoveryKeyPackageArgs(recoveryKeyPackage)
+	var identical int
+	err = tx.QueryRowContext(ctx,
+		`SELECT 1 FROM recovery_key_packages WHERE account_id = ?1
+  AND (algorithm, kdf, mnemonic_word_count, wrap_nonce_hex, wrapped_master_key_hex, phrase_fingerprint_hex) = (?2, ?3, ?4, ?5, ?6, ?7)`,
+		args[:7]...,
+	).Scan(&identical)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("find identical managed recovery key package: %w", err)
+	}
+
+	result, err := tx.ExecContext(ctx, insertRecoveryKeyPackageSQL+`ON CONFLICT(account_id) DO NOTHING`, args...)
+	if err != nil {
+		return fmt.Errorf("insert managed recovery key package if absent: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("insert managed recovery key package rows: %w", err) // codecov:ignore -- modernc sqlite's Result.RowsAffected cannot fail once Exec succeeded (value captured at exec time); needs a fake driver, the same deviation documented for UpsertEncryptedBlob's RowsAffected branch in fault_injection_test.go.
+	}
+	if affected == 0 {
+		return ErrRecoveryKeyConflict
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit insert managed recovery key package: %w", err) // codecov:ignore -- COMMIT on a transaction whose statements all succeeded needs a fake driver, the same deviation documented for DeleteManagedAccount's COMMIT branch in fault_injection_test.go.
+	}
+	return nil
+}
+
 func (s *Store) DeleteSessionByTokenHash(ctx context.Context, tokenHash string) error {
 	result, err := s.db.ExecContext(
 		ctx,
