@@ -28,7 +28,7 @@ decrypted payloads.
 | `recovery_key_packages` | `account_id`, `algorithm`, `kdf`, `mnemonic_word_count`, `wrap_nonce_hex`, `wrapped_master_key_hex`, `phrase_fingerprint_hex`, `updated_at` | Ciphertext, credential | Wrapped master key; the phrase is not stored |
 | `password_reset_tokens` | `account_id`, `token_hash`, `created_at`, `expires_at`, `consumed_at` | Credential (hash) | One row per account; token valid for 30 minutes and single-use |
 | `totp_challenges` | `challenge_id_hash`, `account_id`, `created_at`, `expires_at`, `failed_attempts` | Credential (hash) | Valid for 5 minutes, locked after 5 failed attempts |
-| `managed_revoke_tombstones` | `account_id`, `revoked_as_of` | Metadata | Managed accounts only: the newest stamped bridge revoke for an id with no account row (not created yet, or erased), so a mint authorized before it issues no session |
+| `managed_revoke_tombstones` | `account_id`, `revoked_as_of` | Metadata | Managed accounts only: the newest stamped bridge revoke for an id that had no account row when the revoke arrived (kept after the first mint creates it) or whose account was erased, so a mint authorized before it issues no session |
 | `totp_failure_windows` | `account_id`, `window_started_unix`, `failed_attempts` | Metadata | One row per account (the pending enrollment secret's lifetime guess count); cleared by an enrollment start or a completed enrollment |
 
 ## Retention and deletion
