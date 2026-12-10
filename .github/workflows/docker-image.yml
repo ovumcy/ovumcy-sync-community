@@ -299,9 +299,15 @@ jobs:
           # pending older tag's run), so this narrows the window to the copy.
           newest_in() {
             # $1: ERE the candidate release tags must match; $2: this run's tag
+            # Fails closed: without a fresh tag list (or with none) the
+            # floating tag stays where it is; a re-run moves it.
             local all
-            git fetch --force --tags origin
+            if ! git fetch --force --tags origin; then
+              echo "::warning::tag fetch failed; floating tags not moved"
+              return 1
+            fi
             all=$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -E "$1" || true)
+            [ -n "$all" ] || return 1
             [ "$(printf '%s\n%s\n' "$all" "$2" | sort -V | tail -n 1)" = "$2" ]
           }
           self="${REF#refs/tags/}"

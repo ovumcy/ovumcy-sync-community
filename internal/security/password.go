@@ -107,13 +107,15 @@ func HashPassword(password string) (string, error) {
 }
 
 // HashPasswordForRehash bcrypt-hashes a password the caller has just verified
-// against its stored hash, at PasswordHashCost, without the strength policy.
-// Only the transparent login-time cost upgrade uses it: a legacy account whose
-// password predates the length rule (or is a short multi-byte one) must still
-// reach the current cost, or it stays timing-distinguishable from the
-// equalization placeholder. Every new password goes through HashPassword.
+// against its stored hash, at the cost PasswordHashNeedsRehash measures
+// against (PasswordHashCost outside a test binary), without the strength
+// policy. Only the transparent login-time cost upgrade uses it: a legacy
+// account whose password predates the length rule (or is a short multi-byte
+// one) must still reach the current cost, or it stays timing-distinguishable
+// from the equalization placeholder. Every new password goes through
+// HashPassword.
 func HashPasswordForRehash(password string) (string, error) {
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), PasswordHashCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), hashCost)
 	if err != nil {
 		// bcrypt verifies only the first 72 bytes, so a longer password can
 		// match a 72-byte one and land here; that login skips the upgrade.
