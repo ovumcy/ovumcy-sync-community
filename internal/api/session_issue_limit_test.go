@@ -158,13 +158,22 @@ func TestSessionIssueBudgetWindowRolls(t *testing.T) {
 		t.Fatal("a session inside the budget was refused")
 	}
 	refund()
+	refund() // a second call returns nothing more
 	for range 2 {
 		if !gate("account-a") {
 			t.Fatal("a session inside the budget was refused (a refunded slot was not returned)")
 		}
 	}
 	if gate("account-a") || !server.sessionIssuePeek("account-a") {
-		t.Fatal("N+1st was admitted, or the spent bucket does not peek as full")
+		t.Fatal("N+1st was admitted, or the spent bucket does not peek as full (a double refund freed a slot)")
+	}
+	refused, ok := server.sessionIssueGate("account-a")
+	if ok {
+		t.Fatal("a charge on the spent bucket was admitted")
+	}
+	refused()
+	if !server.sessionIssuePeek("account-a") {
+		t.Fatal("refunding a refused charge freed an admitted slot")
 	}
 	if server.sessionIssuePeek("account-b") {
 		t.Fatal("another account peeks as full")

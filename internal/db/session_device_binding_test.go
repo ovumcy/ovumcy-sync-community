@@ -181,6 +181,25 @@ func TestAttachDeviceForSessionWithoutASessionAttachesNothing(t *testing.T) {
 	}
 }
 
+// TestAttachDeviceForSessionWithAnExpiredSessionAttachesNothing: a session
+// that expired while the body was in flight (its row awaits the sweep)
+// neither binds nor creates a device.
+func TestAttachDeviceForSessionWithAnExpiredSessionAttachesNothing(t *testing.T) {
+	store := openTestStore(t)
+	createWindowTestAccount(t, store, "acct-a")
+	seedBindingSession(t, store, "acct-a", "expiring")
+
+	restore := store.SetClockForTests(func() time.Time { return time.Now().Add(2 * time.Hour) })
+	err := attachForSession(store, "acct-a", "expiring", "device-abcd1234", 10)
+	restore()
+	if !errors.Is(err, ErrSessionRevoked) {
+		t.Fatalf("expected ErrSessionRevoked, got %v", err)
+	}
+	if got := deviceCount(t, store, "acct-a"); got != 0 {
+		t.Fatalf("device count=%d, want 0", got)
+	}
+}
+
 // TestConcurrentAttachDeviceForSessionBindsExactlyOneDevice: one unbound
 // session racing attaches of distinct devices ends bound to exactly one, and
 // every loser is refused without creating its device.
