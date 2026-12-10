@@ -699,6 +699,9 @@ func TestVerifyChallengeSurfacesFailedAttemptsStoreError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open raw sqlite: %v", err)
 	}
+	if _, err := raw.Exec(`PRAGMA busy_timeout = 5000;`); err != nil {
+		t.Fatalf("configure raw sqlite: %v", err)
+	}
 	if _, err := raw.Exec(`CREATE TRIGGER fail_attempts_increment BEFORE UPDATE OF failed_attempts ON totp_challenges
 		BEGIN SELECT RAISE(ABORT, 'increment fault'); END`); err != nil {
 		t.Fatalf("create trigger: %v", err)
