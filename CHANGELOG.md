@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-11
+
+### Security
+
+- **Built with Go 1.27.5.** The v0.4.1 image carried go1.27.4, whose standard library has four reachable advisories: GO-2026-7038 (`encoding/json`, reached by every request body) and GO-2026-7052, GO-2026-7051, GO-2026-7049 (`net/http`, reached through the `healthcheck` subcommand). No other change; deploy v0.4.2 in place of v0.4.1.
+
 ## [0.4.1] - 2026-12-10
 
 ### Compatibility
@@ -342,7 +348,8 @@ A major auth, security-hardening, and supply-chain release since `v0.2.0`: optio
 - Initial public release of `ovumcy-sync-community` — the encrypted sync community server: account registration and sign-in, hashed bearer sessions, device registration, a community capability document, wrapped recovery-key package storage, and encrypted blob upload/download.
 - Public repository community metadata, split CI checks for branch protection, and an explicit browser-sync CORS origin allowlist.
 
-[Unreleased]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.2.0...v0.3.0
