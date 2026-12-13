@@ -122,6 +122,8 @@ func (s *SyncService) writeRekey(
 			err = ErrRecoveryKeyChanged
 		case guard.Mode == db.RekeyFirstManaged && errors.Is(err, db.ErrConflict):
 			err = ErrManagedRecoveryKeyOverwrite
+		case guard.Mode == db.RekeyFirstManaged && errors.Is(err, db.ErrRecoveryKeyConflict):
+			err = ErrRecoveryKeyConflict
 		default:
 			err = stepUpWriteError(err)
 		}

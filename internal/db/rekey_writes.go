@@ -71,26 +71,8 @@ func (s *Store) ReplaceRecoveryKeyAndBlobForSession(
 		if err := requireLiveSession(ctx, tx, s.now(), accountID, guard.SessionTokenHash); err != nil {
 			return models.RecoveryKeyPackage{}, err
 		}
-		result, err := tx.ExecContext(
-			ctx,
-			insertRecoveryKeyPackageSQL+`ON CONFLICT(account_id) DO NOTHING`,
-			recoveryKeyPackageArgs(recoveryKeyPackage)...,
-		)
-		if err != nil {
-			return models.RecoveryKeyPackage{}, fmt.Errorf("rekey insert recovery key package: %w", err)
-		}
-		inserted, err := result.RowsAffected()
-		if err != nil {
-			return models.RecoveryKeyPackage{}, fmt.Errorf("rekey insert recovery key package rows: %w", err) // codecov:ignore -- the SQLite driver reports RowsAffected from the completed exec and does not fail here.
-		}
-		if inserted == 0 {
-			stored, err = requireStoredRecoveryKeyPackage(ctx, tx, recoveryKeyPackage)
-			if errors.Is(err, ErrRecoveryKeyChanged) {
-				return models.RecoveryKeyPackage{}, ErrConflict
-			}
-			if err != nil {
-				return models.RecoveryKeyPackage{}, err // codecov:ignore -- the conflicting row was just seen inside this transaction on the store's single connection; only a driver fault fails this read.
-			}
+		if stored, _, err = insertFirstRecoveryKeyPackageForSession(ctx, tx, recoveryKeyPackage, guard.SessionTokenHash); err != nil {
+			return models.RecoveryKeyPackage{}, fmt.Errorf("rekey: %w", err)
 		}
 	default:
 		if err := requireLiveSession(ctx, tx, s.now(), accountID, guard.SessionTokenHash); err != nil {

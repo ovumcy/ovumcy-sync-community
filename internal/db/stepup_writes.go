@@ -207,33 +207,68 @@ func (s *Store) InsertRecoveryKeyPackageForSession(
 	if err := requireLiveSession(ctx, tx, s.now(), recoveryKeyPackage.AccountID, sessionTokenHash); err != nil {
 		return models.RecoveryKeyPackage{}, err
 	}
-	result, err := tx.ExecContext(
-		ctx,
-		insertRecoveryKeyPackageSQL+`ON CONFLICT(account_id) DO NOTHING`,
-		recoveryKeyPackageArgs(recoveryKeyPackage)...,
-	)
-	if err != nil {
-		return models.RecoveryKeyPackage{}, fmt.Errorf("insert recovery key package: %w", err)
-	}
-	inserted, err := result.RowsAffected()
-	if err != nil {
-		return models.RecoveryKeyPackage{}, fmt.Errorf("insert recovery key package rows: %w", err) // codecov:ignore -- the SQLite driver reports RowsAffected from the completed exec and does not fail here.
-	}
-	if inserted == 0 {
-		stored, err := scanRecoveryKeyPackage(tx.QueryRowContext(ctx, selectRecoveryKeyPackageSQL, recoveryKeyPackage.AccountID))
-		if err != nil {
-			return models.RecoveryKeyPackage{}, err // codecov:ignore -- the conflicting row was just seen inside this transaction on the store's single connection; only a driver fault fails this read.
-		}
-		content := stored
-		content.UpdatedAt = recoveryKeyPackage.UpdatedAt
-		if content != recoveryKeyPackage {
-			return models.RecoveryKeyPackage{}, ErrConflict
-		}
-		return stored, nil
+	stored, inserted, err := insertFirstRecoveryKeyPackageForSession(ctx, tx, recoveryKeyPackage, sessionTokenHash)
+	if err != nil || !inserted {
+		return stored, err
 	}
 
 	if err := tx.Commit(); err != nil {
 		return models.RecoveryKeyPackage{}, fmt.Errorf("commit insert recovery key package: %w", err) // codecov:ignore -- COMMIT on a transaction whose statements all succeeded needs a fake driver, the same deviation documented for DeleteManagedAccount's COMMIT branch in fault_injection_test.go.
 	}
 	return recoveryKeyPackage, nil
+}
+
+// insertFirstRecoveryKeyPackageForSession inserts a first package inside a
+// transaction that already checked the caller's session. A stored package
+// is never replaced: one equal to recoveryKeyPackage is returned unwritten
+// (inserted false), another answers ErrConflict. With none stored, a package
+// whose fingerprint differs from the one the session's mint bound
+// (sessions.expected_phrase_fingerprint_hex) answers ErrRecoveryKeyConflict.
+func insertFirstRecoveryKeyPackageForSession(
+	ctx context.Context,
+	tx *sql.Tx,
+	recoveryKeyPackage models.RecoveryKeyPackage,
+	sessionTokenHash string,
+) (stored models.RecoveryKeyPackage, inserted bool, err error) {
+	var expected sql.NullString
+	if err := tx.QueryRowContext(
+		ctx,
+		`SELECT expected_phrase_fingerprint_hex FROM sessions WHERE account_id = ? AND token_hash = ?`,
+		recoveryKeyPackage.AccountID,
+		sessionTokenHash,
+	).Scan(&expected); err != nil {
+		return models.RecoveryKeyPackage{}, false, fmt.Errorf("session expected fingerprint lookup: %w", err) // codecov:ignore -- the session row was just seen live inside this transaction on the store's single connection; only a driver fault fails this read.
+	}
+
+	if !expected.Valid || expected.String == recoveryKeyPackage.PhraseFingerprintHex {
+		result, err := tx.ExecContext(
+			ctx,
+			insertRecoveryKeyPackageSQL+`ON CONFLICT(account_id) DO NOTHING`,
+			recoveryKeyPackageArgs(recoveryKeyPackage)...,
+		)
+		if err != nil {
+			return models.RecoveryKeyPackage{}, false, fmt.Errorf("insert recovery key package: %w", err)
+		}
+		rows, err := result.RowsAffected()
+		if err != nil {
+			return models.RecoveryKeyPackage{}, false, fmt.Errorf("insert recovery key package rows: %w", err) // codecov:ignore -- the SQLite driver reports RowsAffected from the completed exec and does not fail here.
+		}
+		if rows == 1 {
+			return recoveryKeyPackage, true, nil
+		}
+	}
+
+	stored, err = scanRecoveryKeyPackage(tx.QueryRowContext(ctx, selectRecoveryKeyPackageSQL, recoveryKeyPackage.AccountID))
+	if errors.Is(err, ErrNotFound) {
+		return models.RecoveryKeyPackage{}, false, ErrRecoveryKeyConflict
+	}
+	if err != nil {
+		return models.RecoveryKeyPackage{}, false, err // codecov:ignore -- a read on the table this transaction just read or wrote on the store's single connection; only a driver fault fails it.
+	}
+	content := stored
+	content.UpdatedAt = recoveryKeyPackage.UpdatedAt
+	if content != recoveryKeyPackage {
+		return models.RecoveryKeyPackage{}, false, ErrConflict
+	}
+	return stored, false, nil
 }

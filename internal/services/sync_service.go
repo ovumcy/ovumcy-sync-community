@@ -440,6 +440,9 @@ func (s *SyncService) putFirstManagedRecoveryKeyPackage(
 	if errors.Is(err, db.ErrConflict) {
 		return models.RecoveryKeyPackage{}, ErrManagedRecoveryKeyOverwrite
 	}
+	if errors.Is(err, db.ErrRecoveryKeyConflict) {
+		return models.RecoveryKeyPackage{}, ErrRecoveryKeyConflict
+	}
 	if err != nil {
 		return models.RecoveryKeyPackage{}, stepUpWriteError(err)
 	}

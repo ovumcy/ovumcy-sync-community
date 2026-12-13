@@ -106,9 +106,32 @@ func (s *ManagedBridgeService) CreateManagedSessionAuthorizedAt(
 	accountID string,
 	authorizedAt *time.Time,
 ) (AuthResult, error) {
+	return s.CreateManagedSessionExpecting(ctx, accountID, authorizedAt, nil)
+}
+
+// CreateManagedSessionExpecting is CreateManagedSessionAuthorizedAt that also
+// binds expectedFingerprint (ovumcy-managed's record of the account's current
+// recovery-phrase fingerprint; normalized and checked like a package's
+// phrase_fingerprint_hex, else ErrInvalidRecoveryPackage) to the minted
+// session: a first package stored through it must carry that fingerprint.
+// nil binds nothing. The result reports the stored package's fingerprint, if
+// any, so ovumcy-managed can reconcile its record with this server's.
+func (s *ManagedBridgeService) CreateManagedSessionExpecting(
+	ctx context.Context,
+	accountID string,
+	authorizedAt *time.Time,
+	expectedFingerprint *string,
+) (AuthResult, error) {
 	accountID, err := normalizeManagedAccountID(accountID)
 	if err != nil {
 		return AuthResult{}, err
+	}
+	expected := ""
+	if expectedFingerprint != nil {
+		expected = strings.TrimSpace(strings.ToLower(*expectedFingerprint))
+		if len(expected) != 16 || !lowercaseHexPattern.MatchString(expected) {
+			return AuthResult{}, ErrInvalidRecoveryPackage
+		}
 	}
 	now := s.now().UTC()
 	if !validManagedInstant(authorizedAt, now) || authorizedAt != nil && authorizedAt.Before(now.Add(-ManagedAuthorizationMaxAge)) {
@@ -141,7 +164,18 @@ func (s *ManagedBridgeService) CreateManagedSessionAuthorizedAt(
 		return AuthResult{}, err // codecov:ignore -- UpsertManagedAccount's generic ExecContext-error branch needs the accounts table gone or otherwise faulted, but the FindAccountByID lookup just above already touches accounts as this function's first store call, so isolating a second, later accounts-table failure needs a fake driver (same same-table-multi-step limitation as the RowsAffected/COMMIT deviations in internal/db/fault_injection_test.go).
 	}
 
-	return s.auth.CreateSessionForUnlapsedManagedAccountAt(ctx, accountID, authorizedAt)
+	result, err := s.auth.createSessionForUnlapsedManagedAccount(ctx, accountID, authorizedAt, expected)
+	if err != nil {
+		return AuthResult{}, err
+	}
+	stored, err := s.store.GetRecoveryKeyPackage(ctx, accountID)
+	switch {
+	case err == nil:
+		result.PhraseFingerprintHex = &stored.PhraseFingerprintHex
+	case !errors.Is(err, db.ErrNotFound):
+		return AuthResult{}, err // codecov:ignore -- a read on the store that just committed the mint; only a driver fault fails it.
+	}
+	return result, nil
 }
 
 // PurgeManagedAccount permanently erases the managed account and every row

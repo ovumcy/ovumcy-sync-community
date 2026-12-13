@@ -114,6 +114,9 @@ type AuthResult struct {
 	// empty and the caller must complete `POST /auth/totp/challenge` with
 	// this challenge id before any session is issued.
 	TOTPChallenge *AuthTOTPChallenge `json:"totp_challenge,omitempty"`
+	// PhraseFingerprintHex is set only on managed-bridge mints, and only
+	// while a recovery-key package is stored: its phrase fingerprint.
+	PhraseFingerprintHex *string `json:"phrase_fingerprint_hex,omitempty"`
 }
 
 // AuthTOTPChallenge is the wire shape of a pending TOTP login second factor.
@@ -743,7 +746,19 @@ func (s *AuthService) CreateSessionForUnlapsedManagedAccountAt(
 	accountID string,
 	authorizedAt *time.Time,
 ) (AuthResult, error) {
+	return s.createSessionForUnlapsedManagedAccount(ctx, accountID, authorizedAt, "")
+}
+
+// createSessionForUnlapsedManagedAccount also binds expectedFingerprint
+// (already validated; "" for none) to the minted session.
+func (s *AuthService) createSessionForUnlapsedManagedAccount(
+	ctx context.Context,
+	accountID string,
+	authorizedAt *time.Time,
+	expectedFingerprint string,
+) (AuthResult, error) {
 	session, result, err := s.newSession(accountID, s.now().UTC())
+	session.ExpectedPhraseFingerprintHex = expectedFingerprint
 	if err != nil {
 		return AuthResult{}, err // codecov:ignore -- newSession fails only on a crypto-primitive error that cannot occur in practice (see its own codecov:ignore annotations).
 	}

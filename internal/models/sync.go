@@ -39,6 +39,10 @@ type Session struct {
 	CreatedAt  time.Time
 	LastSeenAt time.Time
 	ExpiresAt  time.Time
+	// ExpectedPhraseFingerprintHex is set only on a managed-bridge session
+	// whose mint named the account's current phrase fingerprint; a first
+	// recovery-key package stored through the session must carry it.
+	ExpectedPhraseFingerprintHex string
 }
 
 type Device struct {
