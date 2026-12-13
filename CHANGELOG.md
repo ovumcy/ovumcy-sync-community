@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-13
+
 ### Compatibility
 
 - **Migration `0016` runs on the first `migrate`** (a nullable `sessions.expected_phrase_fingerprint_hex` column). An image-only rollback to v0.4.2 is refused by the schema-ahead check; restore the backup taken before `migrate`.
@@ -361,7 +363,8 @@ A major auth, security-hardening, and supply-chain release since `v0.2.0`: optio
 - Initial public release of `ovumcy-sync-community` — the encrypted sync community server: account registration and sign-in, hashed bearer sessions, device registration, a community capability document, wrapped recovery-key package storage, and encrypted blob upload/download.
 - Public repository community metadata, split CI checks for branch protection, and an explicit browser-sync CORS origin allowlist.
 
-[Unreleased]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.3.0...v0.4.0
