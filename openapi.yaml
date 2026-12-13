@@ -1039,7 +1039,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/AuthResult"
         "400":
-          description: "account_id fails the managed-account id pattern, names an existing non-managed account, or the body is not acceptable JSON (`invalid_json`, see `InvalidJSON`). `invalid_managed_instant`, before anything is written: `authorized_at` is zero, before the Unix epoch, more than 5 minutes ahead of this server's clock, or more than 30 days before it."
+          description: "account_id fails the managed-account id pattern, names an existing non-managed account, or the body is not acceptable JSON (`invalid_json`, see `InvalidJSON`). `invalid_managed_instant`, before anything is written: `authorized_at` is zero, before the Unix epoch, more than 5 minutes ahead of this server's clock, or more than 30 days before it. `invalid_recovery_package`: `expected_phrase_fingerprint_hex` is not 16 hex characters."
           content:
             application/json:
               schema:
@@ -1051,6 +1051,8 @@ paths:
                   value: { error: invalid_managed_account }
                 invalidManagedInstant:
                   value: { error: invalid_managed_instant }
+                invalidRecoveryPackage:
+                  value: { error: invalid_recovery_package }
         "409":
           description: "`managed_account_lapsed`: the account's entitlement lapse is recorded; no session is issued and premium stays off. `managed_authorization_revoked`: `authorized_at` is at or before the account's newest stamped revoke; no session is issued — re-authenticate the owner rather than retry."
           content:
@@ -1814,6 +1816,13 @@ paths:
                   value: { error: sync_disabled }
                 managedRecoveryKeyOverwrite:
                   value: { error: managed_recovery_key_overwrite }
+        "409":
+          description: "`recovery_key_conflict`: a managed session whose mint bound `expected_phrase_fingerprint_hex` sent a first package with another `phrase_fingerprint_hex` while none is stored. Nothing is written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example: { error: recovery_key_conflict }
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
         "429":
@@ -2001,7 +2010,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: "`stale_generation`: `expected_generation` does not match the stored blob (or `0` while one is stored), or the generation does not advance. On a TOTP-enrolled account this is answered before the code is checked, so the code stays usable. `recovery_key_conflict`: the package sent as unchanged was replaced before the write. Nothing is written."
+          description: "`stale_generation`: `expected_generation` does not match the stored blob (or `0` while one is stored), or the generation does not advance. On a TOTP-enrolled account this is answered before the code is checked, so the code stays usable. `recovery_key_conflict`: the package sent as unchanged was replaced before the write, or a managed session whose mint bound `expected_phrase_fingerprint_hex` sent a first package with another fingerprint. Nothing is written."
           content:
             application/json:
               schema:
@@ -2409,6 +2418,10 @@ components:
           description: Plaintext account-level recovery code. Populated only on the register response.
         totp_challenge:
           $ref: "#/components/schemas/AuthTOTPChallenge"
+        phrase_fingerprint_hex:
+          type: string
+          pattern: "^[0-9a-f]{16}$"
+          description: Managed-bridge session responses only, and only while a recovery-key package is stored; its phrase fingerprint, for the managed service to reconcile its own record.
       required: [account_id, session_token, session_expires_at]
       additionalProperties: false
 
@@ -2456,6 +2469,9 @@ components:
           type: string
           format: date-time
           description: Optional. When the managed service authorized this sign-in (its clock). A mint authorized at or before the account's newest stamped revoke answers 409 `managed_authorization_revoked`.
+        expected_phrase_fingerprint_hex:
+          type: [string, "null"]
+          description: Optional (null reads as absent). The account's current recovery-phrase fingerprint as the managed service last saw it, 16 hex characters (trimmed and lowercased; anything else answers 400 `invalid_recovery_package`). Bound to the minted session; while no package is stored, a first package stored through that session with another `phrase_fingerprint_hex` answers 409 `recovery_key_conflict`. A server older than this field rejects the body as `400 invalid_json` (unknown field).
       required: [account_id]
       additionalProperties: false
 

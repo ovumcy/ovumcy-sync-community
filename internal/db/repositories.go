@@ -1083,10 +1083,14 @@ func (s *Store) CreateSessionForUnlapsedManagedAccount(ctx context.Context, sess
 		authorizedAtNanos = authorizedAt.UnixNano()
 	}
 	return s.mintCappedSession(ctx, "insert session for unlapsed managed account", session, maxSessions, func(tx *sql.Tx) error {
+		var expectedFingerprint any
+		if session.ExpectedPhraseFingerprintHex != "" {
+			expectedFingerprint = session.ExpectedPhraseFingerprintHex
+		}
 		result, err := tx.ExecContext(
 			ctx,
-			`INSERT INTO sessions (id, account_id, token_hash, created_at, last_seen_at, expires_at)
-			 SELECT ?, id, ?, ?, ?, ? FROM accounts WHERE id = ? AND mode = 'managed' AND lapsed_at IS NULL
+			`INSERT INTO sessions (id, account_id, token_hash, created_at, last_seen_at, expires_at, expected_phrase_fingerprint_hex)
+			 SELECT ?1, id, ?2, ?3, ?4, ?5, ?8 FROM accounts WHERE id = ?6 AND mode = 'managed' AND lapsed_at IS NULL
 			   AND (?7 IS NULL OR `+revokedAsOfSQL+` < ?7)`,
 			session.ID,
 			session.TokenHash,
@@ -1095,6 +1099,7 @@ func (s *Store) CreateSessionForUnlapsedManagedAccount(ctx context.Context, sess
 			session.ExpiresAt.UTC().Format(time.RFC3339Nano),
 			session.AccountID,
 			authorizedAtNanos,
+			expectedFingerprint,
 		)
 		if err != nil {
 			return fmt.Errorf("insert session for unlapsed managed account: %w", err)

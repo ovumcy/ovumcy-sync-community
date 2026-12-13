@@ -1027,11 +1027,13 @@ func (s *Server) handleManagedSession(writer http.ResponseWriter, request *http.
 		return
 	}
 
-	result, err := s.managedBridge.CreateManagedSessionAuthorizedAt(request.Context(), payload.AccountID, payload.AuthorizedAt)
+	result, err := s.managedBridge.CreateManagedSessionExpecting(request.Context(), payload.AccountID, payload.AuthorizedAt, payload.ExpectedPhraseFingerprintHex)
 	if err != nil {
 		switch {
 		case errors.Is(err, services.ErrInvalidManagedAccount):
 			writeError(writer, http.StatusBadRequest, "invalid_managed_account")
+		case errors.Is(err, services.ErrInvalidRecoveryPackage):
+			writeError(writer, http.StatusBadRequest, "invalid_recovery_package")
 		case errors.Is(err, services.ErrInvalidManagedInstant):
 			writeError(writer, http.StatusBadRequest, "invalid_managed_instant")
 		case errors.Is(err, services.ErrManagedAccountLapsed):
@@ -1423,6 +1425,8 @@ func (s *Server) handlePutRecoveryKey(
 			writeError(writer, http.StatusBadRequest, "invalid_recovery_package")
 		case errors.Is(err, services.ErrManagedRecoveryKeyOverwrite):
 			writeError(writer, http.StatusForbidden, "managed_recovery_key_overwrite")
+		case errors.Is(err, services.ErrRecoveryKeyConflict):
+			writeError(writer, http.StatusConflict, "recovery_key_conflict")
 		default:
 			mapTOTPError(writer, err)
 		}
@@ -1506,6 +1510,8 @@ func (s *Server) handlePutRekey(
 			writeError(writer, http.StatusConflict, "recovery_key_conflict") // codecov:ignore -- TOCTOU race: the package is replaced between this handler's unchanged read and the write's in-transaction re-check; not deterministically reachable in-process, and the refusal itself is covered by TestRekeyKeepPackageRefusesAReplacedPackage and TestReplaceRecoveryKeyAndBlobKeepModeRefusesAChangedPackage.
 		case errors.Is(err, services.ErrManagedRecoveryKeyOverwrite):
 			writeError(writer, http.StatusForbidden, "managed_recovery_key_overwrite")
+		case errors.Is(err, services.ErrRecoveryKeyConflict):
+			writeError(writer, http.StatusConflict, "recovery_key_conflict")
 		default:
 			mapTOTPError(writer, err)
 		}
@@ -2166,10 +2172,13 @@ type totpChallengeRequest struct {
 }
 
 // managedSessionRequest: AuthorizedAt (optional, RFC 3339) is when the
-// managed service authorized this sign-in.
+// managed service authorized this sign-in. ExpectedPhraseFingerprintHex
+// (optional) is the account's current recovery-phrase fingerprint as
+// ovumcy-managed last saw it; it binds the minted session's first package.
 type managedSessionRequest struct {
-	AccountID    string     `json:"account_id"`
-	AuthorizedAt *time.Time `json:"authorized_at"`
+	AccountID                    string     `json:"account_id"`
+	AuthorizedAt                 *time.Time `json:"authorized_at"`
+	ExpectedPhraseFingerprintHex *string    `json:"expected_phrase_fingerprint_hex"`
 }
 
 // managedSessionsRevokeRequest is the optional POST /managed/accounts/

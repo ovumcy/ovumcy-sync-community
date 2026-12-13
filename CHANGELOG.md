@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Compatibility
+
+- **Migration `0016` runs on the first `migrate`** (a nullable `sessions.expected_phrase_fingerprint_hex` column). An image-only rollback to v0.4.2 is refused by the schema-ahead check; restore the backup taken before `migrate`.
+- **Deploy before the matching ovumcy-managed release.** A managed build that sends `expected_phrase_fingerprint_hex` to an older server has every mint refused as `400 invalid_json`.
+
+### Security
+
+- **A revoked recovery phrase can no longer return after a lapse erase.** `POST /managed/session` takes an optional `expected_phrase_fingerprint_hex` and binds it to the minted session; while no package is stored, a first package put through that session (`PUT /sync/recovery-key`, `PUT /sync/rekey`) with another fingerprint answers `409 recovery_key_conflict` and writes nothing. The mint answer carries the stored package's `phrase_fingerprint_hex`, if any. Without the field the mint and first put are unchanged.
+
 ## [0.4.2] - 2026-12-11
 
 ### Compatibility
