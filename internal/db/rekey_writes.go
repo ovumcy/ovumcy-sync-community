@@ -58,7 +58,7 @@ func (s *Store) ReplaceRecoveryKeyAndBlobForSession(
 	}()
 
 	accountID := recoveryKeyPackage.AccountID
-	stored := recoveryKeyPackage
+	var stored models.RecoveryKeyPackage
 	switch guard.Mode {
 	case RekeyStepUp:
 		if err := requireStepUpState(ctx, tx, s.now(), accountID, guard.VerifiedHash, guard.VerifiedTOTPEnabled, guard.SessionTokenHash); err != nil {
