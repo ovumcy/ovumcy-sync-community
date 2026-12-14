@@ -25,7 +25,7 @@ func provisionManagedAccountWithData(t *testing.T, handler http.Handler, account
 		handler,
 		http.MethodPost,
 		"/managed/session",
-		map[string]string{"account_id": accountID},
+		map[string]string{"account_id": accountID, "authorized_at": authorizedNow()},
 		"test-managed-bridge-token",
 		http.StatusOK,
 	)

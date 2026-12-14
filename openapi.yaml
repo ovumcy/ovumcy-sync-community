@@ -1012,7 +1012,7 @@ paths:
         re-send the account's entitlement state after a mint that may have
         created it. This server cannot enforce that re-send.
 
-        Optional `authorized_at` (RFC 3339, the managed service's clock, at
+        Required `authorized_at` (RFC 3339, the managed service's clock, at
         most 30 days old) is
         when the managed service authorized this sign-in. If it is at or
         before the newest `as_of` stamped by
@@ -1022,7 +1022,8 @@ paths:
         A revoke sent while the account does not exist here (before its
         first mint, or after an erase or the lapsed-account sweep) is still
         remembered, so the first mint after it is ordered the same way; an
-        erase of the account keeps its newest stamp the same way. Omitted, the mint is not ordered against revokes (v0.4.0 behaviour).
+        erase of the account keeps its newest stamp the same way. A mint without it
+        answers 400 `invalid_managed_instant` and writes nothing.
       security:
         - managedBridgeAuth: []
       requestBody:
@@ -1039,7 +1040,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/AuthResult"
         "400":
-          description: "account_id fails the managed-account id pattern, names an existing non-managed account, or the body is not acceptable JSON (`invalid_json`, see `InvalidJSON`). `invalid_managed_instant`, before anything is written: `authorized_at` is zero, before the Unix epoch, more than 5 minutes ahead of this server's clock, or more than 30 days before it. `invalid_recovery_package`: `expected_phrase_fingerprint_hex` is not 16 hex characters."
+          description: "account_id fails the managed-account id pattern, names an existing non-managed account, or the body is not acceptable JSON (`invalid_json`, see `InvalidJSON`). `invalid_managed_instant`, before anything is written: `authorized_at` is absent, null, zero, before the Unix epoch, more than 5 minutes ahead of this server's clock, or more than 30 days before it. `invalid_recovery_package`: `expected_phrase_fingerprint_hex` is not 16 hex characters."
           content:
             application/json:
               schema:
@@ -1313,8 +1314,9 @@ paths:
         the body, that instant is stored on the account (it never moves
         backwards) in the same transaction, and a later
         `POST /managed/session` whose `authorized_at` is at or before it
-        issues nothing. Without `as_of`, a mint that commits after this call
-        is not revoked (v0.4.0 behaviour). Requires the same `MANAGED_BRIDGE_TOKEN` bearer
+        issues nothing. `as_of` is required: without it the sessions are
+        still deleted, but nothing is stamped and the answer is 400
+        `invalid_managed_instant`. Requires the same `MANAGED_BRIDGE_TOKEN` bearer
         credential as `POST /managed/session`; the route is disabled (503)
         whenever that token is not configured on this server.
 
@@ -1358,7 +1360,7 @@ paths:
                 revoked:
                   value: { status: sessions_revoked }
         "400":
-          description: "`invalid_managed_account`: account_id fails the managed-account id pattern. `invalid_managed_instant`: `as_of` is zero, before the Unix epoch, or more than 5 minutes ahead of this server's clock; the sessions are still deleted, but no stamp is stored, so retry with a corrected `as_of` to refuse late mints. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`)."
+          description: "`invalid_managed_account`: account_id fails the managed-account id pattern. `invalid_managed_instant`: `as_of` is absent (an empty body included), null, zero, before the Unix epoch, or more than 5 minutes ahead of this server's clock; the sessions are still deleted, but no stamp is stored, so retry with a corrected `as_of` to refuse late mints. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`)."
           content:
             application/json:
               schema:
@@ -2468,11 +2470,11 @@ components:
         authorized_at:
           type: string
           format: date-time
-          description: Optional. When the managed service authorized this sign-in (its clock). A mint authorized at or before the account's newest stamped revoke answers 409 `managed_authorization_revoked`.
+          description: Required. When the managed service authorized this sign-in (its clock). A mint authorized at or before the account's newest stamped revoke answers 409 `managed_authorization_revoked`.
         expected_phrase_fingerprint_hex:
           type: [string, "null"]
           description: Optional (null reads as absent). The account's current recovery-phrase fingerprint as the managed service last saw it, 16 hex characters (trimmed and lowercased; anything else answers 400 `invalid_recovery_package`). Bound to the minted session; while no package is stored, a first package stored through that session with another `phrase_fingerprint_hex` answers 409 `recovery_key_conflict`. A server older than this field rejects the body as `400 invalid_json` (unknown field).
-      required: [account_id]
+      required: [account_id, authorized_at]
       additionalProperties: false
 
     ManagedSessionsRevokeRequest:
@@ -2481,7 +2483,8 @@ components:
         as_of:
           type: string
           format: date-time
-          description: Optional. When the managed service decided the revoke (its clock); stored per account, never moved backwards.
+          description: Required. When the managed service decided the revoke (its clock); stored per account, never moved backwards.
+      required: [as_of]
       additionalProperties: false
 
     ManagedAccountPremiumRequest:

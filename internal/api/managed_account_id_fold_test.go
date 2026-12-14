@@ -47,8 +47,8 @@ func TestBridgeRoutesRefuseAnIDThatOnlyLowercasingMakesASCII(t *testing.T) {
 	}
 
 	performJSONRequest(t, handler, http.MethodPost, "/managed/session",
-		map[string]string{"account_id": " KELVIN-ACCT "}, "test-managed-bridge-token", http.StatusOK)
+		map[string]string{"account_id": " KELVIN-ACCT ", "authorized_at": authorizedNow()}, "test-managed-bridge-token", http.StatusOK)
 	performJSONRequest(t, handler, http.MethodPost, "/managed/accounts/KELVIN-ACCT/sessions/revoke",
-		nil, "test-managed-bridge-token", http.StatusOK)
+		map[string]string{"as_of": time.Now().UTC().Format(time.RFC3339Nano)}, "test-managed-bridge-token", http.StatusOK)
 	performJSONRequest(t, handler, http.MethodGet, "/auth/session", nil, sessionToken, http.StatusUnauthorized)
 }

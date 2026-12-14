@@ -33,7 +33,7 @@ func TestServerPutRekeyRefusalKeys(t *testing.T) {
 func TestServerPutRekeyManagedAccountCannotReplaceItsPackage(t *testing.T) {
 	handler := newTestServer(t)
 	sessionResponse := performJSONRequest(t, handler, http.MethodPost, "/managed/session",
-		map[string]string{"account_id": "managedacct9013"}, "test-managed-bridge-token", http.StatusOK)
+		map[string]string{"account_id": "managedacct9013", "authorized_at": authorizedNow()}, "test-managed-bridge-token", http.StatusOK)
 	var session struct {
 		SessionToken string `json:"session_token"`
 	}

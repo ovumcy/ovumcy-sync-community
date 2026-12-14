@@ -13,6 +13,9 @@ import (
 
 func mintManagedSession(t *testing.T, handler http.Handler, body map[string]any) (token string, storedFingerprint *string) {
 	t.Helper()
+	if _, stamped := body["authorized_at"]; !stamped {
+		body["authorized_at"] = authorizedNow()
+	}
 	response := performJSONRequest(t, handler, http.MethodPost, "/managed/session", body, "test-managed-bridge-token", http.StatusOK)
 	var session struct {
 		SessionToken         string  `json:"session_token"`
@@ -83,7 +86,7 @@ func TestManagedSessionRefusesAMalformedExpectedFingerprint(t *testing.T) {
 	handler := newTestServerWithOptions(t, serverTestOptions{})
 	for _, bad := range []string{"", "abc", strings.Repeat("g", 16), strings.Repeat("a", 17)} {
 		response := performJSONRequest(t, handler, http.MethodPost, "/managed/session",
-			map[string]any{"account_id": "managedacct7072", "expected_phrase_fingerprint_hex": bad},
+			map[string]any{"account_id": "managedacct7072", "authorized_at": authorizedNow(), "expected_phrase_fingerprint_hex": bad},
 			"test-managed-bridge-token", http.StatusBadRequest)
 		expectErrorKey(t, response.Body.Bytes(), "invalid_recovery_package")
 	}

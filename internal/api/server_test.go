@@ -535,7 +535,8 @@ func TestServerIssuesManagedBridgeSession(t *testing.T) {
 		http.MethodPost,
 		"/managed/session",
 		map[string]string{
-			"account_id": "managedacct1234",
+			"account_id":    "managedacct1234",
+			"authorized_at": authorizedNow(),
 		},
 		"test-managed-bridge-token",
 		http.StatusOK,
@@ -580,7 +581,8 @@ func TestServerRejectsManagedBridgeWhenDisabled(t *testing.T) {
 		http.MethodPost,
 		"/managed/session",
 		map[string]string{
-			"account_id": "managedacct1234",
+			"account_id":    "managedacct1234",
+			"authorized_at": authorizedNow(),
 		},
 		"test-managed-bridge-token",
 		http.StatusServiceUnavailable,
@@ -1212,7 +1214,8 @@ func TestServerManagedSessionRejectsWrongBridgeToken(t *testing.T) {
 		http.MethodPost,
 		"/managed/session",
 		map[string]string{
-			"account_id": "managedacct1234",
+			"account_id":    "managedacct1234",
+			"authorized_at": authorizedNow(),
 		},
 		"wrong-bridge-token",
 		http.StatusUnauthorized,
@@ -1688,7 +1691,8 @@ func TestServerAuthRoutesReturnInternalErrorWhenStoreFails(t *testing.T) {
 		http.MethodPost,
 		"/managed/session",
 		map[string]string{
-			"account_id": "managedacct1234",
+			"account_id":    "managedacct1234",
+			"authorized_at": authorizedNow(),
 		},
 		"test-managed-bridge-token",
 		http.StatusInternalServerError,

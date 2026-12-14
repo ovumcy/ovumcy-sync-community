@@ -17,7 +17,7 @@ func TestPutRecoveryKeyManagedSessionCannotOverwrite(t *testing.T) {
 
 	const accountID = "managedacct9012"
 	sessionResponse := performJSONRequest(t, handler, http.MethodPost, "/managed/session",
-		map[string]string{"account_id": accountID}, "test-managed-bridge-token", http.StatusOK)
+		map[string]string{"account_id": accountID, "authorized_at": authorizedNow()}, "test-managed-bridge-token", http.StatusOK)
 	var session struct {
 		SessionToken string `json:"session_token"`
 	}
@@ -59,7 +59,7 @@ func TestPutRecoveryKeyManagedFirstPutSkipsTheStepUpBucket(t *testing.T) {
 	handler := newTestServerWithOptions(t, serverTestOptions{authRateLimitCount: 1})
 
 	sessionResponse := performJSONRequest(t, handler, http.MethodPost, "/managed/session",
-		map[string]string{"account_id": "managedacct7788"}, "test-managed-bridge-token", http.StatusOK)
+		map[string]string{"account_id": "managedacct7788", "authorized_at": authorizedNow()}, "test-managed-bridge-token", http.StatusOK)
 	var session struct {
 		SessionToken string `json:"session_token"`
 	}

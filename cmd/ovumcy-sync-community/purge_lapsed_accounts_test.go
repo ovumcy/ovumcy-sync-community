@@ -59,7 +59,8 @@ func seedLapsedManagedAccount(t *testing.T, dbPath string, accountID string, lap
 
 	authService := services.NewAuthService(store, time.Hour)
 	bridgeService := services.NewManagedBridgeService(store, authService)
-	if _, err := bridgeService.CreateManagedSession(ctx, accountID); err != nil {
+	authorizedAt := time.Now().UTC()
+	if _, err := bridgeService.CreateManagedSessionAuthorizedAt(ctx, accountID, &authorizedAt); err != nil {
 		t.Fatalf("create managed session for %s: %v", accountID, err)
 	}
 	if err := store.SetAccountLapsed(ctx, accountID, time.Now().UTC().Add(-lapsedAgo)); err != nil {
