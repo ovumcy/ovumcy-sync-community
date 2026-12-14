@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **A malformed managed revoke no longer leaves sessions live.** `POST /managed/accounts/{account_id}/sessions/revoke` with a body that fails to decode (a non-RFC 3339 `as_of`, an unknown field, an oversize body) now deletes the sessions unstamped before answering `400 invalid_json`; before, it answered without deleting.
+
 ## [0.4.4] - 2026-12-14
 
 ### Compatibility

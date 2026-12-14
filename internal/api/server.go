@@ -1076,7 +1076,8 @@ func (s *Server) handleManagedAccountPurge(writer http.ResponseWriter, request *
 // account, so one minted before a managed credential change or operator
 // revoke stops authenticating. Gated by withManagedBridge like the
 // other bridge routes, it takes an {"as_of"} body (absent, the service still
-// deletes the sessions and answers invalid_managed_instant) and relays the
+// deletes the sessions and answers invalid_managed_instant; one that fails to
+// decode deletes them unstamped and answers invalid_json) and relays the
 // path id to ManagedBridgeService.RevokeManagedAccountSessionsAsOf, which owns
 // normalization, the managed-mode scope and idempotency: an unknown account,
 // one with no sessions and a self-hosted account whose id matches all answer
@@ -1084,14 +1085,18 @@ func (s *Server) handleManagedAccountPurge(writer http.ResponseWriter, request *
 // account leaks.
 func (s *Server) handleManagedAccountSessionsRevoke(writer http.ResponseWriter, request *http.Request) {
 	var payload managedSessionsRevokeRequest
-	if !decodeOptionalJSON(writer, request, &payload, 4<<10) {
-		return
+	decoded := readOptionalJSONBody(writer, request, &payload, 4<<10)
+	asOf := payload.AsOf
+	if !decoded {
+		asOf = nil
 	}
-	err := s.managedBridge.RevokeManagedAccountSessionsAsOf(request.Context(), request.PathValue("account_id"), payload.AsOf)
+	err := s.managedBridge.RevokeManagedAccountSessionsAsOf(request.Context(), request.PathValue("account_id"), asOf)
 	if err != nil {
 		switch {
 		case errors.Is(err, services.ErrInvalidManagedAccount):
 			writeError(writer, http.StatusBadRequest, "invalid_managed_account")
+		case errors.Is(err, services.ErrInvalidManagedInstant) && !decoded:
+			writeError(writer, http.StatusBadRequest, "invalid_json")
 		case errors.Is(err, services.ErrInvalidManagedInstant):
 			writeError(writer, http.StatusBadRequest, "invalid_managed_instant")
 		default:
@@ -1775,37 +1780,51 @@ func bearerTokenFromRequest(request *http.Request) string {
 }
 
 func decodeJSON(writer http.ResponseWriter, request *http.Request, target any, maxBytes int64) bool {
-	defer func() { _ = request.Body.Close() }()
-	request.Body = http.MaxBytesReader(writer, request.Body, maxBytes)
-	decoder := json.NewDecoder(request.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
-		writeError(writer, http.StatusBadRequest, "invalid_json")
-		return false
-	}
-	// Anything after the first value — even a well-formed `{}` or `null` —
-	// is a malformed body, not padding to ignore.
-	if err := decoder.Decode(&json.RawMessage{}); !errors.Is(err, io.EOF) {
+	if !readJSONBody(writer, request, target, maxBytes) {
 		writeError(writer, http.StatusBadRequest, "invalid_json")
 		return false
 	}
 	return true
 }
 
+// readJSONBody is decodeJSON without the error answer. On false, target may be
+// partly filled and must not be used.
+func readJSONBody(writer http.ResponseWriter, request *http.Request, target any, maxBytes int64) bool {
+	defer func() { _ = request.Body.Close() }()
+	request.Body = http.MaxBytesReader(writer, request.Body, maxBytes)
+	decoder := json.NewDecoder(request.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return false
+	}
+	// Anything after the first value — even a well-formed `{}` or `null` —
+	// is a malformed body, not padding to ignore.
+	return errors.Is(decoder.Decode(&json.RawMessage{}), io.EOF)
+}
+
 // decodeOptionalJSON is decodeJSON for a route whose body may be absent: an
 // empty (or all-whitespace) body leaves target at its zero value.
 func decodeOptionalJSON(writer http.ResponseWriter, request *http.Request, target any, maxBytes int64) bool {
+	if !readOptionalJSONBody(writer, request, target, maxBytes) {
+		writeError(writer, http.StatusBadRequest, "invalid_json")
+		return false
+	}
+	return true
+}
+
+// readOptionalJSONBody is decodeOptionalJSON without the error answer; on
+// false, target must not be used.
+func readOptionalJSONBody(writer http.ResponseWriter, request *http.Request, target any, maxBytes int64) bool {
 	raw, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, maxBytes))
 	_ = request.Body.Close()
 	if err != nil {
-		writeError(writer, http.StatusBadRequest, "invalid_json")
 		return false
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
 		return true
 	}
 	request.Body = io.NopCloser(bytes.NewReader(raw))
-	return decodeJSON(writer, request, target, maxBytes)
+	return readJSONBody(writer, request, target, maxBytes)
 }
 
 func (s *Server) allowAuthRequest(writer http.ResponseWriter, request *http.Request) bool {
