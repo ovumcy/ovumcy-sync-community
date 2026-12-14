@@ -1091,12 +1091,14 @@ func (s *Server) handleManagedAccountSessionsRevoke(writer http.ResponseWriter, 
 		asOf = nil
 	}
 	err := s.managedBridge.RevokeManagedAccountSessionsAsOf(request.Context(), request.PathValue("account_id"), asOf)
+	if !decoded && (err == nil || errors.Is(err, services.ErrInvalidManagedInstant)) {
+		writeError(writer, http.StatusBadRequest, "invalid_json")
+		return
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, services.ErrInvalidManagedAccount):
 			writeError(writer, http.StatusBadRequest, "invalid_managed_account")
-		case errors.Is(err, services.ErrInvalidManagedInstant) && !decoded:
-			writeError(writer, http.StatusBadRequest, "invalid_json")
 		case errors.Is(err, services.ErrInvalidManagedInstant):
 			writeError(writer, http.StatusBadRequest, "invalid_managed_instant")
 		default:

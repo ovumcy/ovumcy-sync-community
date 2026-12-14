@@ -56,6 +56,7 @@ func TestServerManagedSessionsRevokeRejectsMissingOrWrongBridgeToken(t *testing.
 // every bridge route; the route reads none, so a bodiless call needs no type.
 func TestServerManagedSessionsRevokeContentTypeGate(t *testing.T) {
 	handler := newTestServer(t)
+	sessionToken := provisionManagedAccountWithData(t, handler, "managedacct1234")
 	send := func(body string, contentType string) int {
 		request := httptest.NewRequest(http.MethodPost, sessionsRevokePath("managedacct1234"), strings.NewReader(body))
 		request.Header.Set("Authorization", "Bearer test-managed-bridge-token")
@@ -72,6 +73,8 @@ func TestServerManagedSessionsRevokeContentTypeGate(t *testing.T) {
 			t.Fatalf("body with Content-Type %q: status %d, want 415", contentType, got)
 		}
 	}
+	// The gate runs ahead of the bridge-token check, so a 415 deletes nothing.
+	performJSONRequest(t, handler, http.MethodGet, "/auth/session", nil, sessionToken, http.StatusOK)
 	stamped := `{"as_of":"` + time.Now().UTC().Add(-time.Second).Format(time.RFC3339Nano) + `"}`
 	if got := send(stamped, "application/json"); got != http.StatusOK {
 		t.Fatalf("stamped JSON revoke: status %d, want 200", got)
