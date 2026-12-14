@@ -1334,7 +1334,9 @@ paths:
         The body is required: it must declare `Content-Type: application/json`
         (415 otherwise, as on every route) and be `ManagedSessionsRevokeRequest`.
         An absent or empty body still deletes the sessions but stamps nothing
-        and answers 400 `invalid_managed_instant`.
+        and answers 400 `invalid_managed_instant`; a body that fails to decode
+        also deletes them unstamped and answers 400 `invalid_json`. A 415
+        comes before the bearer check and deletes nothing.
       security:
         - managedBridgeAuth: []
       requestBody:
@@ -1361,7 +1363,7 @@ paths:
                 revoked:
                   value: { status: sessions_revoked }
         "400":
-          description: "`invalid_managed_account`: account_id fails the managed-account id pattern. `invalid_managed_instant`: `as_of` is absent (an empty body included), null, zero, before the Unix epoch, or more than 5 minutes ahead of this server's clock; the sessions are still deleted, but no stamp is stored, so retry with a corrected `as_of` to refuse late mints. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`)."
+          description: "`invalid_managed_account`: account_id fails the managed-account id pattern. `invalid_managed_instant`: `as_of` is absent (an empty body included), null, zero, before the Unix epoch, or more than 5 minutes ahead of this server's clock; the sessions are still deleted, but no stamp is stored, so retry with a corrected `as_of` to refuse late mints. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`); the sessions are still deleted and no stamp is stored."
           content:
             application/json:
               schema:

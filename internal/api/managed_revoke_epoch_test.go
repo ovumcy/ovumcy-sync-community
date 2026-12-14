@@ -125,6 +125,48 @@ func TestManagedRevokeWithoutAsOfStillDeletesSessionsAndStampsNothing(t *testing
 	mintManagedAt(t, handler, accountID, authorizedAt, http.StatusOK)
 }
 
+// A revoke whose body fails to decode answers 400 invalid_json but still
+// deletes the sessions and stamps nothing; an oversize body included.
+func TestManagedRevokeWithAMalformedBodyStillDeletesSessionsAndStampsNothing(t *testing.T) {
+	handler := newTestServer(t)
+	const accountID = "managedepoch10"
+	authorizedAt := time.Now().UTC().Add(-time.Hour)
+	stamp := time.Now().UTC().Add(-time.Second).Format(time.RFC3339Nano)
+	for _, body := range []string{
+		`{"as_of":"garbage"}`,
+		`{"as_of":12}`,
+		`{"as_of":"` + stamp + `","extra":1}`,
+		`{"as_of":"` + stamp + `"}{}`,
+		`{"as_of":`,
+		`[]`,
+		`{"as_of":"` + stamp + `","pad":"` + strings.Repeat("x", 5<<10) + `"}`,
+	} {
+		token := mintManagedAt(t, handler, accountID, authorizedAt, http.StatusOK)
+		response := performRawRequest(t, handler, http.MethodPost, sessionsRevokePath(accountID),
+			[]byte(body), bridgeToken, http.StatusBadRequest)
+		var payload map[string]string
+		decodeResponse(t, response.Body.Bytes(), &payload)
+		if payload["error"] != "invalid_json" {
+			t.Fatalf("body %.40q: error = %q, want invalid_json", body, payload["error"])
+		}
+		performJSONRequest(t, handler, http.MethodGet, "/auth/session", nil, token, http.StatusUnauthorized)
+	}
+	mintManagedAt(t, handler, accountID, authorizedAt, http.StatusOK)
+}
+
+// A malformed body never outranks the path id: a bad id still answers
+// invalid_managed_account.
+func TestManagedRevokeWithAMalformedBodyAndABadIDIsInvalidAccount(t *testing.T) {
+	handler := newTestServer(t)
+	response := performRawRequest(t, handler, http.MethodPost, sessionsRevokePath("bad"),
+		[]byte(`{"as_of":"garbage"}`), bridgeToken, http.StatusBadRequest)
+	var payload map[string]string
+	decodeResponse(t, response.Body.Bytes(), &payload)
+	if payload["error"] != "invalid_managed_account" {
+		t.Fatalf("error = %q, want invalid_managed_account", payload["error"])
+	}
+}
+
 // A session minted before a stamped revoke is deleted by it.
 func TestManagedRevokeAfterAMintDeletesItsSession(t *testing.T) {
 	handler := newTestServer(t)
