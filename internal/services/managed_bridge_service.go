@@ -281,17 +281,19 @@ func (s *ManagedBridgeService) RevokeManagedAccountSessionsAsOf(
 // ErrManagedAccountNotFound and write nothing: the bridge never writes to a
 // self-hosted account, and the answer does not tell the two apart.
 //
+// Exactly one precondition is required; there is no unconditional replace.
 // A non-nil expectedFingerprint (normalized and checked like the package's
 // phrase_fingerprint_hex, else ErrInvalidRecoveryPackage) makes the replace
 // conditional on the stored package carrying that fingerprint: otherwise
 // ErrRecoveryKeyConflict and nothing is written, unless the stored package
-// already equals the new one. nil keeps the unconditional replace, so a caller
-// that does not send it yet works unchanged.
+// already equals the new one.
 //
 // expectAbsent makes the write a first put instead: it commits only while no
 // package is stored, else ErrRecoveryKeyConflict, unless the stored package
-// already equals the new one. It excludes expectedFingerprint (both set is
-// ErrInvalidRecoveryPackage).
+// already equals the new one.
+//
+// Neither precondition, or both, is ErrInvalidRecoveryPackage, answered before
+// any store call.
 func (s *ManagedBridgeService) ReplaceManagedRecoveryKeyPackage(
 	ctx context.Context,
 	accountID string,
@@ -308,7 +310,10 @@ func (s *ManagedBridgeService) ReplaceManagedRecoveryKeyPackage(
 	if err := validateRecoveryKeyPackage(recoveryKeyPackage); err != nil {
 		return err
 	}
-	if expectAbsent && expectedFingerprint != nil {
+	if expectAbsent == (expectedFingerprint != nil) {
+		// Both set contradict each other; neither leaves the replace
+		// unconditional, which would let a re-sent older rotation bring a
+		// retired phrase back. Refused before any store call.
 		return ErrInvalidRecoveryPackage
 	}
 	if expectedFingerprint != nil {

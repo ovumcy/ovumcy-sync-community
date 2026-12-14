@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Bridge-contract change: the managed re-key requires a precondition.** `PUT /managed/accounts/{account_id}/recovery-key` now needs exactly one of `expected_phrase_fingerprint_hex` or `expect_absent: true`; a body with neither (omitted, null, or `expect_absent` false) answers `400 invalid_recovery_package` before any store call and writes nothing, so a re-sent older rotation can no longer replace the package unconditionally. Both together stay `400 invalid_recovery_package`. The key is the existing one on purpose: ovumcy-managed v0.3.0 already maps it to its own `400 invalid_recovery_package`. ovumcy-managed ≥ v0.3.0 sends a precondition whenever the app does; the current app always does.
+
 ## [0.4.5] - 2026-12-14
 
 ### Compatibility

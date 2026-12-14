@@ -1116,8 +1116,8 @@ func (s *Server) handleManagedAccountSessionsRevoke(writer http.ResponseWriter, 
 // re-authentication, since a managed session can store only a first package.
 // Gated by withManagedBridge; ManagedBridgeService.ReplaceManagedRecoveryKeyPackage
 // owns normalization, the package validation shared with PUT /sync/recovery-key,
-// and the managed-mode scope, and the optional preconditions
-// (expected_phrase_fingerprint_hex, expect_absent). The answer carries a
+// and the managed-mode scope, and the one required precondition
+// (expected_phrase_fingerprint_hex or expect_absent). The answer carries a
 // status only: the package is ciphertext the caller already holds.
 func (s *Server) handleManagedAccountRecoveryKey(writer http.ResponseWriter, request *http.Request) {
 	var payload managedRecoveryKeyPackageRequest
@@ -2249,9 +2249,10 @@ type blobResponse struct {
 
 // managedRecoveryKeyPackageRequest is the bridge re-key body: the package
 // fields of recoveryKeyPackageRequest without the step-up ones, which the
-// bridge does not take (an unknown field is refused), plus the optional
-// expected fingerprint of the package being replaced, or expect_absent for a
-// first put that must not overwrite one.
+// bridge does not take (an unknown field is refused), plus exactly one
+// required precondition: the expected fingerprint of the package being
+// replaced, or expect_absent for a first put that must not overwrite one.
+// Neither, or both, is refused as invalid_recovery_package.
 type managedRecoveryKeyPackageRequest struct {
 	Algorithm                    string  `json:"algorithm"`
 	KDF                          string  `json:"kdf"`

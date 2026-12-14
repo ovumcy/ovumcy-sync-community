@@ -108,7 +108,7 @@ func TestManagedMintWithoutAuthorizedAtIsRefused(t *testing.T) {
 		requireInvalidManagedInstant(t, handler, "/managed/session", body)
 	}
 	performJSONRequest(t, handler, http.MethodPut, managedRecoveryKeyPath(accountID),
-		recoveryKeyBody(strings.Repeat("d", 16), nil), bridgeToken, http.StatusNotFound)
+		expectAbsentRecoveryKeyBody(strings.Repeat("d", 16)), bridgeToken, http.StatusNotFound)
 }
 
 // A revoke without as_of answers 400 but still deletes the sessions, and

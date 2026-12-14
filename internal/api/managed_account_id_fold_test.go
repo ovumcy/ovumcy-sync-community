@@ -28,7 +28,7 @@ func TestBridgeRoutesRefuseAnIDThatOnlyLowercasingMakesASCII(t *testing.T) {
 			{http.MethodDelete, "/managed/accounts/" + escaped, nil},
 			{http.MethodPost, "/managed/accounts/" + escaped + "/premium", map[string]any{"active": false, "as_of": asOf}},
 			{http.MethodPost, "/managed/accounts/" + escaped + "/sessions/revoke", nil},
-			{http.MethodPut, managedRecoveryKeyPath(escaped), recoveryKeyBody(strings.Repeat("d", 16), nil)},
+			{http.MethodPut, managedRecoveryKeyPath(escaped), expectAbsentRecoveryKeyBody(strings.Repeat("d", 16))},
 		} {
 			response := performJSONRequest(t, handler, route.method, route.path, route.body,
 				"test-managed-bridge-token", http.StatusBadRequest)

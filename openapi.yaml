@@ -1415,8 +1415,8 @@ paths:
         this server.
 
         The package passes the same format validation as
-        `PUT /sync/recovery-key` and replaces any stored package, or stores a
-        first one. Sessions, devices, the encrypted sync blob and the lapse
+        `PUT /sync/recovery-key` and replaces the stored package, or stores a
+        first one, under exactly one required precondition (below). Sessions, devices, the encrypted sync blob and the lapse
         state are left as they are; revoking sessions after a re-key is the
         caller's side (`POST /managed/accounts/{account_id}/sessions/revoke`).
         A repeat with the same package writes nothing (`updated_at` is
@@ -1427,19 +1427,25 @@ paths:
         `404 managed_account_not_found` and nothing is written, so the answer
         never tells them apart.
 
-        Optional `expected_phrase_fingerprint_hex` makes the replace a
+        Exactly one of `expected_phrase_fingerprint_hex` or
+        `expect_absent: true` is required. A body with neither (both omitted,
+        null, or `expect_absent` false) answers `400 invalid_recovery_package`
+        and nothing is written; there is no unconditional replace. The refusal
+        precedes the account lookup, so an unknown id with neither also
+        answers 400.
+
+        `expected_phrase_fingerprint_hex` makes the replace a
         compare-and-swap: it commits only while the stored package's
         `phrase_fingerprint_hex` equals it, checked by the writing statement
         itself; another fingerprint, or no stored package, answers
         `409 recovery_key_conflict` and writes nothing, so a re-sent older
         rotation cannot bring a retired phrase back. A body equal to the
         stored package is still the no-op 200 whatever the expectation, so a
-        retry of a re-key that committed succeeds. Without the field (or with
-        null) the replace stays unconditional. The account check runs before
-        the fingerprint comparison, so an unknown id with a valid body still
-        answers 404, never 409.
+        retry of a re-key that committed succeeds. The account check runs
+        before the fingerprint comparison, so an unknown id with a valid body
+        still answers 404, never 409.
 
-        Optional `expect_absent: true` makes the put a first put instead: it
+        `expect_absent: true` makes the put a first put instead: it
         commits only while no package is stored, decided by the writing
         statement itself; a stored package answers `409 recovery_key_conflict`
         and is left as it is, so two racing first puts cannot overwrite each
@@ -1472,7 +1478,7 @@ paths:
                 replaced:
                   value: { status: recovery_key_replaced }
         "400":
-          description: account_id fails the managed-account id pattern, the body is not acceptable JSON (malformed, an unknown field, trailing data or over 8 KiB; `invalid_json`, see `InvalidJSON`), or the package or `expected_phrase_fingerprint_hex` fails validation, or `expect_absent` is true together with a non-null `expected_phrase_fingerprint_hex` (`invalid_recovery_package`).
+          description: account_id fails the managed-account id pattern, the body is not acceptable JSON (malformed, an unknown field, trailing data or over 8 KiB; `invalid_json`, see `InvalidJSON`), or the package or `expected_phrase_fingerprint_hex` fails validation, or the body carries neither precondition (no `expected_phrase_fingerprint_hex`, `expect_absent` not true), or `expect_absent` is true together with a non-null `expected_phrase_fingerprint_hex` (`invalid_recovery_package`).
           content:
             application/json:
               schema:
@@ -2790,10 +2796,10 @@ components:
           pattern: "^[a-f0-9]{16}$"
         expected_phrase_fingerprint_hex:
           type: [string, "null"]
-          description: Optional. The `phrase_fingerprint_hex` of the package this re-key replaces, 16 hex characters (case-insensitive, normalized to lowercase). When present the write commits only while the stored package carries it; otherwise 409 `recovery_key_conflict` and nothing is written. A server older than this field rejects the body as `400 invalid_json` (unknown field).
+          description: One of this or `expect_absent` true is required (neither, 400 `invalid_recovery_package`). The `phrase_fingerprint_hex` of the package this re-key replaces, 16 hex characters (case-insensitive, normalized to lowercase). The write commits only while the stored package carries it; otherwise 409 `recovery_key_conflict` and nothing is written. A server older than this field rejects the body as `400 invalid_json` (unknown field).
         expect_absent:
           type: [boolean, "null"]
-          description: Optional, default false (null reads as false). When true the write commits only while no package is stored; otherwise 409 `recovery_key_conflict` and nothing is written, unless the stored package equals the body. Excludes a non-null `expected_phrase_fingerprint_hex` (400 `invalid_recovery_package`). A server older than this field rejects the body as `400 invalid_json` (unknown field).
+          description: Default false (null reads as false), which is no precondition; without `expected_phrase_fingerprint_hex` the body is then refused (400 `invalid_recovery_package`). When true the write commits only while no package is stored; otherwise 409 `recovery_key_conflict` and nothing is written, unless the stored package equals the body. Excludes a non-null `expected_phrase_fingerprint_hex` (400 `invalid_recovery_package`). A server older than this field rejects the body as `400 invalid_json` (unknown field).
       required:
         - algorithm
         - kdf
