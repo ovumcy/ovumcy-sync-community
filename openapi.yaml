@@ -2771,7 +2771,7 @@ components:
 
     ManagedRecoveryKeyPackageRequest:
       type: object
-      description: The bridge re-key body. The package fields and checks of RecoveryKeyPackageRequest, without its step-up fields, plus the optional expected fingerprint; an unknown field is refused.
+      description: The bridge re-key body. The package fields and checks of RecoveryKeyPackageRequest, without its step-up fields, plus exactly one required precondition, `expected_phrase_fingerprint_hex` or `expect_absent` true (neither or both, 400 `invalid_recovery_package`); an unknown field is refused.
       properties:
         algorithm:
           type: string

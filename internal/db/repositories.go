@@ -2006,28 +2006,22 @@ func (s *Store) DeleteManagedAccountSessions(ctx context.Context, accountID stri
 	return nil
 }
 
-// ReplaceManagedRecoveryKeyPackage stores recoveryKeyPackage for the bridge
-// re-key, replacing any stored package, only while its account exists with
-// mode='managed' — checked in the write's own transaction, so a concurrent
-// purge either runs first (ErrNotFound) or erases the new package with the
-// account. An absent account and a self-hosted one both answer ErrNotFound and
-// write nothing.
-func (s *Store) ReplaceManagedRecoveryKeyPackage(ctx context.Context, recoveryKeyPackage models.RecoveryKeyPackage) error {
-	return s.ReplaceManagedRecoveryKeyPackageExpecting(ctx, recoveryKeyPackage, nil)
-}
-
-// ReplaceManagedRecoveryKeyPackageExpecting is ReplaceManagedRecoveryKeyPackage
-// with an optional precondition: a non-nil expectedFingerprint lets the write
-// commit only when the stored package's phrase_fingerprint_hex equals it,
-// checked by the writing UPDATE's own WHERE. No stored package, or another
+// ReplaceManagedRecoveryKeyPackageExpecting stores recoveryKeyPackage for the
+// bridge re-key only while its account exists with mode='managed' — checked in
+// the write's own transaction, so a concurrent purge either runs first
+// (ErrNotFound) or erases the new package with the account — and only when the
+// stored package's phrase_fingerprint_hex equals expectedFingerprint, checked
+// by the writing UPDATE's own WHERE. An absent account and a self-hosted one
+// both answer ErrNotFound and write nothing. No stored package, or another
 // fingerprint, answers ErrRecoveryKeyConflict and writes nothing — except when
 // the stored package already equals recoveryKeyPackage (the retry of a re-key
-// that committed), which answers nil and writes nothing, as the unconditional
-// repeat does.
+// that committed), which answers nil and writes nothing. There is no
+// unconditional replace: it would let a re-sent older rotation restore a
+// retired phrase.
 func (s *Store) ReplaceManagedRecoveryKeyPackageExpecting(
 	ctx context.Context,
 	recoveryKeyPackage models.RecoveryKeyPackage,
-	expectedFingerprint *string,
+	expectedFingerprint string,
 ) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -2048,25 +2042,9 @@ func (s *Store) ReplaceManagedRecoveryKeyPackageExpecting(
 	if err != nil {
 		return fmt.Errorf("find managed account for recovery key: %w", err)
 	}
-	if expectedFingerprint != nil {
-		if err := replaceRecoveryKeyPackageAtFingerprint(ctx, tx, recoveryKeyPackage, *expectedFingerprint); err != nil {
-			return err
-		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("commit replace managed recovery key package: %w", err) // codecov:ignore -- COMMIT on a transaction whose statements all succeeded needs a fake driver, the same deviation documented for DeleteManagedAccount's COMMIT branch in fault_injection_test.go.
-		}
-		return nil
+	if err := replaceRecoveryKeyPackageAtFingerprint(ctx, tx, recoveryKeyPackage, expectedFingerprint); err != nil {
+		return err
 	}
-	// A repeat of the stored content writes nothing, so updated_at keeps
-	// meaning "the package changed", as on the session route's no-op re-put.
-	if _, err := tx.ExecContext(ctx,
-		insertRecoveryKeyPackageSQL+upsertRecoveryKeyPackageSQL+`WHERE (algorithm, kdf, mnemonic_word_count, wrap_nonce_hex, wrapped_master_key_hex, phrase_fingerprint_hex)
-  IS NOT (excluded.algorithm, excluded.kdf, excluded.mnemonic_word_count, excluded.wrap_nonce_hex, excluded.wrapped_master_key_hex, excluded.phrase_fingerprint_hex)`,
-		recoveryKeyPackageArgs(recoveryKeyPackage)...,
-	); err != nil {
-		return fmt.Errorf("replace managed recovery key package: %w", err)
-	}
-
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit replace managed recovery key package: %w", err) // codecov:ignore -- COMMIT on a transaction whose statements all succeeded needs a fake driver, the same deviation documented for DeleteManagedAccount's COMMIT branch in fault_injection_test.go.
 	}
@@ -2078,7 +2056,7 @@ func (s *Store) ReplaceManagedRecoveryKeyPackageExpecting(
 // package is stored, decided by the INSERT's own ON CONFLICT DO NOTHING. A
 // stored package answers ErrRecoveryKeyConflict and is left as it is, unless it
 // already equals recoveryKeyPackage (the retry of a first put that committed),
-// which answers nil. The managed-mode scope is ReplaceManagedRecoveryKeyPackage's.
+// which answers nil. The managed-mode scope is ReplaceManagedRecoveryKeyPackageExpecting's.
 func (s *Store) InsertManagedRecoveryKeyPackageIfAbsent(ctx context.Context, recoveryKeyPackage models.RecoveryKeyPackage) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -2715,7 +2693,7 @@ UPDATE recovery_key_packages SET
 WHERE account_id = ?1 AND phrase_fingerprint_hex = ?9
 `
 
-// replaceRecoveryKeyPackageAtFingerprint is the expected-fingerprint branch of
+// replaceRecoveryKeyPackageAtFingerprint is the write of
 // ReplaceManagedRecoveryKeyPackageExpecting, run inside its transaction. The
 // identical-package read only spares a committed re-key's retry the conflict;
 // whether a differing package replaces the stored one is decided by the

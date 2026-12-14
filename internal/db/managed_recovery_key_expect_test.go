@@ -9,10 +9,6 @@ import (
 	"time"
 )
 
-func fingerprintPtr(fingerprint string) *string {
-	return &fingerprint
-}
-
 // TestReplaceManagedRecoveryKeyPackageExpectingIsACompareAndSwap: an expected
 // fingerprint equal to the stored one commits; another one, or no stored
 // package, answers ErrRecoveryKeyConflict and leaves the row (updated_at
@@ -25,7 +21,7 @@ func TestReplaceManagedRecoveryKeyPackageExpectingIsACompareAndSwap(t *testing.T
 	createLapseTestAccount(t, store, "empty-managed-account", "managed")
 
 	err := store.ReplaceManagedRecoveryKeyPackageExpecting(ctx,
-		testRecoveryKeyPackage("empty-managed-account", strings.Repeat("d", 16)), fingerprintPtr(strings.Repeat("c", 16)))
+		testRecoveryKeyPackage("empty-managed-account", strings.Repeat("d", 16)), strings.Repeat("c", 16))
 	if !errors.Is(err, ErrRecoveryKeyConflict) {
 		t.Fatalf("expected a conflict with no stored package, got %v", err)
 	}
@@ -35,12 +31,12 @@ func TestReplaceManagedRecoveryKeyPackageExpectingIsACompareAndSwap(t *testing.T
 
 	first := testRecoveryKeyPackage("managed-account", strings.Repeat("c", 16))
 	first.UpdatedAt = time.Now().UTC().Add(-time.Hour)
-	if err := store.ReplaceManagedRecoveryKeyPackage(ctx, first); err != nil {
+	if _, err := store.UpsertRecoveryKeyPackage(ctx, first); err != nil {
 		t.Fatalf("seed package: %v", err)
 	}
 
 	mismatch := testRecoveryKeyPackage("managed-account", strings.Repeat("d", 16))
-	if err := store.ReplaceManagedRecoveryKeyPackageExpecting(ctx, mismatch, fingerprintPtr(strings.Repeat("e", 16))); !errors.Is(err, ErrRecoveryKeyConflict) {
+	if err := store.ReplaceManagedRecoveryKeyPackageExpecting(ctx, mismatch, strings.Repeat("e", 16)); !errors.Is(err, ErrRecoveryKeyConflict) {
 		t.Fatalf("expected a conflict on a fingerprint mismatch, got %v", err)
 	}
 	stored, err := store.GetRecoveryKeyPackage(ctx, "managed-account")
@@ -50,13 +46,13 @@ func TestReplaceManagedRecoveryKeyPackageExpectingIsACompareAndSwap(t *testing.T
 
 	rotated := testRecoveryKeyPackage("managed-account", strings.Repeat("d", 16))
 	rotated.UpdatedAt = time.Now().UTC().Add(-time.Minute)
-	if err := store.ReplaceManagedRecoveryKeyPackageExpecting(ctx, rotated, fingerprintPtr(first.PhraseFingerprintHex)); err != nil {
+	if err := store.ReplaceManagedRecoveryKeyPackageExpecting(ctx, rotated, first.PhraseFingerprintHex); err != nil {
 		t.Fatalf("expected the matched re-key to commit, got %v", err)
 	}
 
 	retry := rotated
 	retry.UpdatedAt = time.Now().UTC()
-	if err := store.ReplaceManagedRecoveryKeyPackageExpecting(ctx, retry, fingerprintPtr(first.PhraseFingerprintHex)); err != nil {
+	if err := store.ReplaceManagedRecoveryKeyPackageExpecting(ctx, retry, first.PhraseFingerprintHex); err != nil {
 		t.Fatalf("expected the committed re-key's retry to succeed, got %v", err)
 	}
 	stored, err = store.GetRecoveryKeyPackage(ctx, "managed-account")
@@ -65,7 +61,7 @@ func TestReplaceManagedRecoveryKeyPackageExpectingIsACompareAndSwap(t *testing.T
 	}
 
 	err = store.ReplaceManagedRecoveryKeyPackageExpecting(ctx,
-		testRecoveryKeyPackage("absent-account", strings.Repeat("d", 16)), fingerprintPtr(strings.Repeat("c", 16)))
+		testRecoveryKeyPackage("absent-account", strings.Repeat("d", 16)), strings.Repeat("c", 16))
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound for an absent account, got %v", err)
 	}
@@ -73,7 +69,7 @@ func TestReplaceManagedRecoveryKeyPackageExpectingIsACompareAndSwap(t *testing.T
 
 func TestReplaceManagedRecoveryKeyPackageExpectingStoreFailures(t *testing.T) {
 	ctx := context.Background()
-	expected := fingerprintPtr(strings.Repeat("c", 16))
+	expected := strings.Repeat("c", 16)
 
 	store, dbPath := newFileBackedTestStore(t)
 	createLapseTestAccount(t, store, "managed-account", "managed")
@@ -85,7 +81,7 @@ func TestReplaceManagedRecoveryKeyPackageExpectingStoreFailures(t *testing.T) {
 
 	failing, failingPath := newFileBackedTestStore(t)
 	createLapseTestAccount(t, failing, "managed-account", "managed")
-	if err := failing.ReplaceManagedRecoveryKeyPackage(ctx, testRecoveryKeyPackage("managed-account", strings.Repeat("c", 16))); err != nil {
+	if _, err := failing.UpsertRecoveryKeyPackage(ctx, testRecoveryKeyPackage("managed-account", strings.Repeat("c", 16))); err != nil {
 		t.Fatalf("seed package: %v", err)
 	}
 	raw, err := sql.Open("sqlite", failingPath)
