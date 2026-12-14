@@ -732,25 +732,14 @@ func (s *AuthService) DeleteAccount(ctx context.Context, accountID string, stepU
 	return stepUpWriteError(err)
 }
 
-// CreateSessionForUnlapsedManagedAccount mints the managed-bridge session in
+// createSessionForUnlapsedManagedAccount mints the managed-bridge session in
 // the same statement that checks the account is still unlapsed, so a lapse
 // racing the mint either refuses it (ErrManagedAccountLapsed) or revokes the
-// session it produced. A non-nil authorizedAt not later than the account's
-// newest stamped revoke refuses it (ErrManagedAuthorizationRevoked).
-func (s *AuthService) CreateSessionForUnlapsedManagedAccount(ctx context.Context, accountID string) (AuthResult, error) {
-	return s.CreateSessionForUnlapsedManagedAccountAt(ctx, accountID, nil)
-}
-
-func (s *AuthService) CreateSessionForUnlapsedManagedAccountAt(
-	ctx context.Context,
-	accountID string,
-	authorizedAt *time.Time,
-) (AuthResult, error) {
-	return s.createSessionForUnlapsedManagedAccount(ctx, accountID, authorizedAt, "")
-}
-
-// createSessionForUnlapsedManagedAccount also binds expectedFingerprint
-// (already validated; "" for none) to the minted session.
+// session it produced. An authorizedAt not later than the account's newest
+// stamped revoke refuses it (ErrManagedAuthorizationRevoked); the store skips
+// that check for nil, so the only caller, the bridge mint, refuses nil first.
+// It also binds expectedFingerprint (already validated; "" for none) to the
+// minted session.
 func (s *AuthService) createSessionForUnlapsedManagedAccount(
 	ctx context.Context,
 	accountID string,

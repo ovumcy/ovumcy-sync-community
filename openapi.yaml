@@ -1331,13 +1331,14 @@ paths:
         account exists and the call is safe to repeat; retrying after a
         dropped response is the managed caller's side.
 
-        The body is optional: absent (or empty) is an unstamped revoke; a
-        body must declare `Content-Type: application/json` (415 otherwise, as
-        on every route) and be `ManagedSessionsRevokeRequest`.
+        The body is required: it must declare `Content-Type: application/json`
+        (415 otherwise, as on every route) and be `ManagedSessionsRevokeRequest`.
+        An absent or empty body still deletes the sessions but stamps nothing
+        and answers 400 `invalid_managed_instant`.
       security:
         - managedBridgeAuth: []
       requestBody:
-        required: false
+        required: true
         content:
           application/json:
             schema:

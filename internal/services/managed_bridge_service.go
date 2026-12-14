@@ -185,7 +185,7 @@ func (s *ManagedBridgeService) CreateManagedSessionExpecting(
 // orphaned here.
 //
 // The id is matched raw against accounts.id after the same normalization and
-// pattern gate as CreateManagedSessionExpecting— the "managed:" namespace lives only
+// pattern gate as CreateManagedSessionExpecting: the "managed:" namespace lives only
 // in the login column, never in the id. Only mode=managed accounts are
 // erasable through this path: a self-hosted account whose id matches is left
 // untouched, so the bridge credential can never erase a self-hosted user's
@@ -345,7 +345,7 @@ func (s *ManagedBridgeService) ReplaceManagedRecoveryKeyPackage(
 //     period.
 //   - active == true is the only way back from a lapse: it clears the
 //     marker WITHOUT touching premium_active or sessions, so the next
-//     CreateManagedSessionExpectingrestores premium and issues the session.
+//     mint restores premium and issues the session.
 //
 // asOf is required for both. A reactivation must be provably newer than the
 // lapse it undoes, and a lapse ordered by this server's receive time instead
@@ -361,7 +361,7 @@ func (s *ManagedBridgeService) ReplaceManagedRecoveryKeyPackage(
 // For an account this server has never heard of, or one that vanished
 // between the lookup and the write, the call returns nil (the route answers
 // `lapse_recorded`) and stores nothing: no lapse marker is kept, so a later
-// CreateManagedSessionExpectingfor that id is not refused, and the signal takes
+// mint for that id is not refused, and the signal takes
 // effect only if it is sent again once the account exists. PurgeManagedAccount
 // answers an absent account the same way. A self-hosted account whose id matches gets that same
 // nil and is left untouched: the bridge credential must never affect a
