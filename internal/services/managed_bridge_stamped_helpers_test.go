@@ -13,6 +13,12 @@ func (s *ManagedBridgeService) CreateManagedSession(ctx context.Context, account
 	return s.CreateManagedSessionAuthorizedAt(ctx, accountID, &authorizedAt)
 }
 
+// CreateSessionForUnlapsedManagedAccount mints with no authorization instant,
+// reaching the store's lapse gate without the bridge's instant check.
+func (s *AuthService) CreateSessionForUnlapsedManagedAccount(ctx context.Context, accountID string) (AuthResult, error) {
+	return s.createSessionForUnlapsedManagedAccount(ctx, accountID, nil, "")
+}
+
 // RevokeManagedAccountSessions revokes stamped one second before the service
 // clock's now, so a CreateManagedSession right after it is authorized later
 // even on a coarse or frozen clock.
