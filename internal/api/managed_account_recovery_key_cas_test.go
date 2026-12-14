@@ -56,33 +56,21 @@ func TestServerManagedRecoveryKeyExpectedFingerprintGuardsTheReplace(t *testing.
 	}
 }
 
-// TestServerManagedRecoveryKeyWithoutExpectedFingerprintStaysUnconditional:
-// the field is optional, so a caller that omits it (or sends null) replaces
-// the package as before; a malformed one is refused like a malformed package.
-func TestServerManagedRecoveryKeyWithoutExpectedFingerprintStaysUnconditional(t *testing.T) {
+// TestServerManagedRecoveryKeyRefusesAMalformedExpectedFingerprint: a
+// malformed expectation is refused like a malformed package and writes
+// nothing (the missing-precondition refusal is
+// TestServerManagedRecoveryKeyRequiresAPrecondition).
+func TestServerManagedRecoveryKeyRefusesAMalformedExpectedFingerprint(t *testing.T) {
 	handler := newTestServer(t)
 	sessionToken := provisionManagedAccountWithData(t, handler, "managedacct1234")
 	path := managedRecoveryKeyPath("managedacct1234")
-
-	performJSONRequest(t, handler, http.MethodPut, path,
-		recoveryKeyBody(strings.Repeat("d", 16), nil), "test-managed-bridge-token", http.StatusOK)
-	if got := storedRecoveryFingerprint(t, handler, sessionToken); got != strings.Repeat("d", 16) {
-		t.Fatalf("expected the omitted field to replace unconditionally, got %q", got)
-	}
-
-	withNull := recoveryKeyBody(strings.Repeat("e", 16), nil)
-	withNull["expected_phrase_fingerprint_hex"] = nil
-	performJSONRequest(t, handler, http.MethodPut, path, withNull, "test-managed-bridge-token", http.StatusOK)
-	if got := storedRecoveryFingerprint(t, handler, sessionToken); got != strings.Repeat("e", 16) {
-		t.Fatalf("expected a null field to replace unconditionally, got %q", got)
-	}
 
 	for _, expected := range []string{"", "zz", strings.Repeat("e", 15), strings.Repeat("g", 16)} {
 		response := performJSONRequest(t, handler, http.MethodPut, path,
 			expectingRecoveryKeyBody(strings.Repeat("f", 16), expected), "test-managed-bridge-token", http.StatusBadRequest)
 		assertRecoveryKeyError(t, response.Body, "invalid_recovery_package")
 	}
-	if got := storedRecoveryFingerprint(t, handler, sessionToken); got != strings.Repeat("e", 16) {
+	if got := storedRecoveryFingerprint(t, handler, sessionToken); got != strings.Repeat("c", 16) {
 		t.Fatalf("expected refused calls to leave the package, got %q", got)
 	}
 }

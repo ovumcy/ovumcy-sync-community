@@ -51,8 +51,8 @@ func TestServerManagedRecoveryKeyExpectAbsentIsAFirstPut(t *testing.T) {
 
 // TestServerManagedRecoveryKeyExpectAbsentExcludesTheFingerprint: the two
 // preconditions contradict each other, so a body with both is refused as
-// invalid_recovery_package and writes nothing; expect_absent false keeps the
-// unconditional replace.
+// invalid_recovery_package and writes nothing; expect_absent false is no
+// precondition, so it is refused too.
 func TestServerManagedRecoveryKeyExpectAbsentExcludesTheFingerprint(t *testing.T) {
 	handler := newTestServer(t)
 	sessionToken := provisionManagedAccountWithData(t, handler, "managedacct1234")
@@ -68,8 +68,9 @@ func TestServerManagedRecoveryKeyExpectAbsentExcludesTheFingerprint(t *testing.T
 
 	unconditional := recoveryKeyBody(strings.Repeat("e", 16), nil)
 	unconditional["expect_absent"] = false
-	performJSONRequest(t, handler, http.MethodPut, path, unconditional, "test-managed-bridge-token", http.StatusOK)
-	if got := storedRecoveryFingerprint(t, handler, sessionToken); got != strings.Repeat("e", 16) {
-		t.Fatalf("expected expect_absent false to replace unconditionally, got %q", got)
+	response = performJSONRequest(t, handler, http.MethodPut, path, unconditional, "test-managed-bridge-token", http.StatusBadRequest)
+	assertRecoveryKeyError(t, response.Body, "invalid_recovery_package")
+	if got := storedRecoveryFingerprint(t, handler, sessionToken); got != strings.Repeat("c", 16) {
+		t.Fatalf("expected expect_absent false to leave the package, got %q", got)
 	}
 }

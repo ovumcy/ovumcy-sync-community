@@ -64,12 +64,13 @@ func TestServerManagedRecoveryKeyReplacesThePackage(t *testing.T) {
 	devicesBefore := performJSONRequest(t, handler, http.MethodGet, "/sync/devices", nil, sessionToken, http.StatusOK).Body.String()
 	blobBefore := performJSONRequest(t, handler, http.MethodGet, "/sync/blob", nil, sessionToken, http.StatusOK).Body.String()
 	rekey := recoveryKeyBody(strings.Repeat("d", 16), nil)
+	bridgeRekey := expectingRecoveryKeyBody(strings.Repeat("d", 16), strings.Repeat("c", 16))
 
 	performJSONRequest(t, handler, http.MethodPut, "/sync/recovery-key", rekey, sessionToken, http.StatusForbidden)
 
 	for attempt := range 2 {
 		response := performJSONRequest(t, handler, http.MethodPut, managedRecoveryKeyPath("ManagedAcct1234"),
-			rekey, "test-managed-bridge-token", http.StatusOK)
+			bridgeRekey, "test-managed-bridge-token", http.StatusOK)
 		if body := strings.TrimSpace(response.Body.String()); body != `{"status":"recovery_key_replaced"}` {
 			t.Fatalf("unexpected re-key body on call %d: %s", attempt+1, body)
 		}
@@ -98,9 +99,10 @@ func TestServerManagedRecoveryKeyValidatesLikeTheSessionRoute(t *testing.T) {
 	handler := newTestServer(t)
 	sessionToken := provisionManagedAccountWithData(t, handler, "managedacct1234")
 
+	stored := strings.Repeat("c", 16)
 	invalid := []map[string]any{
-		recoveryKeyBody(strings.Repeat("d", 15), nil),
-		recoveryKeyBody("not-hex-not-hex!", nil),
+		expectingRecoveryKeyBody(strings.Repeat("d", 15), stored),
+		expectingRecoveryKeyBody("not-hex-not-hex!", stored),
 	}
 	for _, mutate := range []func(map[string]any){
 		func(body map[string]any) { body["algorithm"] = "aes256gcm" },
@@ -114,7 +116,7 @@ func TestServerManagedRecoveryKeyValidatesLikeTheSessionRoute(t *testing.T) {
 		func(body map[string]any) { body["wrapped_master_key_hex"] = strings.Repeat("b", 64) },
 		func(body map[string]any) { body["wrapped_master_key_hex"] = strings.Repeat("g", 96) },
 	} {
-		body := recoveryKeyBody(strings.Repeat("d", 16), nil)
+		body := expectingRecoveryKeyBody(strings.Repeat("d", 16), stored)
 		mutate(body)
 		invalid = append(invalid, body)
 	}
@@ -137,7 +139,7 @@ func TestServerManagedRecoveryKeyValidatesLikeTheSessionRoute(t *testing.T) {
 	}
 
 	performJSONRequest(t, handler, http.MethodPut, managedRecoveryKeyPath("managedacct1234"),
-		recoveryKeyBody(strings.Repeat("d", 16), map[string]string{"current_password": "x"}),
+		recoveryKeyBody(strings.Repeat("d", 16), map[string]string{"current_password": "x", "expected_phrase_fingerprint_hex": stored}),
 		"test-managed-bridge-token", http.StatusBadRequest)
 
 	if got := storedRecoveryFingerprint(t, handler, sessionToken); got != strings.Repeat("c", 16) {
@@ -155,7 +157,7 @@ func TestServerManagedRecoveryKeyAnswersASelfHostedIDLikeAnAbsentOne(t *testing.
 		recoveryKeyBody(strings.Repeat("c", 16), map[string]string{"current_password": "correct horse battery staple"}),
 		registered.SessionToken, http.StatusOK)
 
-	rekey := recoveryKeyBody(strings.Repeat("d", 16), nil)
+	rekey := expectingRecoveryKeyBody(strings.Repeat("d", 16), strings.Repeat("c", 16))
 	absent := performJSONRequest(t, handler, http.MethodPut, managedRecoveryKeyPath("neverexisted1234"),
 		rekey, "test-managed-bridge-token", http.StatusNotFound)
 	selfHosted := performJSONRequest(t, handler, http.MethodPut, managedRecoveryKeyPath(registered.AccountID),
@@ -176,7 +178,7 @@ func TestServerManagedRecoveryKeyReturnsInternalErrorOnStoreFailure(t *testing.T
 	dropTable(t, dbPath, "recovery_key_packages")
 
 	response := performJSONRequest(t, handler, http.MethodPut, managedRecoveryKeyPath("managedacct1234"),
-		recoveryKeyBody(strings.Repeat("d", 16), nil), "test-managed-bridge-token", http.StatusInternalServerError)
+		expectAbsentRecoveryKeyBody(strings.Repeat("d", 16)), "test-managed-bridge-token", http.StatusInternalServerError)
 	var payload map[string]string
 	decodeResponse(t, response.Body.Bytes(), &payload)
 	if payload["error"] != "internal_error" {
