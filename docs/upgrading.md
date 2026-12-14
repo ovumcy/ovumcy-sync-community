@@ -13,6 +13,9 @@ symmetric — read "Rollback limits" before you start. Background:
 - **ovumcy-managed:** v0.2.0 and later send `as_of` on the bridge lapse and reactivation signals,
   which v0.3.0 refuses and later releases require. Upgrade this server first, and deploy it by
   version or digest.
+- **ovumcy-managed v0.3.0 or newer** is required after v0.4.3: the bridge refuses a session mint
+  without `authorized_at` and a session revoke without `as_of` (`400 invalid_managed_instant`;
+  the revoke still deletes the sessions). v0.3.0 sends both on every call.
 - The release notes of each version open with its own `Compatibility` block
   ([CHANGELOG.md](../CHANGELOG.md)).
 

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Compatibility
+
+- **Requires ovumcy-managed v0.3.0 or newer.** An older managed build may omit `authorized_at` or `as_of` and is then refused.
+
+### Security
+
+- **The managed bridge requires its ordering instants.** `POST /managed/session` without `authorized_at` and `POST /managed/accounts/{account_id}/sessions/revoke` without `as_of` answer `400 invalid_managed_instant`; the mint writes nothing, the revoke still deletes the sessions but stamps nothing. Before, an unstamped revoke ordered no later mint and an unstamped mint skipped the revoke check.
+
 ## [0.4.3] - 2026-12-13
 
 ### Compatibility

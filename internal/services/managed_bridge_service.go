@@ -54,10 +54,12 @@ const ManagedAuthorizationMaxAge = 30 * 24 * time.Hour
 // stamp only moves forward too, so it gets the same bound.
 const maxEntitlementSignalSkew = 5 * time.Minute
 
-// validManagedInstant: absent, or set, not before the epoch and at most
-// maxEntitlementSignalSkew ahead of now.
+// validManagedInstant: present, not before the epoch and at most
+// maxEntitlementSignalSkew ahead of now. An absent instant is refused (SYNC-34):
+// an unstamped revoke would order nothing and an unstamped mint would skip the
+// revoke check.
 func validManagedInstant(instant *time.Time, now time.Time) bool {
-	return instant == nil || !instant.IsZero() && !instant.Before(time.Unix(0, 0)) && !instant.After(now.Add(maxEntitlementSignalSkew))
+	return instant != nil && !instant.IsZero() && !instant.Before(time.Unix(0, 0)) && !instant.After(now.Add(maxEntitlementSignalSkew))
 }
 
 // managedAccountIDPattern is matched on the raw id, before lowercasing:
@@ -91,16 +93,11 @@ func NewManagedBridgeService(store *db.Store, auth *AuthService) *ManagedBridgeS
 	}
 }
 
-// CreateManagedSession is CreateManagedSessionAuthorizedAt with no
-// authorization instant (the v0.4.0 bridge contract).
-func (s *ManagedBridgeService) CreateManagedSession(ctx context.Context, accountID string) (AuthResult, error) {
-	return s.CreateManagedSessionAuthorizedAt(ctx, accountID, nil)
-}
-
 // CreateManagedSessionAuthorizedAt provisions the managed account if needed
-// and mints its session. A non-nil authorizedAt (when ovumcy-managed
-// authorized this sign-in, on its clock) must be later than the account's
-// newest stamped revoke, else ErrManagedAuthorizationRevoked and no session.
+// and mints its session. authorizedAt (when ovumcy-managed authorized this
+// sign-in, on its clock) is required, else ErrInvalidManagedInstant before
+// any write, and must be later than the account's newest stamped revoke,
+// else ErrManagedAuthorizationRevoked and no session.
 func (s *ManagedBridgeService) CreateManagedSessionAuthorizedAt(
 	ctx context.Context,
 	accountID string,
@@ -188,7 +185,7 @@ func (s *ManagedBridgeService) CreateManagedSessionExpecting(
 // orphaned here.
 //
 // The id is matched raw against accounts.id after the same normalization and
-// pattern gate as CreateManagedSession — the "managed:" namespace lives only
+// pattern gate as CreateManagedSessionExpecting— the "managed:" namespace lives only
 // in the login column, never in the id. Only mode=managed accounts are
 // erasable through this path: a self-hosted account whose id matches is left
 // untouched, so the bridge credential can never erase a self-hosted user's
@@ -228,11 +225,11 @@ func (s *ManagedBridgeService) PurgeManagedAccount(
 	return nil
 }
 
-// RevokeManagedAccountSessions deletes every sync session of the managed
+// RevokeManagedAccountSessionsAsOf deletes every sync session of the managed
 // account (POST /managed/accounts/{account_id}/sessions/revoke). The managed
 // service calls it when the account's own credentials change or an operator
 // revokes its sessions, so a sync session minted earlier does not outlive
-// them; the next CreateManagedSession issues a fresh one.
+// them; the next mint issues a fresh one.
 //
 // The id gets the same normalization and pattern gate as PurgeManagedAccount.
 // Only sessions go: the blob, devices, recovery-key package and lapse state
@@ -244,14 +241,11 @@ func (s *ManagedBridgeService) PurgeManagedAccount(
 // delete is scoped to mode='managed' — so the answer never reveals whether a
 // self-hosted account exists, and a repeated call is safe.
 //
-// A non-nil asOf (when ovumcy-managed decided the revoke, on its clock) is
-// stamped on the account in the same transaction and never moves backwards:
-// a mint authorized at or before it is refused even if it arrives later.
-// RevokeManagedAccountSessions is the call without one (v0.4.0).
-func (s *ManagedBridgeService) RevokeManagedAccountSessions(ctx context.Context, accountID string) error {
-	return s.RevokeManagedAccountSessionsAsOf(ctx, accountID, nil)
-}
-
+// asOf (when ovumcy-managed decided the revoke, on its clock) is stamped on
+// the account in the same transaction and never moves backwards: a mint
+// authorized at or before it is refused even if it arrives later. An absent
+// or out-of-bounds asOf still deletes the sessions, stamps nothing and
+// returns ErrInvalidManagedInstant.
 func (s *ManagedBridgeService) RevokeManagedAccountSessionsAsOf(
 	ctx context.Context,
 	accountID string,
@@ -351,7 +345,7 @@ func (s *ManagedBridgeService) ReplaceManagedRecoveryKeyPackage(
 //     period.
 //   - active == true is the only way back from a lapse: it clears the
 //     marker WITHOUT touching premium_active or sessions, so the next
-//     CreateManagedSession restores premium and issues the session.
+//     CreateManagedSessionExpectingrestores premium and issues the session.
 //
 // asOf is required for both. A reactivation must be provably newer than the
 // lapse it undoes, and a lapse ordered by this server's receive time instead
@@ -367,7 +361,7 @@ func (s *ManagedBridgeService) ReplaceManagedRecoveryKeyPackage(
 // For an account this server has never heard of, or one that vanished
 // between the lookup and the write, the call returns nil (the route answers
 // `lapse_recorded`) and stores nothing: no lapse marker is kept, so a later
-// CreateManagedSession for that id is not refused, and the signal takes
+// CreateManagedSessionExpectingfor that id is not refused, and the signal takes
 // effect only if it is sent again once the account exists. PurgeManagedAccount
 // answers an absent account the same way. A self-hosted account whose id matches gets that same
 // nil and is left untouched: the bridge credential must never affect a

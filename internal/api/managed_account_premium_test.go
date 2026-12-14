@@ -311,7 +311,7 @@ func TestServerManagedAccountPremiumRejectsStaleReactivation(t *testing.T) {
 		handler,
 		http.MethodPost,
 		"/managed/session",
-		map[string]string{"account_id": accountID},
+		map[string]string{"account_id": accountID, "authorized_at": authorizedNow()},
 		"test-managed-bridge-token",
 		http.StatusConflict,
 	)
@@ -449,7 +449,7 @@ func TestServerManagedAccountPremiumReactivationThenMintReenablesSync(t *testing
 		handler,
 		http.MethodPost,
 		"/managed/session",
-		map[string]string{"account_id": accountID},
+		map[string]string{"account_id": accountID, "authorized_at": authorizedNow()},
 		"test-managed-bridge-token",
 		http.StatusConflict,
 	)
@@ -474,7 +474,7 @@ func TestServerManagedAccountPremiumReactivationThenMintReenablesSync(t *testing
 		handler,
 		http.MethodPost,
 		"/managed/session",
-		map[string]string{"account_id": accountID},
+		map[string]string{"account_id": accountID, "authorized_at": authorizedNow()},
 		"test-managed-bridge-token",
 		http.StatusOK,
 	)

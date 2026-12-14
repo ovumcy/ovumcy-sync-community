@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -68,7 +69,7 @@ func TestManagedMintAuthorizedBeforeARevokeIsRefusedAfterTheErase(t *testing.T) 
 }
 
 // An authorized_at older than 30 days is refused before any write; one inside
-// the bound mints, and a mint without the field is unaffected.
+// the bound mints.
 func TestManagedMintRefusesAnAuthorizationOlderThanThirtyDays(t *testing.T) {
 	handler := newTestServer(t)
 	const accountID = "managedepoch07"
@@ -83,7 +84,45 @@ func TestManagedMintRefusesAnAuthorizationOlderThanThirtyDays(t *testing.T) {
 		t.Fatalf("error = %q, want invalid_managed_instant", payload["error"])
 	}
 	mintManagedAt(t, handler, accountID, now.Add(-30*24*time.Hour+time.Minute), http.StatusOK)
-	performJSONRequest(t, handler, http.MethodPost, "/managed/session", map[string]string{"account_id": accountID}, bridgeToken, http.StatusOK)
+}
+
+func requireInvalidManagedInstant(t *testing.T, handler http.Handler, path string, body any) {
+	t.Helper()
+	response := performJSONRequest(t, handler, http.MethodPost, path, body, bridgeToken, http.StatusBadRequest)
+	var payload map[string]string
+	decodeResponse(t, response.Body.Bytes(), &payload)
+	if payload["error"] != "invalid_managed_instant" {
+		t.Fatalf("POST %s %v: error = %q, want invalid_managed_instant", path, body, payload["error"])
+	}
+}
+
+// A mint without authorized_at is refused before anything is written: no
+// session, and no managed account row.
+func TestManagedMintWithoutAuthorizedAtIsRefused(t *testing.T) {
+	handler := newTestServer(t)
+	const accountID = "managedepoch08"
+	for _, body := range []any{
+		map[string]string{"account_id": accountID},
+		map[string]any{"account_id": accountID, "authorized_at": nil},
+	} {
+		requireInvalidManagedInstant(t, handler, "/managed/session", body)
+	}
+	performJSONRequest(t, handler, http.MethodPut, managedRecoveryKeyPath(accountID),
+		recoveryKeyBody(strings.Repeat("d", 16), nil), bridgeToken, http.StatusNotFound)
+}
+
+// A revoke without as_of answers 400 but still deletes the sessions, and
+// stores no stamp: an older authorization still mints afterwards.
+func TestManagedRevokeWithoutAsOfStillDeletesSessionsAndStampsNothing(t *testing.T) {
+	handler := newTestServer(t)
+	const accountID = "managedepoch09"
+	authorizedAt := time.Now().UTC().Add(-time.Hour)
+	for _, body := range []any{nil, map[string]any{}, map[string]any{"as_of": nil}} {
+		token := mintManagedAt(t, handler, accountID, authorizedAt, http.StatusOK)
+		requireInvalidManagedInstant(t, handler, sessionsRevokePath(accountID), body)
+		performJSONRequest(t, handler, http.MethodGet, "/auth/session", nil, token, http.StatusUnauthorized)
+	}
+	mintManagedAt(t, handler, accountID, authorizedAt, http.StatusOK)
 }
 
 // A session minted before a stamped revoke is deleted by it.

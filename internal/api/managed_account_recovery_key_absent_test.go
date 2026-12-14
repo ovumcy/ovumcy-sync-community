@@ -19,7 +19,7 @@ func expectAbsentRecoveryKeyBody(fingerprint string) map[string]any {
 func TestServerManagedRecoveryKeyExpectAbsentIsAFirstPut(t *testing.T) {
 	handler := newTestServer(t)
 	sessionResponse := performJSONRequest(t, handler, http.MethodPost, "/managed/session",
-		map[string]string{"account_id": "managedacct1234"}, "test-managed-bridge-token", http.StatusOK)
+		map[string]string{"account_id": "managedacct1234", "authorized_at": authorizedNow()}, "test-managed-bridge-token", http.StatusOK)
 	var session struct {
 		SessionToken string `json:"session_token"`
 	}

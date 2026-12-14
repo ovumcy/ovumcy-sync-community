@@ -6,10 +6,20 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func sessionsRevokePath(accountID string) string {
 	return "/managed/accounts/" + accountID + "/sessions/revoke"
+}
+
+// authorizedNow is the stamp a realistic managed mint carries.
+func authorizedNow() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+
+// revokeBody is a stamped revoke body; the instant sits a second in the past
+// so a mint stamped authorizedNow afterwards is strictly later.
+func revokeBody() map[string]string {
+	return map[string]string{"as_of": time.Now().UTC().Add(-time.Second).Format(time.RFC3339Nano)}
 }
 
 func TestServerRejectsManagedSessionsRevokeWhenDisabled(t *testing.T) {
@@ -62,8 +72,13 @@ func TestServerManagedSessionsRevokeContentTypeGate(t *testing.T) {
 			t.Fatalf("body with Content-Type %q: status %d, want 415", contentType, got)
 		}
 	}
-	if got := send("", ""); got != http.StatusOK {
-		t.Fatalf("bodiless revoke: status %d, want 200", got)
+	stamped := `{"as_of":"` + time.Now().UTC().Add(-time.Second).Format(time.RFC3339Nano) + `"}`
+	if got := send(stamped, "application/json"); got != http.StatusOK {
+		t.Fatalf("stamped JSON revoke: status %d, want 200", got)
+	}
+	// A bodiless call needs no content type but now lacks the required stamp.
+	if got := send("", ""); got != http.StatusBadRequest {
+		t.Fatalf("bodiless revoke: status %d, want 400", got)
 	}
 }
 
@@ -90,7 +105,7 @@ func TestServerManagedSessionsRevokeRevokesSessionsOnlyAndIsSafeToRepeat(t *test
 
 	for attempt := range 2 {
 		response := performJSONRequest(t, handler, http.MethodPost, sessionsRevokePath(accountID),
-			nil, "test-managed-bridge-token", http.StatusOK)
+			revokeBody(), "test-managed-bridge-token", http.StatusOK)
 		if body := strings.TrimSpace(response.Body.String()); body != `{"status":"sessions_revoked"}` {
 			t.Fatalf("call %d: unexpected revoke body %s", attempt+1, body)
 		}
@@ -118,7 +133,7 @@ func TestServerManagedSessionsRevokeRevokesSessionsOnlyAndIsSafeToRepeat(t *test
 		t.Fatalf("expected the encrypted blob kept, got %v", err)
 	}
 	reminted := performJSONRequest(t, handler, http.MethodPost, "/managed/session",
-		map[string]string{"account_id": accountID}, "test-managed-bridge-token", http.StatusOK)
+		map[string]string{"account_id": accountID, "authorized_at": authorizedNow()}, "test-managed-bridge-token", http.StatusOK)
 	var mintPayload struct {
 		SessionToken string `json:"session_token"`
 	}
@@ -134,9 +149,9 @@ func TestServerManagedSessionsRevokeAnswersASelfHostedIDLikeAnAbsentOne(t *testi
 	registered := registerOwner(t, handler)
 
 	absent := performJSONRequest(t, handler, http.MethodPost, sessionsRevokePath("neverexisted1234"),
-		nil, "test-managed-bridge-token", http.StatusOK)
+		revokeBody(), "test-managed-bridge-token", http.StatusOK)
 	selfHosted := performJSONRequest(t, handler, http.MethodPost, sessionsRevokePath(registered.AccountID),
-		nil, "test-managed-bridge-token", http.StatusOK)
+		revokeBody(), "test-managed-bridge-token", http.StatusOK)
 	if absent.Body.String() != selfHosted.Body.String() || absent.Body.String() == "" {
 		t.Fatalf("self-hosted answer %q differs from the absent answer %q", selfHosted.Body.String(), absent.Body.String())
 	}
@@ -150,7 +165,7 @@ func TestServerManagedSessionsRevokeReturnsInternalErrorOnStoreFailure(t *testin
 	dropTable(t, dbPath, "sessions")
 
 	response := performJSONRequest(t, handler, http.MethodPost, sessionsRevokePath("managedacct1234"),
-		nil, "test-managed-bridge-token", http.StatusInternalServerError)
+		revokeBody(), "test-managed-bridge-token", http.StatusInternalServerError)
 	var payload map[string]string
 	decodeResponse(t, response.Body.Bytes(), &payload)
 	if payload["error"] != "internal_error" {

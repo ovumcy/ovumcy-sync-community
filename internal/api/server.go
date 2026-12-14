@@ -1075,9 +1075,9 @@ func (s *Server) handleManagedAccountPurge(writer http.ResponseWriter, request *
 // {account_id}/sessions/revoke: it deletes every sync session of the managed
 // account, so one minted before a managed credential change or operator
 // revoke stops authenticating. Gated by withManagedBridge like the
-// other bridge routes, it takes an optional {"as_of"} body (absent = the
-// v0.4.0 unstamped revoke) and relays the path id to
-// ManagedBridgeService.RevokeManagedAccountSessions, which owns
+// other bridge routes, it takes an {"as_of"} body (absent, the service still
+// deletes the sessions and answers invalid_managed_instant) and relays the
+// path id to ManagedBridgeService.RevokeManagedAccountSessionsAsOf, which owns
 // normalization, the managed-mode scope and idempotency: an unknown account,
 // one with no sessions and a self-hosted account whose id matches all answer
 // the same success, so a repeat is safe and nothing about a self-hosted
@@ -2171,7 +2171,7 @@ type totpChallengeRequest struct {
 	Code        string `json:"code"`
 }
 
-// managedSessionRequest: AuthorizedAt (optional, RFC 3339) is when the
+// managedSessionRequest: AuthorizedAt (required, RFC 3339) is when the
 // managed service authorized this sign-in. ExpectedPhraseFingerprintHex
 // (optional) is the account's current recovery-phrase fingerprint as
 // ovumcy-managed last saw it; it binds the minted session's first package.
@@ -2181,8 +2181,8 @@ type managedSessionRequest struct {
 	ExpectedPhraseFingerprintHex *string    `json:"expected_phrase_fingerprint_hex"`
 }
 
-// managedSessionsRevokeRequest is the optional POST /managed/accounts/
-// {account_id}/sessions/revoke body; AsOf (RFC 3339) is when the managed
+// managedSessionsRevokeRequest is the POST /managed/accounts/
+// {account_id}/sessions/revoke body; AsOf (required, RFC 3339) is when the managed
 // service decided the revoke.
 type managedSessionsRevokeRequest struct {
 	AsOf *time.Time `json:"as_of"`
