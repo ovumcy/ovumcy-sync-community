@@ -316,19 +316,19 @@ func (s *ManagedBridgeService) ReplaceManagedRecoveryKeyPackage(
 		// retired phrase back. Refused before any store call.
 		return ErrInvalidRecoveryPackage
 	}
+	var normalized string
 	if expectedFingerprint != nil {
-		normalized := strings.TrimSpace(strings.ToLower(*expectedFingerprint))
+		normalized = strings.TrimSpace(strings.ToLower(*expectedFingerprint))
 		if len(normalized) != 16 || !lowercaseHexPattern.MatchString(normalized) {
 			return ErrInvalidRecoveryPackage
 		}
-		expectedFingerprint = &normalized
 	}
 	recoveryKeyPackage.UpdatedAt = s.now().UTC()
 
 	if expectAbsent {
 		err = s.store.InsertManagedRecoveryKeyPackageIfAbsent(ctx, recoveryKeyPackage)
 	} else {
-		err = s.store.ReplaceManagedRecoveryKeyPackageExpecting(ctx, recoveryKeyPackage, expectedFingerprint)
+		err = s.store.ReplaceManagedRecoveryKeyPackageExpecting(ctx, recoveryKeyPackage, normalized)
 	}
 	switch {
 	case errors.Is(err, db.ErrNotFound):
