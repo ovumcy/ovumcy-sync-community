@@ -7,9 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-15
+
+### Compatibility
+
+- **Requires ovumcy-managed v0.3.0 or newer**, as v0.4.6 does; managed v0.3.0 already sends exact keys and `RFC3339Nano` UTC instants.
+- **No schema change.** `migrate` has nothing to apply over v0.4.3, so an image-only rollback to v0.4.6, v0.4.5 or v0.4.3 stays possible.
+- **An upgrade from v0.4.5 also takes the v0.4.6 change**: the managed re-key requires a precondition.
+
 ### Security
 
-- **The managed bridge decodes strictly.** Bridge instants (`authorized_at`, both `as_of`) must be strict RFC 3339: a comma decimal separator, an empty fraction or a lower-case `t`/`z` answers `400 invalid_json`. Bridge bodies match keys exactly: a case-folded (`AS_OF`) or repeated key answers `400 invalid_json`. On the revoke route either failure still deletes the sessions unstamped. ovumcy-managed v0.3.0 already sends exact keys and `RFC3339Nano` UTC.
+- **The managed bridge decodes strictly.** Bridge instants (`authorized_at`, both `as_of`) must be strict RFC 3339: a comma decimal separator, an empty fraction, a lower-case `t`/`z` or a 24-hour offset answers `400 invalid_json`. Bridge bodies match keys exactly: a case-folded (`AS_OF`) or repeated key answers `400 invalid_json`. On the revoke route either failure still deletes the sessions unstamped. ovumcy-managed v0.3.0 already sends exact keys and `RFC3339Nano` UTC.
 - **An explicit non-JSON content type on a `/managed/` route answers `415` even with an empty body.** Before, an empty `text/plain` revoke skipped the gate and deleted the sessions. The gate still runs ahead of the bridge-token check.
 
 ### Fixed
@@ -405,7 +413,8 @@ A major auth, security-hardening, and supply-chain release since `v0.2.0`: optio
 - Initial public release of `ovumcy-sync-community` — the encrypted sync community server: account registration and sign-in, hashed bearer sessions, device registration, a community capability document, wrapped recovery-key package storage, and encrypted blob upload/download.
 - Public repository community metadata, split CI checks for branch protection, and an explicit browser-sync CORS origin allowlist.
 
-[Unreleased]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.4.6...HEAD
+[Unreleased]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.4.7...HEAD
+[0.4.7]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.4.6...v0.4.7
 [0.4.6]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.4.3...v0.4.4
