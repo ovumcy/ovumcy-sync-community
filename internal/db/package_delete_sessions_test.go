@@ -25,9 +25,13 @@ func TestEveryPackageDeleteAlsoDeletesSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list sources: %v", err)
 	}
-	removal := regexp.MustCompile(`(?is)(DELETE\s+FROM|REPLACE\s+INTO|INSERT\s+OR\s+REPLACE\s+INTO)\s+recovery_key_packages\b`)
+	migrations, err := filepath.Glob(filepath.Join("migrations", "*.sql"))
+	if err != nil {
+		t.Fatalf("list migrations: %v", err)
+	}
+	removal := regexp.MustCompile(`(?is)(DELETE\s+FROM|REPLACE\s+INTO|INSERT\s+OR\s+REPLACE\s+INTO)\s+(main\.)?["'\x60\[]?recovery_key_packages\b|CREATE\s+TABLE[^;]*recovery_key_packages[^;]*ON\s+CONFLICT\s+REPLACE`)
 	quotedName := 0
-	for _, source := range sources {
+	for _, source := range append(sources, migrations...) {
 		if strings.HasSuffix(source, "_test.go") {
 			continue
 		}
@@ -38,7 +42,9 @@ func TestEveryPackageDeleteAlsoDeletesSessions(t *testing.T) {
 		if match := removal.Find(body); match != nil {
 			t.Errorf("%s removes package rows directly (%q): delete them through deleteAccountChildRows so sessions go too", source, match)
 		}
-		quotedName += strings.Count(string(body), `"recovery_key_packages"`)
+		if strings.HasSuffix(source, ".go") {
+			quotedName += strings.Count(string(body), `"recovery_key_packages"`)
+		}
 	}
 	if quotedName != 1 {
 		t.Errorf("the quoted table name appears %d times outside tests; only the accountChildTables entry may name it for a computed statement", quotedName)
