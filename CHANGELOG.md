@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-15
+
+### Compatibility
+
+- **Requires ovumcy-managed v0.3.0 or newer**, as v0.4.5 does; managed forwards the app's precondition from v0.3.0 on.
+- **No schema change.** `migrate` has nothing to apply over v0.4.3, so an image-only rollback to v0.4.5 or v0.4.3 stays possible.
+
 ### Changed
 
 - **Bridge-contract change: the managed re-key requires a precondition.** `PUT /managed/accounts/{account_id}/recovery-key` now needs exactly one of `expected_phrase_fingerprint_hex` or `expect_absent: true`; a body with neither (omitted, null, or `expect_absent` false) answers `400 invalid_recovery_package` before any store call and writes nothing, so a re-sent older rotation can no longer replace the package unconditionally. Both together stay `400 invalid_recovery_package`. The key is the existing one on purpose: ovumcy-managed v0.3.0 already maps it to its own `400 invalid_recovery_package`. ovumcy-managed ≥ v0.3.0 sends a precondition whenever the app does; the current app always does.
@@ -389,7 +396,8 @@ A major auth, security-hardening, and supply-chain release since `v0.2.0`: optio
 - Initial public release of `ovumcy-sync-community` — the encrypted sync community server: account registration and sign-in, hashed bearer sessions, device registration, a community capability document, wrapped recovery-key package storage, and encrypted blob upload/download.
 - Public repository community metadata, split CI checks for branch protection, and an explicit browser-sync CORS origin allowlist.
 
-[Unreleased]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.4.5...HEAD
+[Unreleased]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.4.6...HEAD
+[0.4.6]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/ovumcy/ovumcy-sync-community/compare/v0.4.2...v0.4.3
