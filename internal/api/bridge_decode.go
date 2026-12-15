@@ -94,9 +94,11 @@ func hasExactKeys(raw []byte, allowed map[string]struct{}) bool {
 			return false
 		}
 		key, ok := token.(string)
+		// codecov:ignore:start Decoder.Token yields only a string or an error in key position.
 		if !ok {
 			return false
 		}
+		// codecov:ignore:end
 		if _, known := allowed[key]; !known {
 			return false
 		}

@@ -215,3 +215,25 @@ func TestManagedRevokeWithAMalformedBodyOnAStoreFailureIsInternalError(t *testin
 		`{"as_of":"garbage"}`, "application/json", bridgeToken)
 	requireErrorKey(t, recorder, http.StatusInternalServerError, "internal_error", "malformed body, store failure")
 }
+
+// A strictly shaped instant that names no real calendar time is still refused.
+func TestBridgeInstantRefusesAnImpossibleDate(t *testing.T) {
+	for _, text := range []string{`"2026-13-01T00:00:00Z"`, `"2026-02-30T00:00:00Z"`, `"2026-01-01T24:00:00Z"`} {
+		var instant bridgeInstant
+		if err := instant.UnmarshalJSON([]byte(text)); err == nil {
+			t.Fatalf("%s: accepted as %v", text, instant.Time)
+		}
+	}
+}
+
+func TestHasExactKeysRefusesMalformedObjects(t *testing.T) {
+	allowed := map[string]struct{}{"as_of": {}}
+	for _, raw := range []string{`}`, `x`, `{1:2}`, `{"as_of"`, `{"as_of":}`} {
+		if hasExactKeys([]byte(raw), allowed) {
+			t.Fatalf("%q: accepted", raw)
+		}
+	}
+	if !hasExactKeys([]byte(`[1]`), allowed) {
+		t.Fatal("a non-object body must pass to the full decode")
+	}
+}
