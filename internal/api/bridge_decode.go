@@ -1,0 +1,124 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"reflect"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// strictRFC3339 is RFC 3339 as ovumcy-managed emits it. Go's parser alone also
+// takes a comma decimal separator and an empty fraction.
+var strictRFC3339 = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$`)
+
+var errNonStrictInstant = errors.New("instant is not strict RFC 3339")
+
+// bridgeInstant is a managed-bridge instant; JSON null leaves it unset.
+type bridgeInstant struct{ time.Time }
+
+func (b *bridgeInstant) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return nil
+	}
+	var text string
+	if err := json.Unmarshal(data, &text); err != nil {
+		return err
+	}
+	if !strictRFC3339.MatchString(text) {
+		return errNonStrictInstant
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, text)
+	if err != nil {
+		return err
+	}
+	b.Time = parsed
+	return nil
+}
+
+func (b *bridgeInstant) timePtr() *time.Time {
+	if b == nil {
+		return nil
+	}
+	return &b.Time
+}
+
+// decodeBridgeJSON is decodeJSON for a managed-bridge body, held to exact keys.
+func decodeBridgeJSON(writer http.ResponseWriter, request *http.Request, target any, maxBytes int64) bool {
+	if !readBridgeJSONBody(writer, request, target, maxBytes, false) {
+		writeError(writer, http.StatusBadRequest, "invalid_json")
+		return false
+	}
+	return true
+}
+
+// readBridgeJSONBody reads a bridge body whose object keys must match the
+// target's json tags exactly, each at most once: encoding/json alone folds
+// case and keeps the last of repeated keys. An empty body is accepted only
+// when optional. On false, target must not be used.
+func readBridgeJSONBody(writer http.ResponseWriter, request *http.Request, target any, maxBytes int64, optional bool) bool {
+	raw, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, maxBytes))
+	_ = request.Body.Close()
+	if err != nil {
+		return false
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return optional
+	}
+	if !hasExactKeys(raw, jsonFieldNames(target)) {
+		return false
+	}
+	request.Body = io.NopCloser(bytes.NewReader(raw))
+	return readJSONBody(writer, request, target, maxBytes)
+}
+
+// hasExactKeys reports a top-level object whose keys are all in allowed and
+// none repeated. A body that is not an object passes: the full decode judges it.
+func hasExactKeys(raw []byte, allowed map[string]struct{}) bool {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	token, err := decoder.Token()
+	if err != nil {
+		return false
+	}
+	if delim, ok := token.(json.Delim); !ok || delim != '{' {
+		return true
+	}
+	seen := make(map[string]struct{}, len(allowed))
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return false
+		}
+		key, ok := token.(string)
+		if !ok {
+			return false
+		}
+		if _, known := allowed[key]; !known {
+			return false
+		}
+		if _, repeated := seen[key]; repeated {
+			return false
+		}
+		seen[key] = struct{}{}
+		if err := decoder.Decode(&json.RawMessage{}); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func jsonFieldNames(target any) map[string]struct{} {
+	structType := reflect.TypeOf(target).Elem()
+	names := make(map[string]struct{}, structType.NumField())
+	for index := range structType.NumField() {
+		name, _, _ := strings.Cut(structType.Field(index).Tag.Get("json"), ",")
+		if name != "" && name != "-" {
+			names[name] = struct{}{}
+		}
+	}
+	return names
+}

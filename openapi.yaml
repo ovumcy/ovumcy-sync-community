@@ -40,10 +40,16 @@ info:
     `PUT /sync/blob`, which allows base64(`MAX_BLOB_BYTES`) plus 8 KiB. A body
     over its cap, malformed JSON, an unknown field, an empty body or data after
     the first JSON value all answer `400 invalid_json` (the `InvalidJSON`
-    response, listed on each body-taking operation). A request with a body
-    that is not declared `Content-Type: application/json` answers
-    `415 unsupported_media_type` on any route, including routes that read no
-    body, before any rate limiter.
+    response, listed on each body-taking operation); the one exception is
+    `POST /managed/accounts/{account_id}/sessions/revoke`, where an empty body
+    answers `400 invalid_managed_instant`. Managed-bridge bodies are also held
+    to exact keys (a case-folded or repeated key is `400 invalid_json`) and
+    their instants to strict RFC 3339 (`T` and `Z` upper-case, a `.` before
+    any fraction). A request with a body that is not declared
+    `Content-Type: application/json` answers `415 unsupported_media_type` on
+    any route, including routes that read no body, before any rate limiter; on
+    a `/managed/` route an explicit non-JSON type answers 415 even with no
+    body.
 
     `PUT /sync/blob`, `GET /sync/blob` and `PUT /sync/rekey` share a server-wide limit of 4
     transfers in progress. A further transfer waits for a free slot before its
@@ -1327,16 +1333,21 @@ paths:
         delete is scoped to `mode=managed` accounts. An account that does not
         exist, a managed account with no sessions, and a self-hosted account
         whose id matches all answer the same `200 {"status":"sessions_revoked"}`
-        and change nothing, so the answer never reveals whether a self-hosted
+        and delete nothing, so the answer never reveals whether a self-hosted
         account exists and the call is safe to repeat; retrying after a
-        dropped response is the managed caller's side.
+        dropped response is the managed caller's side. For an id with no
+        account yet, a stamped `as_of` is kept as a tombstone, so the mint that
+        later creates the account answers 409 `managed_authorization_revoked`
+        when its `authorized_at` is at or before it.
 
         The body is required: it must declare `Content-Type: application/json`
         (415 otherwise, as on every route) and be `ManagedSessionsRevokeRequest`.
         An absent or empty body still deletes the sessions but stamps nothing
         and answers 400 `invalid_managed_instant`; a body that fails to decode
-        also deletes them unstamped and answers 400 `invalid_json`. A 415
-        comes before the bearer check and deletes nothing.
+        also deletes them unstamped and answers 400 `invalid_json` (a
+        non-strict `as_of`, a case-folded or repeated key included). A 415,
+        with or without a body, comes before the bearer check and deletes
+        nothing.
       security:
         - managedBridgeAuth: []
       requestBody:
