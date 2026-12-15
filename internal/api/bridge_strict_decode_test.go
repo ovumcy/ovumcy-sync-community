@@ -78,7 +78,7 @@ func TestNonBridgeBodilessRequestKeepsTheContentTypeExemption(t *testing.T) {
 // contract does not: a comma decimal separator, or an empty fraction.
 func strictInstantCases(at time.Time) []string {
 	base := at.UTC().Format("2006-01-02T15:04:05")
-	return []string{base + ",5Z", base + ".Z", base + "z", strings.Replace(base, "T", "t", 1) + "Z"}
+	return []string{base + ",5Z", base + ".Z", base + "z", strings.Replace(base, "T", "t", 1) + "Z", base + "+24:00"}
 }
 
 // G6: a mint whose authorized_at is not strict RFC 3339 is refused before any

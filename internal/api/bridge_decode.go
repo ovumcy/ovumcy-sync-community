@@ -14,7 +14,7 @@ import (
 
 // strictRFC3339 is RFC 3339 as ovumcy-managed emits it. Go's parser alone also
 // takes a comma decimal separator and an empty fraction.
-var strictRFC3339 = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$`)
+var strictRFC3339 = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$`)
 
 var errNonStrictInstant = errors.New("instant is not strict RFC 3339")
 
