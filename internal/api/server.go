@@ -258,7 +258,11 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	// refuses.
 	// The type is checked first so a JSON request is never peeked: the peek
 	// would wait on the client ahead of the limiters.
-	if !isJSONMediaType(request.Header.Get("Content-Type")) && requestHasBody(request) {
+	// A bridge route also refuses an explicit non-JSON type on an empty body:
+	// a bodiless revoke still deletes, and only managed calls the bridge.
+	contentType := request.Header.Get("Content-Type")
+	if !isJSONMediaType(contentType) &&
+		((contentType != "" && strings.HasPrefix(request.URL.Path, "/managed/")) || requestHasBody(request)) {
 		writeError(writer, http.StatusUnsupportedMediaType, "unsupported_media_type")
 		return
 	}
@@ -1023,11 +1027,11 @@ func (s *Server) settleStepUpAttempt(slot security.Reservation, err error) {
 
 func (s *Server) handleManagedSession(writer http.ResponseWriter, request *http.Request) {
 	var payload managedSessionRequest
-	if !decodeJSON(writer, request, &payload, 4<<10) {
+	if !decodeBridgeJSON(writer, request, &payload, 4<<10) {
 		return
 	}
 
-	result, err := s.managedBridge.CreateManagedSessionExpecting(request.Context(), payload.AccountID, payload.AuthorizedAt, payload.ExpectedPhraseFingerprintHex)
+	result, err := s.managedBridge.CreateManagedSessionExpecting(request.Context(), payload.AccountID, payload.AuthorizedAt.timePtr(), payload.ExpectedPhraseFingerprintHex)
 	if err != nil {
 		switch {
 		case errors.Is(err, services.ErrInvalidManagedAccount):
@@ -1085,8 +1089,8 @@ func (s *Server) handleManagedAccountPurge(writer http.ResponseWriter, request *
 // account leaks.
 func (s *Server) handleManagedAccountSessionsRevoke(writer http.ResponseWriter, request *http.Request) {
 	var payload managedSessionsRevokeRequest
-	decoded := readOptionalJSONBody(writer, request, &payload, 4<<10)
-	asOf := payload.AsOf
+	decoded := readBridgeJSONBody(writer, request, &payload, 4<<10, true)
+	asOf := payload.AsOf.timePtr()
 	if !decoded {
 		asOf = nil
 	}
@@ -1121,7 +1125,7 @@ func (s *Server) handleManagedAccountSessionsRevoke(writer http.ResponseWriter, 
 // status only: the package is ciphertext the caller already holds.
 func (s *Server) handleManagedAccountRecoveryKey(writer http.ResponseWriter, request *http.Request) {
 	var payload managedRecoveryKeyPackageRequest
-	if !decodeJSON(writer, request, &payload, 8<<10) {
+	if !decodeBridgeJSON(writer, request, &payload, 8<<10) {
 		return
 	}
 
@@ -1167,7 +1171,7 @@ func (s *Server) handleManagedAccountRecoveryKey(writer http.ResponseWriter, req
 // the bridge.
 func (s *Server) handleManagedAccountPremium(writer http.ResponseWriter, request *http.Request) {
 	var payload managedAccountPremiumRequest
-	if !decodeJSON(writer, request, &payload, 4<<10) {
+	if !decodeBridgeJSON(writer, request, &payload, 4<<10) {
 		return
 	}
 	if payload.Active == nil {
@@ -1176,7 +1180,7 @@ func (s *Server) handleManagedAccountPremium(writer http.ResponseWriter, request
 	}
 	active := *payload.Active
 
-	err := s.managedBridge.SetAccountLapseSignal(request.Context(), request.PathValue("account_id"), active, payload.AsOf)
+	err := s.managedBridge.SetAccountLapseSignal(request.Context(), request.PathValue("account_id"), active, payload.AsOf.Time)
 	if err != nil {
 		switch {
 		case errors.Is(err, services.ErrInvalidManagedAccount):
@@ -2198,15 +2202,15 @@ type totpChallengeRequest struct {
 // ovumcy-managed last saw it; it binds the minted session's first package.
 type managedSessionRequest struct {
 	AccountID                    string     `json:"account_id"`
-	AuthorizedAt                 *time.Time `json:"authorized_at"`
-	ExpectedPhraseFingerprintHex *string    `json:"expected_phrase_fingerprint_hex"`
+	AuthorizedAt                 *bridgeInstant `json:"authorized_at"`
+	ExpectedPhraseFingerprintHex *string        `json:"expected_phrase_fingerprint_hex"`
 }
 
 // managedSessionsRevokeRequest is the POST /managed/accounts/
 // {account_id}/sessions/revoke body; AsOf (required, RFC 3339) is when the managed
 // service decided the revoke.
 type managedSessionsRevokeRequest struct {
-	AsOf *time.Time `json:"as_of"`
+	AsOf *bridgeInstant `json:"as_of"`
 }
 
 // managedAccountPremiumRequest is the POST /managed/accounts/{account_id}
@@ -2216,8 +2220,8 @@ type managedSessionsRevokeRequest struct {
 // instant (RFC 3339), required for both; the zero value means omitted and is
 // refused.
 type managedAccountPremiumRequest struct {
-	Active *bool     `json:"active"`
-	AsOf   time.Time `json:"as_of"`
+	Active *bool         `json:"active"`
+	AsOf   bridgeInstant `json:"as_of"`
 }
 
 type deviceRequest struct {

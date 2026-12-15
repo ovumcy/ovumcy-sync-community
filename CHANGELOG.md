@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **The managed bridge decodes strictly.** Bridge instants (`authorized_at`, both `as_of`) must be strict RFC 3339: a comma decimal separator, an empty fraction or a lower-case `t`/`z` answers `400 invalid_json`. Bridge bodies match keys exactly: a case-folded (`AS_OF`) or repeated key answers `400 invalid_json`. On the revoke route either failure still deletes the sessions unstamped. ovumcy-managed v0.3.0 already sends exact keys and `RFC3339Nano` UTC.
+- **An explicit non-JSON content type on a `/managed/` route answers `415` even with an empty body.** Before, an empty `text/plain` revoke skipped the gate and deleted the sessions. The gate still runs ahead of the bridge-token check.
+
 ## [0.4.6] - 2026-12-15
 
 ### Compatibility
@@ -27,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **A malformed managed revoke no longer leaves sessions live.** `POST /managed/accounts/{account_id}/sessions/revoke` with a body that fails to decode (a non-RFC 3339 `as_of`, an unknown field, an oversize body) now deletes the sessions unstamped before answering `400 invalid_json`; before, it answered without deleting.
+- **A malformed managed revoke no longer leaves sessions live.** `POST /managed/accounts/{account_id}/sessions/revoke` with a body that fails to decode (a non-RFC 3339 `as_of`, an unknown field, trailing data, an oversize body) now deletes the sessions unstamped before answering `400 invalid_json`; before, it answered without deleting.
 
 ## [0.4.4] - 2026-12-14
 
