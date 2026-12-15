@@ -95,7 +95,7 @@ func assertEraseKeepsNewestStamp(t *testing.T, tc accountErase, tombstoneNewer b
 		t.Fatalf("recreate managed account: %v", err)
 	}
 	mint := func(id string, authorizedAt time.Time) error {
-		return store.CreateSessionForUnlapsedManagedAccount(ctx, models.Session{
+		return store.mintManagedSession(ctx, models.Session{
 			ID: id, AccountID: accountID, TokenHash: id + "-hash",
 			CreatedAt: now, LastSeenAt: now, ExpiresAt: now.Add(time.Hour),
 		}, 10, &authorizedAt)

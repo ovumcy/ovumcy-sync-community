@@ -16,7 +16,7 @@ func TestManagedMintWithAuthorizedAtOnAMissingAccountIsNotFound(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
 
-	err := store.CreateSessionForUnlapsedManagedAccount(ctx, models.Session{
+	err := store.mintManagedSession(ctx, models.Session{
 		ID:         "missing-stamp-session",
 		AccountID:  "managed-missing-stamp",
 		TokenHash:  "missing-stamp-token",

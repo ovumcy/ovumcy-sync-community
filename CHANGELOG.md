@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The managed bridge decodes strictly.** Bridge instants (`authorized_at`, both `as_of`) must be strict RFC 3339: a comma decimal separator, an empty fraction or a lower-case `t`/`z` answers `400 invalid_json`. Bridge bodies match keys exactly: a case-folded (`AS_OF`) or repeated key answers `400 invalid_json`. On the revoke route either failure still deletes the sessions unstamped. ovumcy-managed v0.3.0 already sends exact keys and `RFC3339Nano` UTC.
 - **An explicit non-JSON content type on a `/managed/` route answers `415` even with an empty body.** Before, an empty `text/plain` revoke skipped the gate and deleted the sessions. The gate still runs ahead of the bridge-token check.
 
+### Fixed
+
+- **A managed mint no longer answers 500 with its session already committed.** `POST /managed/session` read the stored package fingerprint after the mint's commit; a store failure there left a live session whose token nobody held, and the retry counted it against the session cap. The read now runs in the mint's transaction, so a failure issues no session.
+
 ## [0.4.6] - 2026-12-15
 
 ### Compatibility

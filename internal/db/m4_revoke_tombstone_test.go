@@ -40,7 +40,7 @@ func TestRevokeBeforeTheAccountExistsStillOrdersTheFirstMint(t *testing.T) {
 		t.Fatalf("create managed account: %v", err)
 	}
 	mint := func(id string, authorizedAt *time.Time) error {
-		return store.CreateSessionForUnlapsedManagedAccount(ctx, models.Session{
+		return store.mintManagedSession(ctx, models.Session{
 			ID:         id,
 			AccountID:  accountID,
 			TokenHash:  id + "-hash",

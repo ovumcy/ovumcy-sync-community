@@ -751,7 +751,8 @@ func (s *AuthService) createSessionForUnlapsedManagedAccount(
 		return AuthResult{}, err // codecov:ignore -- newSession fails only on a crypto-primitive error that cannot occur in practice (see its own codecov:ignore annotations).
 	}
 	session.ExpectedPhraseFingerprintHex = expectedFingerprint
-	if err := s.store.CreateSessionForUnlapsedManagedAccount(ctx, session, s.maxSessions, authorizedAt); err != nil {
+	storedFingerprint, err := s.store.CreateSessionForUnlapsedManagedAccount(ctx, session, s.maxSessions, authorizedAt)
+	if err != nil {
 		if errors.Is(err, db.ErrManagedAuthorizationRevoked) {
 			return AuthResult{}, ErrManagedAuthorizationRevoked
 		}
@@ -760,6 +761,7 @@ func (s *AuthService) createSessionForUnlapsedManagedAccount(
 		}
 		return AuthResult{}, err
 	}
+	result.PhraseFingerprintHex = storedFingerprint
 	return result, nil
 }
 
