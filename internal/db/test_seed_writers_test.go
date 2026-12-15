@@ -23,6 +23,13 @@ func (s *Store) UpsertRecoveryKeyPackage(
 	return upsertRecoveryKeyPackage(ctx, s.db, recoveryKeyPackage)
 }
 
+// mintManagedSession is CreateSessionForUnlapsedManagedAccount for tests that
+// do not read the stored fingerprint.
+func (s *Store) mintManagedSession(ctx context.Context, session models.Session, maxSessions int, authorizedAt *time.Time) error {
+	_, err := s.CreateSessionForUnlapsedManagedAccount(ctx, session, maxSessions, authorizedAt)
+	return err
+}
+
 // ReserveTOTPAttempt takes one slot of the account's failed-TOTP budget in a
 // single upsert: a window that started at or before now-window (or in the
 // future, after a clock step back) restarts at now with the count at 1;

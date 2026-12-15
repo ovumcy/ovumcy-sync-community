@@ -161,18 +161,7 @@ func (s *ManagedBridgeService) CreateManagedSessionExpecting(
 		return AuthResult{}, err // codecov:ignore -- UpsertManagedAccount's generic ExecContext-error branch needs the accounts table gone or otherwise faulted, but the FindAccountByID lookup just above already touches accounts as this function's first store call, so isolating a second, later accounts-table failure needs a fake driver (same same-table-multi-step limitation as the RowsAffected/COMMIT deviations in internal/db/fault_injection_test.go).
 	}
 
-	result, err := s.auth.createSessionForUnlapsedManagedAccount(ctx, accountID, authorizedAt, expected)
-	if err != nil {
-		return AuthResult{}, err
-	}
-	stored, err := s.store.GetRecoveryKeyPackage(ctx, accountID)
-	switch {
-	case err == nil:
-		result.PhraseFingerprintHex = &stored.PhraseFingerprintHex
-	case !errors.Is(err, db.ErrNotFound):
-		return AuthResult{}, err // codecov:ignore -- a read on the store that just committed the mint; only a driver fault fails it.
-	}
-	return result, nil
+	return s.auth.createSessionForUnlapsedManagedAccount(ctx, accountID, authorizedAt, expected)
 }
 
 // PurgeManagedAccount permanently erases the managed account and every row

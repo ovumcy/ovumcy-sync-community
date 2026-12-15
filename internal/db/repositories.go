@@ -1076,13 +1076,17 @@ func (s *Store) mintCappedSession(
 // left by a revoke that arrived before the account existed), else
 // ErrManagedAuthorizationRevoked: a revoke that commits first refuses a mint
 // it outranks, one that commits after deletes the session. The account's
-// oldest sessions past maxSessions are revoked in the same transaction.
-func (s *Store) CreateSessionForUnlapsedManagedAccount(ctx context.Context, session models.Session, maxSessions int, authorizedAt *time.Time) error {
+// oldest sessions past maxSessions are revoked in the same transaction. It
+// returns the account's stored package fingerprint (nil when none), read in
+// that transaction too: a read after the commit could fail with the session
+// already live and its token never handed out.
+func (s *Store) CreateSessionForUnlapsedManagedAccount(ctx context.Context, session models.Session, maxSessions int, authorizedAt *time.Time) (*string, error) {
 	var authorizedAtNanos any
 	if authorizedAt != nil {
 		authorizedAtNanos = authorizedAt.UnixNano()
 	}
-	return s.mintCappedSession(ctx, "insert session for unlapsed managed account", session, maxSessions, func(tx *sql.Tx) error {
+	var storedFingerprint *string
+	err := s.mintCappedSession(ctx, "insert session for unlapsed managed account", session, maxSessions, func(tx *sql.Tx) error {
 		var expectedFingerprint any
 		if session.ExpectedPhraseFingerprintHex != "" {
 			expectedFingerprint = session.ExpectedPhraseFingerprintHex
@@ -1108,8 +1112,25 @@ func (s *Store) CreateSessionForUnlapsedManagedAccount(ctx context.Context, sess
 		if errors.Is(err, ErrNotFound) && authorizedAt != nil {
 			return classifyRefusedManagedMint(ctx, tx, session.AccountID, authorizedAt.UnixNano())
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		var fingerprint string
+		err = tx.QueryRowContext(ctx,
+			`SELECT phrase_fingerprint_hex FROM recovery_key_packages WHERE account_id = ?`, session.AccountID,
+		).Scan(&fingerprint)
+		switch {
+		case err == nil:
+			storedFingerprint = &fingerprint
+		case !errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("read stored package fingerprint: %w", err)
+		}
+		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return storedFingerprint, nil
 }
 
 // revokedAsOfSQL is the newest stamped revoke for the accounts row in scope:
