@@ -189,6 +189,11 @@ paths:
         (recommended once the server's own account exists); the route then
         answers `403 registration_disabled` before reading the body, without
         hashing a password or spending a rate-limit slot.
+
+        A client address that has been refused as taken-login 4 ×
+        `AUTH_RATE_LIMIT_COUNT` times within 24 hours (20 at the default)
+        answers 429 `rate_limited` to further registrations until that
+        24-hour window ends; successful and malformed registrations do not count.
       security: []
       requestBody:
         required: true
@@ -252,13 +257,22 @@ paths:
         password (401 `invalid_credentials`, no 429, no `Retry-After`) for
         the right password, a wrong one and an unknown login alike, for at
         most one window.
+
+        Failed logins for one login share a budget of `AUTH_RATE_LIMIT_COUNT`
+        per `AUTH_RATE_LIMIT_WINDOW` across all addresses. When it is spent, a
+        request without `device_id` answers 429 as before. A request that
+        names a `device_id` still proceeds, charged to its own budget keyed on
+        the login and that device, and succeeds only when the password is right
+        and the device is attached to the account; any other outcome, a right
+        password from an unattached device included, is the same 401
+        `invalid_credentials` as a wrong password.
       security: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CredentialsRequest"
+              $ref: "#/components/schemas/LoginRequest"
       responses:
         "200":
           description: Login succeeded — either a session, or a pending TOTP challenge.
@@ -2241,6 +2255,24 @@ components:
       required: [login, password]
       additionalProperties: false
 
+    LoginRequest:
+      type: object
+      description: Login request body. `device_id` is optional and additive; clients that omit it behave as before.
+      properties:
+        login:
+          type: string
+          maxLength: 254
+          description: Normalized (lowercased, trimmed) server-side.
+        password:
+          type: string
+          format: password
+        device_id:
+          type: string
+          maxLength: 128
+          description: An id of a device already attached to the account (`POST /sync/devices`). Only consulted when the login's failed-attempt budget is spent; advertised as `login_device_id` in the capability document.
+      required: [login, password]
+      additionalProperties: false
+
     ChangePasswordRequest:
       type: object
       properties:
@@ -2549,6 +2581,9 @@ components:
         blob_create_if_absent:
           type: boolean
           description: True when `PUT /sync/blob` accepts `expected_generation` 0 (write only while no blob is stored). Absent on older servers, which answer `400 invalid_blob` to it; clients then omit the field on a first write.
+        login_device_id:
+          type: boolean
+          description: True when `POST /auth/login` accepts the optional `device_id`. Absent on older servers, which answer `400 invalid_json` to it; clients then omit the field.
       required:
         - mode
         - sync_enabled

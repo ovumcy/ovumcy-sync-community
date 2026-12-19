@@ -76,9 +76,21 @@ Notes on the table:
 - Login carries a second ceiling keyed on the normalized login (`login_identifier:<sha256 of login>` in
   the same limiter, so a key has a fixed size and the limiter holds no login in the clear), so a distributed attacker cannot multiply the budget across source IPs. A slot is reserved
   before the password check and refunded when the login issues a session, so only failures (and
-  password successes that stop at a TOTP challenge) stay charged. The cost is that someone can exhaust a
-  known login's budget for as long as they keep failing; a successful `POST /auth/forgot-password`
-  (the recovery code proven) clears that login's bucket. An empty login consumes no slot.
+  password successes that stop at a TOTP challenge) stay charged. Someone can exhaust a known
+  login's budget for as long as they keep failing, so a spent bucket does not stop a request that
+  names a `device_id` (optional; `login_device_id` in the capability document): it is charged to its
+  own `login_device:<sha256 of login and device id>` bucket at the same budget (refunded when it
+  issues a session), and succeeds only when the password is right and the device is attached to the
+  account. A right password from an unattached device is the same 401 `invalid_credentials` as a wrong
+  one, after one timing equalization. A request with no device id, or one over 128 bytes, still gets
+  429. The TOTP challenge leg needs no change: a challenge exists only after a right password, so
+  someone without the password cannot spend its budgets. `stepup:<account>` is unchanged for the same
+  reason: only a session holder can spend it. A successful `POST /auth/forgot-password` (the recovery
+  code proven) still clears the login's bucket. An empty login consumes no slot.
+- Registration: taken-login refusals (`400 registration_failed`) are counted per client address in a
+  24-hour window (`register_failure:<ip>`, 4 × `AUTH_RATE_LIMIT_COUNT`, 20 at the default); past it
+  every registration from that address answers 429 until the window ends. Successful and malformed
+  registrations are refunded.
 - `POST /auth/totp/challenge` is limited before it reports `503 totp_not_configured`, so the
   configuration cannot be probed at an unmetered rate. TOTP enroll, verify and disable charge their
   per-account bucket before the same answer, and every device, recovery-key and blob route charges its

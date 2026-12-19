@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Spending a login's failed-attempt budget no longer locks out the owner's attached devices.** `POST /auth/login` accepts an optional `device_id` (additive; clients that omit it behave as before). When the login's budget is spent, a request naming a device still proceeds on its own per-(login, device) budget and succeeds only with the right password from a device attached to the account; anything else answers like a wrong password. The per-login guess ceiling for other clients is unchanged. `GET /sync/capabilities` reports `login_device_id: true`.
+- **Taken-login registration refusals are capped per client address.** After 4 × `AUTH_RATE_LIMIT_COUNT` (20 by default) refusals in 24 hours an address answers `429 rate_limited` to registrations until the window ends.
 - **The image is reproducible.** Labels and timestamps come from the commit and BuildKit is pinned, so a rebuild of the same commit gives the same index digest. An image is published only after a second build on a separate runner reproduced it; the release notes list the digest, and `docs/self-hosting.md` shows how to rebuild it yourself.
 - **The image index no longer carries BuildKit's own attestation manifests** (`unknown/unknown` platform entries). They embedded build timestamps; the signed SLSA provenance and both SBOMs are attested on the digest as before.
 - **A release tag re-runs the test suite and govulncheck at the tagged commit** before its image is built, and CI runs the documented `cosign verify` and `gh attestation verify` commands against every published image.

@@ -115,16 +115,24 @@ snapshot.
   can tighten `AUTH_RATE_LIMIT_COUNT` and `AUTH_RATE_LIMIT_WINDOW`. Every
   limiter window is fixed, both the request limiters and the TOTP attempt
   budgets, so up to twice the limit can pass across a window boundary.
-- **The tight credential budget is also a lockout lever.** Five wrong
-  passwords in a window spend a bucket for everyone who shares its key: from
-  anywhere, five failed logins hold a known login's identifier bucket for 15
-  minutes, so the owner's own correct login is refused until it rolls over;
-  a stolen session's five wrong step-up passwords hold `stepup:<account>`,
-  so the owner cannot change the password, disable TOTP or delete the
-  account in that window. Sustaining it costs the attacker about 480 requests
-  a day. Accepted: the alternative is a looser guess ceiling; the owner can
-  still sign in with the recovery code (`POST /auth/forgot-password` clears
-  the identifier bucket), and a password reset revokes every session.
+- **A spent login budget does not lock the owner's attached devices out.**
+  Five wrong passwords in a window spend the login-identifier bucket for
+  everyone who shares its key, so from anywhere a known login's budget can be
+  held for 15 minutes. A sign-in that names a `device_id` (optional, additive;
+  advertised as `login_device_id` in the capability document) still proceeds
+  when that bucket is spent, charged to its own bucket keyed on the login and
+  that device at the same budget, and succeeds only when the password is right
+  and the device is attached to the account. Any other outcome, a right
+  password from an unattached device included, is the same `401
+  invalid_credentials` as a wrong password after one timing equalization, so
+  the device check confirms nothing about the password. The per-login guess
+  ceiling for a client that names no attached device is unchanged (5 per 15
+  minutes), and the per-IP and per-account session-issue limits still apply.
+  Residual: a client that names no device, or one not yet attached, is still
+  refused while the bucket is spent; it signs in with the recovery code
+  (`POST /auth/forgot-password` clears the bucket). The `stepup:<account>`
+  bucket is unchanged: only a caller already holding a session can spend it,
+  and a password reset revokes every session.
 - **Field-encryption key rotation.** Rotating `FIELD_ENCRYPTION_KEY`
   invalidates every stored TOTP ciphertext; affected accounts fail closed on
   the next login until they sign in with a recovery code and re-enroll. Operator
@@ -146,8 +154,14 @@ snapshot.
   refuse a taken login and say so; a fake success would hand out a session for
   an account that was never created. `Register` hashes the password before the
   insert, so a taken and a free login cost the same bcrypt work. The route is
-  rate-limited per client IP only (there is no per-login bucket), and probing a
-  free login creates that account. Login and forgot-password stay
+  rate-limited per client IP (there is no per-login bucket), and probing a
+  free login creates that account. Taken-login refusals are also capped per
+  client address over 24 hours (4 × `AUTH_RATE_LIMIT_COUNT`, 20 at the
+  default): past it the address answers `429 rate_limited` to every
+  registration, taken login or free, until the window ends. Successful and
+  malformed registrations do not count. Pinned by
+  `TestRegistrationCapsTakenLoginRefusalsPerClientAddress`
+  ([internal/api/login_device_bypass_test.go](internal/api/login_device_bypass_test.go)). Login and forgot-password stay
   enumeration-safe. Pinned by `TestServerRegisterRejectsDuplicateLogin`
   ([internal/api/server_test.go](internal/api/server_test.go)) and
   `TestAuthServiceDuplicateRegistrationIsGeneric`
@@ -360,7 +374,7 @@ on the account's next successful login.
 | `X-Forwarded-For` from an untrusted peer is ignored; the raw peer address is the key (the test varies the login, so only the per-IP bucket can answer 429) | `TestServerIgnoresForwardedClientFromUntrustedRemoteAddr` in [internal/api/server_test.go](internal/api/server_test.go) |
 | The resolved client IP is canonical — IPv4-unmapped and zone-stripped — so one address cannot occupy several rate-limit buckets | `FuzzParseClientIP`, `FuzzForwardedClientIP` in [internal/api/client_ip_fuzz_test.go](internal/api/client_ip_fuzz_test.go) |
 | Login attempts share one quota per normalized login identifier across all source IPs, so a distributed brute force cannot multiply per-account attempts by rotating addresses | `TestServerLoginRateLimitsPerIdentifierAcrossClientIPs` in [internal/api/server_test.go](internal/api/server_test.go) |
-| The login-identifier quota charges only failed logins (a login that issues a session refunds its slot), and proving the recovery code via forgot-password clears it, so a victim locked out by someone else's failures has an unblock path; a failed forgot-password clears nothing | `TestLoginIdentifierBucketChargesOnlyFailures`, `TestForgotPasswordClearsLoginIdentifierLockout`, `TestFailedForgotPasswordKeepsLoginIdentifierLockout` in [internal/api/login_identifier_limit_test.go](internal/api/login_identifier_limit_test.go); `TestRateLimiterRefundAndReset`, `TestRateLimiterRefundAfterRolloverGrantsNoExtraSlot` (a refund returns the slot only to the window it was reserved in) in [internal/security/security_test.go](internal/security/security_test.go) |
+| The login-identifier quota charges only failed logins (a login that issues a session refunds its slot), and proving the recovery code via forgot-password clears it, so a victim locked out by someone else's failures has an unblock path; a failed forgot-password clears nothing. A login naming an attached `device_id` proceeds past a spent bucket on its own (login, device) bucket; an unattached device with the right password answers as a wrong password, and a client naming no device is still refused | `TestOwnerDeviceSignsInWhileTheIdentifierBucketIsFull`, `TestUnknownDeviceWithTheRightPasswordAnswersAsAWrongPassword`, `TestSpentIdentifierBucketStillRefusesAClientWithoutAnAttachedDevice`, `TestDeviceBucketCapsGuessesFromAnAttachedDevice` in [internal/api/login_device_bypass_test.go](internal/api/login_device_bypass_test.go); `TestLoginIdentifierBucketChargesOnlyFailures`, `TestForgotPasswordClearsLoginIdentifierLockout`, `TestFailedForgotPasswordKeepsLoginIdentifierLockout` in [internal/api/login_identifier_limit_test.go](internal/api/login_identifier_limit_test.go); `TestRateLimiterRefundAndReset`, `TestRateLimiterRefundAfterRolloverGrantsNoExtraSlot` (a refund returns the slot only to the window it was reserved in) in [internal/security/security_test.go](internal/security/security_test.go) |
 | Every current-password check behind a session (`POST /auth/change-password`, `POST /auth/recovery-code/regenerate`, `POST /auth/totp/enroll`, `POST /auth/totp/disable`, `DELETE /account`, `PUT /sync/recovery-key`, `PUT /sync/rekey` with a differing package, and `DELETE /sync/devices/{device_id}` on a TOTP-enrolled account, the only case where removal checks a password) draws on one per-account bucket of wrong passwords, so a stolen session gets `AUTH_RATE_LIMIT_COUNT` password guesses per window across all of them, not that many per route; a correct password, an empty one (still 401 `invalid_current_password`, refused before bcrypt) or any other refusal leaves the bucket untouched, and a device removal admitted before a TOTP enrollment committed refuses rather than compare a password the bucket never charged | `TestStepUpRoutesShareOneWrongPasswordBucket`, `TestStepUpBucketKeepsOnlyWrongPasswords` in [internal/api/stepup_failure_bucket_test.go](internal/api/stepup_failure_bucket_test.go), `TestStepUpEmptyPasswordSpendsNoSlot`, `TestRemoveDeviceOnTOTPAccountWithoutBodySpendsNoSlot` in [internal/api/stepup_empty_password_test.go](internal/api/stepup_empty_password_test.go), `TestRemoveDeviceUnmeteredOnAnEnrolledAccountComparesNoPassword` in [internal/services/stepup_empty_password_test.go](internal/services/stepup_empty_password_test.go); `TestServerPutRekeyStepUpBucket` in [internal/api/rekey_test.go](internal/api/rekey_test.go) |
 | A blank login skips the identifier bucket without consuming a slot and still returns the generic invalid-credentials error, so the limiter cannot turn an empty submission into a distinguishable response | `TestServerLoginWithBlankLoginReturnsGenericInvalidCredentials` in [internal/api/server_test.go](internal/api/server_test.go) |
 | The authenticated read-only account-state routes (`GET /auth/session`, `GET /sync/capabilities`, `GET /sync/devices`) carry a per-account ceiling, so a valid session cannot drive session lookups and device queries without bound | `TestSessionStateReadsAreRateLimitedPerAccount` in [internal/api/read_rate_limit_test.go](internal/api/read_rate_limit_test.go) |

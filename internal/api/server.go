@@ -41,6 +41,9 @@ type Server struct {
 	syncLimiter         *security.RateLimiter
 	sessionReadLimiter  *security.RateLimiter
 	sessionIssueLimiter *security.RateLimiter
+	// registerFailLimiter counts, per client address over registerFailureWindow,
+	// the registrations refused because the login was taken.
+	registerFailLimiter *security.RateLimiter
 	allowedOrigins      map[string]struct{}
 	allowedHosts        map[string]struct{}
 	registrationOff     bool
@@ -118,6 +121,7 @@ func NewServer(
 		syncLimiter:         security.NewRateLimiter(syncCount, syncWindow),
 		sessionReadLimiter:  security.NewRateLimiter(sessionReadRateLimitCount(syncCount), syncWindow),
 		sessionIssueLimiter: security.NewRateLimiter(sessionIssueRateLimitCount(options.AuthRateLimitCount), options.AuthRateLimitWindow),
+		registerFailLimiter: security.NewRateLimiter(registerFailureRateLimitCount(options.AuthRateLimitCount), registerFailureWindow),
 		allowedOrigins:      originSet,
 		allowedHosts:        parseAllowedHosts(options.AllowedHosts),
 		registrationOff:     options.RegistrationDisabled,
@@ -523,6 +527,26 @@ func (s *Server) handleRegister(writer http.ResponseWriter, request *http.Reques
 		return
 	}
 
+	// A taken login answers registration_failed, which is how a login's
+	// existence shows. Logins are self-chosen, so the answer stays; what is
+	// capped is how many of them one client address can collect over a long
+	// window. The slot is reserved up front and kept only by a taken-login
+	// refusal, so successful and malformed registrations never spend it.
+	failureSlot, ok := reserveUnderLimiter(
+		s.registerFailLimiter,
+		writer,
+		registerFailureKeyPrefix+s.clientIPForRateLimit(request),
+	)
+	if !ok {
+		return
+	}
+	keepFailureSlot := false
+	defer func() {
+		if !keepFailureSlot {
+			s.registerFailLimiter.Refund(failureSlot)
+		}
+	}()
+
 	var payload credentialsRequest
 	if !decodeJSON(writer, request, &payload, 4<<10) {
 		return
@@ -534,6 +558,7 @@ func (s *Server) handleRegister(writer http.ResponseWriter, request *http.Reques
 		case errors.Is(err, services.ErrInvalidRegistrationInput):
 			writeError(writer, http.StatusBadRequest, "invalid_registration_input")
 		case errors.Is(err, services.ErrRegistrationFailed):
+			keepFailureSlot = true
 			writeError(writer, http.StatusBadRequest, "registration_failed")
 		default:
 			writeError(writer, http.StatusInternalServerError, "internal_error")
@@ -554,7 +579,7 @@ func (s *Server) handleLogin(writer http.ResponseWriter, request *http.Request) 
 		return
 	}
 
-	var payload credentialsRequest
+	var payload loginRequest
 	if !decodeJSON(writer, request, &payload, 4<<10) {
 		return
 	}
@@ -567,20 +592,43 @@ func (s *Server) handleLogin(writer http.ResponseWriter, request *http.Request) 
 	// throughput against a single account. Only failures stay charged: a
 	// login that issues a session refunds its slot. A password success that
 	// stops at a TOTP challenge stays charged, so a stolen password cannot
-	// mint challenges past the ceiling. Trade-off: an attacker
-	// can still lock out a known victim's login by spamming bad credentials
-	// for as long as the flood lasts; the bucket burns out on its own window,
-	// and proving the recovery code (forgot-password) clears it.
-	identifierSlot, ok := s.allowLoginRequestForIdentifier(writer, request, payload.Login)
+	// mint challenges past the ceiling.
+	//
+	// Anyone who knows a login can spend that shared quota, so a spent bucket
+	// must not shut the owner out. A request that names a device
+	// (`device_id`, optional) still proceeds when the bucket is spent, charged
+	// to its own bucket keyed on the login and that device at the same
+	// budget; it succeeds only when the password is right AND the device is
+	// attached to the account, and any other outcome is the ordinary wrong
+	// credential answer. The per-login guess ceiling for a caller that names
+	// no device (or an unattached one) is unchanged, and a device id that
+	// matches nothing confirms no password. The per-IP slot above and the
+	// per-account session-issue budget still apply.
+	identifierSlot, ok := s.reserveLoginIdentifier(payload.Login)
+	deviceID := ""
+	var deviceSlot security.Reservation
 	if !ok {
-		return
+		key, usable := loginDeviceKey(payload.Login, payload.DeviceID)
+		if !usable {
+			writeRateLimited(s.authLimiter, writer, identifierSlot)
+			return
+		}
+		deviceSlot, ok = reserveUnderLimiter(s.authLimiter, writer, key)
+		if !ok {
+			return
+		}
+		deviceID = payload.DeviceID
 	}
 
-	result, err := s.auth.Login(request.Context(), payload.Login, payload.Password)
+	result, err := s.auth.LoginFromDevice(request.Context(), payload.Login, payload.Password, deviceID)
 	if err == nil {
 		s.authLimiter.Refund(ipSlot)
 		if result.TOTPChallenge == nil {
-			s.authLimiter.Refund(identifierSlot)
+			if deviceID != "" {
+				s.authLimiter.Refund(deviceSlot)
+			} else {
+				s.authLimiter.Refund(identifierSlot)
+			}
 		}
 	}
 	if err != nil {
@@ -1906,6 +1954,27 @@ const sessionReadRateLimitMultiplier = 30
 // once. Derived from the auth knob, never an env var of its own.
 const sessionIssueRateLimitMultiplier = 6
 
+// registerFailureWindow is how long a client address's taken-login refusals
+// are counted: a day, so the probe rate that answers "is this login taken"
+// is bounded per address over a window an attacker cannot wait out cheaply.
+// It is the ceiling MaxRateLimitWindow allows, never an env var of its own.
+const registerFailureWindow = 24 * time.Hour
+
+// registerFailureRateLimitMultiplier scales AUTH_RATE_LIMIT_COUNT into the
+// taken-login refusals one client address may collect per
+// registerFailureWindow (20 at the default): far above an owner mistyping a
+// login a few times, far below an enumeration run.
+const registerFailureRateLimitMultiplier = 4
+
+const registerFailureKeyPrefix = "register_failure:"
+
+func registerFailureRateLimitCount(authRateLimitCount int) int {
+	if authRateLimitCount <= 0 || authRateLimitCount > math.MaxInt/registerFailureRateLimitMultiplier {
+		return authRateLimitCount
+	}
+	return authRateLimitCount * registerFailureRateLimitMultiplier
+}
+
 func sessionIssueRateLimitCount(authRateLimitCount int) int {
 	if authRateLimitCount <= 0 || authRateLimitCount > math.MaxInt/sessionIssueRateLimitMultiplier {
 		return authRateLimitCount
@@ -1975,15 +2044,20 @@ func reserveUnderLimiter(limiter *security.RateLimiter, writer http.ResponseWrit
 		return slot, true
 	}
 
-	// The seconds left in the spent window (rounded up, at least 1), so a
-	// configured AUTH_ or SYNC_RATE_LIMIT_WINDOW is reflected, not a fixed 60.
-	seconds := max(int64(math.Ceil(limiter.RetryAfter(slot).Seconds())), 1)
-	writer.Header().Set("Retry-After", fmt.Sprint(seconds))
-	writeError(writer, http.StatusTooManyRequests, "rate_limited")
+	writeRateLimited(limiter, writer, slot)
 	return slot, false
 }
 
-// allowLoginRequestForIdentifier enforces a per-login-identifier ceiling on
+// writeRateLimited answers 429 for a refused reservation, with the seconds
+// left in the spent window (rounded up, at least 1), so a configured AUTH_ or
+// SYNC_RATE_LIMIT_WINDOW is reflected, not a fixed 60.
+func writeRateLimited(limiter *security.RateLimiter, writer http.ResponseWriter, refused security.Reservation) {
+	seconds := max(int64(math.Ceil(limiter.RetryAfter(refused).Seconds())), 1)
+	writer.Header().Set("Retry-After", fmt.Sprint(seconds))
+	writeError(writer, http.StatusTooManyRequests, "rate_limited")
+}
+
+// reserveLoginIdentifier charges the per-login-identifier ceiling on
 // top of the per-IP allowAuthRequest gate. Without this layer, a distributed
 // attacker with a stolen password can brute-force the TOTP second factor
 // across many source IPs (per-IP limiter stops one source; identifier-keyed
@@ -1993,16 +2067,27 @@ func reserveUnderLimiter(limiter *security.RateLimiter, writer http.ResponseWrit
 // Empty/whitespace identifiers are accepted without consuming a slot so the
 // downstream credential-validation path can return its canonical
 // invalid-credentials response instead of an unrelated 429.
-func (s *Server) allowLoginRequestForIdentifier(
-	writer http.ResponseWriter,
-	_ *http.Request,
-	login string,
-) (security.Reservation, bool) {
+//
+// It writes no answer: a spent bucket falls through to the device path in
+// handleLogin, which owns the 429.
+func (s *Server) reserveLoginIdentifier(login string) (security.Reservation, bool) {
 	key, keyed := loginIdentifierKey(login)
 	if !keyed {
 		return security.Reservation{}, true
 	}
-	return reserveUnderLimiter(s.authLimiter, writer, key)
+	return s.authLimiter.Reserve(key)
+}
+
+// loginDeviceKey is the bucket a login past its identifier budget is charged
+// to: the hashed login together with the device it names, so a stranger's
+// device ids never touch the owner's. A device id over MaxDeviceIDBytes or
+// empty names nothing a device can have, and opens no bucket.
+func loginDeviceKey(login string, deviceID string) (string, bool) {
+	normalized := security.NormalizeLogin(login)
+	if normalized == "" || deviceID == "" || len(deviceID) > services.MaxDeviceIDBytes {
+		return "", false
+	}
+	return "login_device:" + security.HashToken(normalized+"\x00"+deviceID), true
 }
 
 // loginIdentifierKey is the one place the identifier bucket's key is derived,
@@ -2155,6 +2240,14 @@ func encodedBlobRequestLimit(maxBlobBytes int) int64 {
 type credentialsRequest struct {
 	Login    string `json:"login"`
 	Password string `json:"password"`
+}
+
+// loginRequest is the login body: credentials plus an optional device id.
+// Released clients omit it and keep the plain behaviour.
+type loginRequest struct {
+	Login    string `json:"login"`
+	Password string `json:"password"`
+	DeviceID string `json:"device_id,omitempty"`
 }
 
 type changePasswordRequest struct {

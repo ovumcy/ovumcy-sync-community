@@ -227,12 +227,22 @@ func (s *AuthService) Register(ctx context.Context, login string, password strin
 var errLoginStateMoved = errors.New("login_state_moved")
 
 func (s *AuthService) Login(ctx context.Context, login string, password string) (AuthResult, error) {
-	result, err := s.login(ctx, login, password)
+	return s.LoginFromDevice(ctx, login, password, "")
+}
+
+// LoginFromDevice is Login for a caller whose login-identifier budget is
+// spent and who names a device. It proceeds only when the password is right
+// AND deviceID is attached to the account; an unattached device is answered
+// as a wrong password (same error, one equalization, no distinct path), so the
+// device check tells a guesser nothing about the password. An empty deviceID
+// is the plain Login.
+func (s *AuthService) LoginFromDevice(ctx context.Context, login string, password string, deviceID string) (AuthResult, error) {
+	result, err := s.login(ctx, login, password, deviceID)
 	if errors.Is(err, errLoginStateMoved) {
 		// Verify once more against the fresh row: a concurrent rehash or TOTP
 		// enrollment then succeeds (or yields a challenge), while a password
 		// change or reset rejects the old password.
-		result, err = s.login(ctx, login, password)
+		result, err = s.login(ctx, login, password, deviceID)
 		if errors.Is(err, errLoginStateMoved) {
 			return AuthResult{}, ErrInvalidCredentials
 		}
@@ -240,7 +250,7 @@ func (s *AuthService) Login(ctx context.Context, login string, password string) 
 	return result, err
 }
 
-func (s *AuthService) login(ctx context.Context, login string, password string) (AuthResult, error) {
+func (s *AuthService) login(ctx context.Context, login string, password string, requiredDeviceID string) (AuthResult, error) {
 	account, err := s.store.FindAccountByLogin(ctx, security.NormalizeLogin(login))
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
@@ -274,6 +284,20 @@ func (s *AuthService) login(ctx context.Context, login string, password string) 
 	if s.sessionIssueBudgetFull(account.ID) {
 		equalizePasswordTiming(password)
 		return AuthResult{}, ErrInvalidCredentials
+	}
+
+	// A login past the identifier budget must come from a device attached to
+	// this account. A missing device is answered exactly as a wrong password,
+	// after the one equalization, so a right password from an unknown device
+	// is indistinguishable from a wrong one.
+	if requiredDeviceID != "" {
+		if _, err := s.store.FindDevice(ctx, account.ID, requiredDeviceID); err != nil {
+			if errors.Is(err, db.ErrNotFound) {
+				equalizePasswordTiming(password)
+				return AuthResult{}, ErrInvalidCredentials
+			}
+			return AuthResult{}, err
+		}
 	}
 
 	if err := security.ComparePasswordHash(account.PasswordHash, password); err != nil {
