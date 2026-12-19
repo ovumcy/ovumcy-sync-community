@@ -23,6 +23,12 @@ func testRecoveryKeyPackage(accountID, fingerprint string) models.RecoveryKeyPac
 	}
 }
 
+// replaceExpectingFingerprint replaces with an expected package that is
+// testRecoveryKeyPackage(account, fingerprint): the seeded shape of the tests.
+func replaceExpectingFingerprint(store *Store, ctx context.Context, pkg models.RecoveryKeyPackage, fingerprint string) error {
+	return store.ReplaceManagedRecoveryKeyPackageExpecting(ctx, pkg, testRecoveryKeyPackage(pkg.AccountID, fingerprint))
+}
+
 // TestReplaceManagedRecoveryKeyPackageScopesToManagedAccounts: the bridge
 // re-key replaces a managed account's package, while a self-hosted account
 // whose stored fingerprint matches the expectation and an absent one both
@@ -39,7 +45,7 @@ func TestReplaceManagedRecoveryKeyPackageScopesToManagedAccounts(t *testing.T) {
 		}
 	}
 
-	if err := store.ReplaceManagedRecoveryKeyPackageExpecting(ctx, testRecoveryKeyPackage("managed-account", strings.Repeat("d", 16)), stored); err != nil {
+	if err := replaceExpectingFingerprint(store, ctx, testRecoveryKeyPackage("managed-account", strings.Repeat("d", 16)), stored); err != nil {
 		t.Fatalf("replace managed-account: %v", err)
 	}
 	if got, err := store.GetRecoveryKeyPackage(ctx, "managed-account"); err != nil || got.PhraseFingerprintHex != strings.Repeat("d", 16) {
@@ -47,7 +53,7 @@ func TestReplaceManagedRecoveryKeyPackageScopesToManagedAccounts(t *testing.T) {
 	}
 
 	for _, id := range []string{"self-hosted", "absent-account"} {
-		if err := store.ReplaceManagedRecoveryKeyPackageExpecting(ctx, testRecoveryKeyPackage(id, strings.Repeat("d", 16)), stored); !errors.Is(err, ErrNotFound) {
+		if err := replaceExpectingFingerprint(store, ctx, testRecoveryKeyPackage(id, strings.Repeat("d", 16)), stored); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("%s: expected ErrNotFound, got %v", id, err)
 		}
 	}
@@ -73,12 +79,12 @@ func TestReplaceManagedRecoveryKeyPackageRepeatKeepsUpdatedAt(t *testing.T) {
 	}
 	first := testRecoveryKeyPackage("managed-account", strings.Repeat("d", 16))
 	first.UpdatedAt = time.Now().UTC().Add(-time.Hour)
-	if err := store.ReplaceManagedRecoveryKeyPackageExpecting(ctx, first, seed.PhraseFingerprintHex); err != nil {
+	if err := replaceExpectingFingerprint(store, ctx, first, seed.PhraseFingerprintHex); err != nil {
 		t.Fatalf("first re-key: %v", err)
 	}
 	repeat := first
 	repeat.UpdatedAt = time.Now().UTC()
-	if err := store.ReplaceManagedRecoveryKeyPackageExpecting(ctx, repeat, seed.PhraseFingerprintHex); err != nil {
+	if err := replaceExpectingFingerprint(store, ctx, repeat, seed.PhraseFingerprintHex); err != nil {
 		t.Fatalf("repeat re-key: %v", err)
 	}
 	stored, err := store.GetRecoveryKeyPackage(ctx, "managed-account")
@@ -87,7 +93,7 @@ func TestReplaceManagedRecoveryKeyPackageRepeatKeepsUpdatedAt(t *testing.T) {
 	}
 
 	changed := testRecoveryKeyPackage("managed-account", strings.Repeat("e", 16))
-	if err := store.ReplaceManagedRecoveryKeyPackageExpecting(ctx, changed, first.PhraseFingerprintHex); err != nil {
+	if err := replaceExpectingFingerprint(store, ctx, changed, first.PhraseFingerprintHex); err != nil {
 		t.Fatalf("changed re-key: %v", err)
 	}
 	stored, err = store.GetRecoveryKeyPackage(ctx, "managed-account")
@@ -102,7 +108,7 @@ func TestReplaceManagedRecoveryKeyPackageStoreFailures(t *testing.T) {
 
 	closed := openTestStore(t)
 	_ = closed.Close()
-	if err := closed.ReplaceManagedRecoveryKeyPackageExpecting(ctx, testRecoveryKeyPackage("managed-account", strings.Repeat("d", 16)), expected); err == nil || errors.Is(err, ErrNotFound) {
+	if err := replaceExpectingFingerprint(closed, ctx, testRecoveryKeyPackage("managed-account", strings.Repeat("d", 16)), expected); err == nil || errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected a begin error on a closed store, got %v", err)
 	}
 
@@ -110,7 +116,7 @@ func TestReplaceManagedRecoveryKeyPackageStoreFailures(t *testing.T) {
 	// surface as a store error, never as the not-found answer.
 	empty, emptyPath := newFileBackedTestStore(t)
 	dropTable(t, emptyPath, "accounts")
-	err := empty.ReplaceManagedRecoveryKeyPackageExpecting(ctx, testRecoveryKeyPackage("managed-account", strings.Repeat("d", 16)), expected)
+	err := replaceExpectingFingerprint(empty, ctx, testRecoveryKeyPackage("managed-account", strings.Repeat("d", 16)), expected)
 	if err == nil || errors.Is(err, ErrNotFound) || !strings.Contains(err.Error(), "find managed account") {
 		t.Fatalf("expected the lookup error to surface, got %v", err)
 	}

@@ -2031,10 +2031,11 @@ func (s *Store) DeleteManagedAccountSessions(ctx context.Context, accountID stri
 // bridge re-key only while its account exists with mode='managed' — checked in
 // the write's own transaction, so a concurrent purge either runs first
 // (ErrNotFound) or erases the new package with the account — and only when the
-// stored package's phrase_fingerprint_hex equals expectedFingerprint, checked
-// by the writing UPDATE's own WHERE. An absent account and a self-hosted one
+// stored package equals expected in every content column (algorithm, kdf, word
+// count, wrap nonce, wrapped key, fingerprint; updated_at aside), checked by
+// the writing UPDATE's own WHERE. An absent account and a self-hosted one
 // both answer ErrNotFound and write nothing. No stored package, or another
-// fingerprint, answers ErrRecoveryKeyConflict and writes nothing — except when
+// package, answers ErrRecoveryKeyConflict and writes nothing — except when
 // the stored package already equals recoveryKeyPackage (the retry of a re-key
 // that committed), which answers nil and writes nothing. There is no
 // unconditional replace: it would let a re-sent older rotation restore a
@@ -2042,7 +2043,7 @@ func (s *Store) DeleteManagedAccountSessions(ctx context.Context, accountID stri
 func (s *Store) ReplaceManagedRecoveryKeyPackageExpecting(
 	ctx context.Context,
 	recoveryKeyPackage models.RecoveryKeyPackage,
-	expectedFingerprint string,
+	expected models.RecoveryKeyPackage,
 ) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -2063,7 +2064,7 @@ func (s *Store) ReplaceManagedRecoveryKeyPackageExpecting(
 	if err != nil {
 		return fmt.Errorf("find managed account for recovery key: %w", err)
 	}
-	if err := replaceRecoveryKeyPackageAtFingerprint(ctx, tx, recoveryKeyPackage, expectedFingerprint); err != nil {
+	if err := replaceRecoveryKeyPackageAtFingerprint(ctx, tx, recoveryKeyPackage, expected); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -2701,7 +2702,7 @@ const upsertRecoveryKeyPackageSQL = `ON CONFLICT(account_id) DO UPDATE SET
 `
 
 // replaceRecoveryKeyPackageAtFingerprintSQL takes recoveryKeyPackageArgs and
-// the expected fingerprint as ?9.
+// the expected package's content columns as ?9..?14.
 const replaceRecoveryKeyPackageAtFingerprintSQL = `
 UPDATE recovery_key_packages SET
   algorithm = ?2,
@@ -2711,19 +2712,21 @@ UPDATE recovery_key_packages SET
   wrapped_master_key_hex = ?6,
   phrase_fingerprint_hex = ?7,
   updated_at = ?8
-WHERE account_id = ?1 AND phrase_fingerprint_hex = ?9
+WHERE account_id = ?1
+  AND (algorithm, kdf, mnemonic_word_count, wrap_nonce_hex, wrapped_master_key_hex, phrase_fingerprint_hex) = (?9, ?10, ?11, ?12, ?13, ?14)
 `
 
 // replaceRecoveryKeyPackageAtFingerprint is the write of
 // ReplaceManagedRecoveryKeyPackageExpecting, run inside its transaction. The
 // identical-package read only spares a committed re-key's retry the conflict;
 // whether a differing package replaces the stored one is decided by the
-// UPDATE's WHERE alone.
+// UPDATE's WHERE alone, which matches every content column of expected (the
+// package the caller read), not the fingerprint only.
 func replaceRecoveryKeyPackageAtFingerprint(
 	ctx context.Context,
 	tx *sql.Tx,
 	recoveryKeyPackage models.RecoveryKeyPackage,
-	expectedFingerprint string,
+	expected models.RecoveryKeyPackage,
 ) error {
 	args := recoveryKeyPackageArgs(recoveryKeyPackage)
 	var identical int
@@ -2739,7 +2742,7 @@ func replaceRecoveryKeyPackageAtFingerprint(
 		return fmt.Errorf("find identical managed recovery key package: %w", err)
 	}
 
-	result, err := tx.ExecContext(ctx, replaceRecoveryKeyPackageAtFingerprintSQL, append(args, expectedFingerprint)...)
+	result, err := tx.ExecContext(ctx, replaceRecoveryKeyPackageAtFingerprintSQL, append(args, recoveryKeyPackageArgs(expected)[1:7]...)...)
 	if err != nil {
 		return fmt.Errorf("replace managed recovery key package at fingerprint: %w", err)
 	}

@@ -317,7 +317,20 @@ func (s *ManagedBridgeService) ReplaceManagedRecoveryKeyPackage(
 	if expectAbsent {
 		err = s.store.InsertManagedRecoveryKeyPackageIfAbsent(ctx, recoveryKeyPackage)
 	} else {
-		err = s.store.ReplaceManagedRecoveryKeyPackageExpecting(ctx, recoveryKeyPackage, normalized)
+		// The package read here is what the write compares, column by column:
+		// a different package stored under the same fingerprint meanwhile is a
+		// conflict. A fingerprint other than the expected one, or no stored
+		// package, expects a package no stored row can equal, so the store
+		// answers its usual not-found or conflict.
+		expected := models.RecoveryKeyPackage{AccountID: accountID, PhraseFingerprintHex: normalized}
+		stored, readErr := s.store.GetRecoveryKeyPackage(ctx, accountID)
+		switch {
+		case readErr == nil && stored.PhraseFingerprintHex == normalized:
+			expected = stored
+		case readErr != nil && !errors.Is(readErr, db.ErrNotFound):
+			return readErr
+		}
+		err = s.store.ReplaceManagedRecoveryKeyPackageExpecting(ctx, recoveryKeyPackage, expected)
 	}
 	switch {
 	case errors.Is(err, db.ErrNotFound):
