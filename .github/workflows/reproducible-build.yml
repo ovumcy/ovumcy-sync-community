@@ -75,7 +75,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.target.outputs.ref }}
+          persist-credentials: false
+
+      # Pull requests build the commit the event checked out; the weekly run
+      # switches to the release tag `target` picked from this repository.
+      - name: Switch to the release tag
+        if: github.event_name != 'pull_request'
+        env:
+          TAG: ${{ needs.target.outputs.ref }}
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          git checkout --detach "refs/tags/${TAG}"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
