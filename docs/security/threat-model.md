@@ -161,3 +161,31 @@ the strength of the phrase and the client KDF, which are client concerns and out
 - Mitigation: the endpoint is off unless `METRICS_ENABLED=true`, and startup refuses that setting
   without `METRICS_BEARER_TOKEN`; the token is compared in constant time (`handleMetrics`).
 - Residual: anyone holding the token reads the counters; keep the endpoint internal as well.
+
+## Dependency remediation
+
+Dependencies are Go modules pinned by `go.sum`, scanned by `govulncheck`, `gosec`, CodeQL and Trivy in
+CI, and kept current by Dependabot. A vulnerability that reaches code this server runs is fixed on
+this schedule, counted from when it is known to affect a released image:
+
+- **Critical**: a patched release within 7 days.
+- **High**: a patched release within 30 days.
+- **Medium and lower**: the next regular release.
+
+A finding in a module the binary does not link (test or CI tooling) is handled in the next regular
+dependency update. Each release image is rebuilt from the updated modules, so the fix reaches
+operators by pulling the new image; the release notes name any security-relevant dependency bump.
+
+## Resource-intensive and dangerous functionality
+
+The components below can cost the server noticeable CPU, memory or disk, or hold the most sensitive
+operations, and are the ones to review first when changing the code or sizing a deployment.
+
+| Component | Why it is called out | Bound |
+| --- | --- | --- |
+| `modernc.org/sqlite` | Embedded, transpiled SQL engine that runs inside the server process, so a defect is a defect in the process; every query goes through `internal/db` | Parameterized, account-scoped statements only; one database file, single writer; WAL truncated after erasures |
+| `golang.org/x/crypto` | bcrypt, HKDF and the AEAD primitives that guard credentials and TOTP secrets | Used only through `internal/security`; kept current under the remediation schedule above |
+| bcrypt at cost 12 | Each password or recovery-code check costs on the order of a hundred milliseconds of CPU, which unauthenticated callers can request | Login, reset and registration are rate-limited per IP and per login; a placeholder hash keeps unknown-login timing equal |
+| Blob size | A sync upload holds the whole body in memory and writes it to disk | `MAX_BLOB_BYTES` (default 16 MiB) and a request body limit; blob generation is a compare-and-swap in the write statement |
+| `FIELD_ENCRYPTION_KEY` | Opens every stored TOTP secret | Held only in the process environment, never in the database or its backup |
+| Managed bridge routes | Can revoke sessions and erase accounts | Require `MANAGED_BRIDGE_TOKEN`, compared in constant time; off when unset |
