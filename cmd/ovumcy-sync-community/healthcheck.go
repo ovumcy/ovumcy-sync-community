@@ -76,9 +76,10 @@ func runHealthcheckTLS(bindAddr string, timeout time.Duration, tlsConfig *tls.Co
 // listener serves TLS; nil when it does not. The probe only ever dials the
 // server's own bound address, whose certificate names a public host rather
 // than that address, so the chain is not verified; when the listener demands
-// a client certificate the probe presents the server's own pair, which the
-// client CA must therefore accept (otherwise override the container
-// healthcheck, see docs/self-hosting.md).
+// a client certificate the probe presents the server's own pair, which must
+// then be signed by the client CA and carry the clientAuth extended key usage
+// (a serverAuth-only certificate is refused; override the container
+// healthcheck then, see docs/self-hosting.md).
 func healthcheckTLSConfig(cfg config.Config) (*tls.Config, error) {
 	serverTLS, err := cfg.TLSConfig()
 	if err != nil || serverTLS == nil {
