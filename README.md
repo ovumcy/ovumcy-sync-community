@@ -57,7 +57,7 @@ The server **never** holds:
 
 **Do I have to trust the operator?** For confidentiality of your health data, no — that is the point of the zero-knowledge design. The operator does control availability and sees account/device *metadata* (see the boundary above).
 
-**Can I verify a release?** Yes. The container image is signed with keyless [cosign](https://www.sigstore.dev/) and carries SLSA build provenance plus an SBOM attested in both SPDX and CycloneDX. See [Verifying release integrity](docs/self-hosting.md#verifying-release-integrity).
+**Can I verify a release?** Yes. The container image is signed with keyless [cosign](https://www.sigstore.dev/) and carries SLSA build provenance plus an SBOM attested in both SPDX and CycloneDX; images published after v0.4.7 also rebuild from source to the same digest. Verification covers the image, not what a remote operator actually runs. See [Verifying release integrity](docs/self-hosting.md#verifying-release-integrity).
 
 ## Features
 

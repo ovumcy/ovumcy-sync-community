@@ -335,7 +335,7 @@ jobs:
       - name: Dockerfile Go toolchain matches go.mod
         run: |
           set -euo pipefail
-          img=$(sed -nE '1,/^FROM /s/^FROM +golang:([0-9]+(\.[0-9]+)*)[-@ ].*/\1/p' Dockerfile | head -n 1)
+          img=$(sed -nE '1,/^FROM /s/^FROM +(--platform=[^ ]+ +)?golang:([0-9]+(\.[0-9]+)*)[-@ ].*/\2/p' Dockerfile | head -n 1)
           want=$(sed -nE 's/^toolchain +go([0-9][0-9.]*)$/\1/p' go.mod | head -n 1)
           [ -n "$want" ] || want=$(sed -nE 's/^go +([0-9][0-9.]*)$/\1/p' go.mod | head -n 1)
           [ -n "$img" ] || { echo "::error::no golang image version found on the first FROM line of Dockerfile"; exit 1; }

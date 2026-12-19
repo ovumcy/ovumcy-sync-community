@@ -2,6 +2,12 @@ name: Docker Image
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # The BuildKit that builds the image is an input to its digest (layer
+  # compression, manifest encoding), so the publish build and the independent
+  # rebuild run the same one, pinned by digest. Dependabot does not read
+  # workflow env values; a bump is a manual edit of this line and of the
+  # builder command in docs/self-hosting.md.
+  BUILDKIT_IMAGE: moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
 on:
   push:
@@ -22,8 +28,97 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  # Independent rebuild of the same commit on a separate runner, with no
+  # registry credentials and no signing identity. publish refuses to promote
+  # a digest this job did not reproduce, so every signed image is one a
+  # second, clean build arrived at byte for byte.
+  reproduce:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      digest: ${{ steps.rebuild.outputs.digest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
+
+      - name: Rebuild the image
+        id: rebuild
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          bash scripts/reproducible-build.sh .tmp/rebuild
+          echo "digest=$(awk '$1 == "index" { print $2 }' .tmp/rebuild/digests.txt)" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Independent rebuild"
+            echo '```'
+            cat .tmp/rebuild/digests.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Release tags only: main already passed the required battery in the merge
+  # queue. A tag re-runs the invariant tests and the reachability scan at the
+  # exact commit it publishes, so a vulnerability disclosed after the merge,
+  # or a test that only fails on the tagged tree, blocks the release.
+  release-gate:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Security invariant and contract tests
+        run: go test -count=1 ./cmd/... ./internal/...
+
+      - name: Govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+
+      # Warn-only until the repository variable REQUIRE_SIGNED_TAGS is set to
+      # true: turning it on before release tags are signed would block every
+      # release.
+      - name: Release tag signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUIRE_SIGNED_TAGS: ${{ vars.REQUIRE_SIGNED_TAGS }}
+        run: |
+          set -euo pipefail
+          read -r type sha < <(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq '.object.type + " " + .object.sha')
+          verified=false
+          if [ "$type" = tag ]; then
+            verified=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq '.verification.verified')
+          fi
+          if [ "$verified" != true ]; then
+            msg="release tag $GITHUB_REF_NAME is not a signed tag GitHub verified (object type: $type)"
+            if [ "$REQUIRE_SIGNED_TAGS" = true ]; then
+              echo "::error::$msg"
+              exit 1
+            fi
+            echo "::warning::$msg"
+          fi
+
+  publish:
+    needs: [reproduce, release-gate]
+    # release-gate is skipped on main; a skipped need would otherwise skip
+    # this job too.
+    if: ${{ !cancelled() && needs.reproduce.result == 'success' && (needs.release-gate.result == 'success' || needs.release-gate.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      digests: ${{ steps.build.outputs.digests }}
     # Deployment rules on the `release` environment admit only refs/heads/main
     # and refs/tags/v*, so a workflow_dispatch from any other branch never
     # reaches the publish steps (SYNC-29 M10).
@@ -75,9 +170,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          # The buildkit container must reach the job-service registry on the
-          # runner's localhost:5000.
-          driver-opts: network=host
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -128,20 +221,50 @@ jobs:
             type=ref,event=tag
             type=sha
 
+      # The same script the reproduce job and a self-hoster run: labels and
+      # timestamps come from the commit, the build is uncached, and BuildKit's
+      # own attestation manifests are off, so the index digest is a function
+      # of the source alone. metadata-action above still decides the tags.
       - name: Build and push to the job-local staging registry
         id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: Dockerfile
-          push: true
-          platforms: linux/amd64,linux/arm64
-          tags: localhost:5000/ovumcy-sync-community:candidate
-          labels: ${{ steps.meta.outputs.labels }}
-          # No shared build cache on release tags: a tag build neither reads
-          # nor writes the cache that main builds share. Main keeps it.
-          cache-from: ${{ startsWith(github.ref, 'refs/tags/v') && ' ' || 'type=gha' }}
-          cache-to: ${{ startsWith(github.ref, 'refs/tags/v') && ' ' || 'type=gha,mode=max' }}
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          bash scripts/reproducible-build.sh .tmp/build
+          digest=$(awk '$1 == "index" { print $2 }' .tmp/build/digests.txt)
+          skopeo copy --all --preserve-digests --dest-tls-verify=false \
+            oci-archive:.tmp/build/image.tar \
+            docker://localhost:5000/ovumcy-sync-community:candidate
+          staged=$(skopeo inspect --raw --tls-verify=false docker://localhost:5000/ovumcy-sync-community:candidate | sha256sum | cut -d' ' -f1)
+          if [ "sha256:$staged" != "$digest" ]; then
+            echo "::error::staged index sha256:$staged differs from the built $digest"
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          {
+            echo 'digests<<DIGESTS_EOF'
+            cat .tmp/build/digests.txt
+            echo 'DIGESTS_EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Refuse a digest the independent rebuild did not reproduce
+        env:
+          BUILT: ${{ steps.build.outputs.digest }}
+          REBUILT: ${{ needs.reproduce.outputs.digest }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Published build"
+            echo '```'
+            cat .tmp/build/digests.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -z "$REBUILT" ] || [ "$BUILT" != "$REBUILT" ]; then
+            echo "::error::not reproducible: this build is $BUILT, the independent rebuild is ${REBUILT:-missing}; nothing was published"
+            exit 1
+          fi
+          echo "Reproduced: both runners built $BUILT" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify per-platform binary architecture
         run: |
@@ -339,3 +462,85 @@ jobs:
             skopeo copy --all --preserve-digests \
               "docker://${dest_repo}@${digest}" "docker://${tag}"
           done
+
+  # Runs the verification commands of docs/self-hosting.md verbatim against
+  # the image just published, so the documented steps fail CI the moment they
+  # stop working. Read-only: no write or signing permission.
+  verify-published:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run the documented verification
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          set -euo pipefail
+          # The commit-sha tag is attached on every publish and never moves.
+          tag="sha-${GITHUB_SHA::7}"
+          resolved="sha256:$(skopeo inspect --raw "docker://ghcr.io/${GITHUB_REPOSITORY}:${tag}" | sha256sum | cut -d' ' -f1)"
+          if [ "$resolved" != "$DIGEST" ]; then
+            echo "::error::${tag} resolves to ${resolved}, published ${DIGEST}"
+            exit 1
+          fi
+          bash scripts/verify-release-docs.sh "$tag"
+
+  # Release notes carry the digest a self-hoster pins and verifies. Only the
+  # GitHub CLI runs here; the job holds contents:write and nothing else.
+  release-notes:
+    needs: [publish, verify-published]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Add the image digests to the release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+          DIGESTS: ${{ needs.publish.outputs.digests }}
+        run: |
+          set -euo pipefail
+          # The release is usually created with the tag; give a release
+          # drafted by hand a few minutes before reporting it missing.
+          for attempt in 1 2 3 4 5 6; do
+            gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 && break
+            if [ "$attempt" -eq 6 ]; then
+              echo "::warning::no release for $GITHUB_REF_NAME; its notes do not carry the image digest $DIGEST"
+              exit 0
+            fi
+            sleep 60
+          done
+          gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --json body --jq .body \
+            | awk '/^<!-- image-digests:start -->$/ { skip = 1 } !skip { print } /^<!-- image-digests:end -->$/ { skip = 0 }' > notes.md
+          {
+            echo
+            echo '<!-- image-digests:start -->'
+            echo '### Image'
+            echo
+            echo "\`ghcr.io/${GITHUB_REPOSITORY}@${DIGEST}\`"
+            echo
+            echo 'Signed and attested; rebuilt on a separate runner to the same digest.'
+            echo
+            printf '%s\n' "$DIGESTS" | awk '$1 != "index" { printf "- %s `%s`\n", $1, $2 }'
+            echo
+            echo "Verify and rebuild: [Verifying Release Integrity](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_REF_NAME}/docs/self-hosting.md#verifying-release-integrity)"
+            echo '<!-- image-digests:end -->'
+          } >> notes.md
+          gh release edit "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --notes-file notes.md
