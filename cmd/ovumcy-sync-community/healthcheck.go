@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -8,6 +9,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/ovumcy/ovumcy-sync-community/internal/config"
 )
 
 const (
@@ -30,16 +33,26 @@ const (
 // /healthz stays as the constant liveness answer for a proxy or uptime check
 // that wants to know the HTTP loop is alive and nothing more.
 func runHealthcheck(bindAddr string, timeout time.Duration) error {
+	return runHealthcheckTLS(bindAddr, timeout, nil)
+}
+
+// runHealthcheckTLS is runHealthcheck against a TLS listener when tlsConfig is
+// set: the probe speaks https to its own loopback listener.
+func runHealthcheckTLS(bindAddr string, timeout time.Duration, tlsConfig *tls.Config) error {
 	if timeout <= 0 {
 		timeout = defaultHealthcheckTimeout
 	}
 	hosts, port := healthcheckTargets(bindAddr)
 	// No proxy: HTTP_PROXY exempts loopback only, and the probe must reach the bound address directly.
-	client := &http.Client{Timeout: timeout, Transport: &http.Transport{Proxy: nil}}
+	client := &http.Client{Timeout: timeout, Transport: &http.Transport{Proxy: nil, TLSClientConfig: tlsConfig}}
+	scheme := "http"
+	if tlsConfig != nil {
+		scheme = "https"
+	}
 	var err error
 	for _, host := range hosts {
 		// url.URL escapes an IPv6 zone ("fe80::1%eth0") that a concatenated string would leave unparseable.
-		target := url.URL{Scheme: "http", Host: net.JoinHostPort(host, port), Path: healthcheckPath}
+		target := url.URL{Scheme: scheme, Host: net.JoinHostPort(host, port), Path: healthcheckPath}
 		request := &http.Request{Method: http.MethodGet, URL: &target, Header: make(http.Header), Host: healthcheckHostHeader(host)}
 		var resp *http.Response
 		resp, err = client.Do(request)
@@ -57,6 +70,25 @@ func runHealthcheck(bindAddr string, timeout time.Duration) error {
 		return nil
 	}
 	return err
+}
+
+// healthcheckTLSConfig is the client side of the container probe when the
+// listener serves TLS; nil when it does not. The probe only ever dials the
+// server's own bound address, whose certificate names a public host rather
+// than that address, so the chain is not verified; when the listener demands
+// a client certificate the probe presents the server's own pair, which the
+// client CA must therefore accept (otherwise override the container
+// healthcheck, see docs/self-hosting.md).
+func healthcheckTLSConfig(cfg config.Config) (*tls.Config, error) {
+	serverTLS, err := cfg.TLSConfig()
+	if err != nil || serverTLS == nil {
+		return nil, err
+	}
+	probe := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true} //nolint:gosec // loopback probe of this process's own listener, see above
+	if cfg.TLSClientCAFile != "" {
+		probe.Certificates = serverTLS.Certificates
+	}
+	return probe, nil
 }
 
 // healthcheckHostHeader is the Host the probe sends: a BIND_ADDR name need

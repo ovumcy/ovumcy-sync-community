@@ -1748,6 +1748,8 @@ type serverTestOptions struct {
 	// maxSessions overrides the per-account session ceiling; zero keeps the
 	// service default.
 	maxSessions int
+	// hstsMaxAge, when positive, turns Strict-Transport-Security on.
+	hstsMaxAge int
 }
 
 // newTestStore opens a migrated store and registers its cleanup. Tests pass
@@ -1884,6 +1886,7 @@ func newTestServerWithOptions(t *testing.T, options serverTestOptions) http.Hand
 			TrustedProxyCIDRs:    options.trustedProxyCIDRs,
 			RegistrationDisabled: options.disableRegistration,
 			BlobSlotWait:         options.blobSlotWait,
+			HSTSMaxAge:           options.hstsMaxAge,
 		},
 	)
 }

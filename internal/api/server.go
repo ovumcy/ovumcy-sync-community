@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/netip"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -54,6 +55,7 @@ type Server struct {
 	blobSlotWait        time.Duration
 	blobBusyRetryAfter  int64
 	readinessCheck      func(context.Context) error
+	hstsValue           string
 	mux                 *http.ServeMux
 }
 
@@ -78,6 +80,9 @@ type ServerOptions struct {
 	// BlobSlotWait bounds a blob transfer's wait for a slot; zero means
 	// defaultBlobSlotWait. BlobSlotWaitFor derives it from the HTTP timeouts.
 	BlobSlotWait time.Duration
+	// HSTSMaxAge, in seconds, adds Strict-Transport-Security to every response;
+	// zero sends none. Config refuses it unless TLS is served or stated upstream.
+	HSTSMaxAge int
 }
 
 func NewServer(
@@ -144,6 +149,9 @@ func NewServer(
 	if auth != nil {
 		auth.SetSessionIssueGate(server.sessionIssuePeek, server.sessionIssueGate)
 		auth.SetDeviceLoginGate(server.deviceLoginGate)
+	}
+	if options.HSTSMaxAge > 0 {
+		server.hstsValue = "max-age=" + strconv.Itoa(options.HSTSMaxAge)
 	}
 	server.routes()
 	return server
@@ -222,6 +230,9 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	writer.Header().Set("Referrer-Policy", "no-referrer")
 	writer.Header().Set("X-Frame-Options", "DENY")
 	writer.Header().Set("X-Content-Type-Options", "nosniff")
+	if s.hstsValue != "" {
+		writer.Header().Set("Strict-Transport-Security", s.hstsValue)
+	}
 
 	// A page on a domain rebound to this server's address sends same-origin
 	// fetches with no Origin, which the gates below let through; only the Host

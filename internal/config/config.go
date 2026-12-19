@@ -2,6 +2,8 @@ package config
 
 import (
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -141,6 +143,82 @@ type Config struct {
 	// admits a bearer token published in a public dev overlay, for a throwaway
 	// local stack only; startup logs a warning while it is set.
 	AllowDevPlaceholderSecrets bool
+	// TLSCertFile / TLSKeyFile (TLS_CERT_FILE, TLS_KEY_FILE; both or neither)
+	// turn the listener into a direct TLS one (1.2 minimum), so the bridge and
+	// metrics hop can be encrypted end to end without a mesh or a sidecar.
+	// TLSClientCAFile (TLS_CLIENT_CA_FILE) additionally requires a client
+	// certificate signed by that CA (mTLS). Empty = plain HTTP, as before.
+	TLSCertFile     string
+	TLSKeyFile      string
+	TLSClientCAFile string
+	// TLSTerminatedUpstream (TLS_TERMINATED_UPSTREAM, default false) states that
+	// a proxy in front terminates TLS for every client. It only licenses
+	// HSTS_MAX_AGE; it changes nothing about the listener.
+	TLSTerminatedUpstream bool
+	// HSTSMaxAge, from HSTS_MAX_AGE in seconds, adds Strict-Transport-Security
+	// to every response. 0 (unset) sends no header. Refused unless the TLS
+	// listener is on or TLS_TERMINATED_UPSTREAM=true, because the header on a
+	// deployment that does not serve HTTPS locks browsers out.
+	HSTSMaxAge int
+}
+
+// MaxHSTSMaxAge is the largest HSTS_MAX_AGE accepted (two years); a larger
+// number is almost always a unit slip.
+const MaxHSTSMaxAge = 63072000
+
+// TLSEnabled reports whether the process serves TLS itself.
+func (c Config) TLSEnabled() bool {
+	return c.TLSCertFile != "" && c.TLSKeyFile != ""
+}
+
+// secretFromEnv reads the secret NAME from the environment, or from the file
+// named by NAME_FILE (a Docker or Compose secret). Both set is refused, an
+// unreadable or empty file is refused, and no error carries the value.
+func secretFromEnv(name string) (string, error) {
+	direct := os.Getenv(name)
+	path := strings.TrimSpace(os.Getenv(name + "_FILE"))
+	if path == "" {
+		return direct, nil
+	}
+	if direct != "" {
+		return "", fmt.Errorf("%s and %s_FILE are both set; set only one", name, name)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("%s_FILE cannot be read: %w", name, errors.Unwrap(err))
+	}
+	value := strings.TrimRight(string(data), "\r\n")
+	if strings.TrimSpace(value) == "" {
+		return "", fmt.Errorf("%s_FILE is empty", name)
+	}
+	return value, nil
+}
+
+// TLSConfig loads the listener's certificate and optional client CA; nil when
+// the TLS listener is off. serve calls it before opening the database, so an
+// unreadable or invalid file stops startup.
+func (c Config) TLSConfig() (*tls.Config, error) {
+	if !c.TLSEnabled() {
+		return nil, nil
+	}
+	pair, err := tls.LoadX509KeyPair(c.TLSCertFile, c.TLSKeyFile)
+	if err != nil {
+		return nil, fmt.Errorf("TLS_CERT_FILE / TLS_KEY_FILE cannot be loaded as a certificate and key pair")
+	}
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}}
+	if c.TLSClientCAFile != "" {
+		pem, err := os.ReadFile(c.TLSClientCAFile)
+		if err != nil {
+			return nil, fmt.Errorf("TLS_CLIENT_CA_FILE cannot be read: %w", errors.Unwrap(err))
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("TLS_CLIENT_CA_FILE holds no PEM certificate")
+		}
+		cfg.ClientCAs = pool
+		cfg.ClientAuth = tls.RequireAndVerifyClientCert
+	}
+	return cfg, nil
 }
 
 func Load() (Config, error) {
@@ -202,6 +280,24 @@ func Load() (Config, error) {
 	}
 
 	fieldKey, err := fieldEncryptionKeyFromEnv("FIELD_ENCRYPTION_KEY")
+	if err != nil {
+		return Config{}, err
+	}
+
+	managedBridgeToken, err := secretFromEnv("MANAGED_BRIDGE_TOKEN")
+	if err != nil {
+		return Config{}, err
+	}
+	metricsBearerToken, err := secretFromEnv("METRICS_BEARER_TOKEN")
+	if err != nil {
+		return Config{}, err
+	}
+
+	tlsTerminatedUpstream, err := boolFromEnv("TLS_TERMINATED_UPSTREAM", false)
+	if err != nil {
+		return Config{}, err
+	}
+	hstsMaxAge, err := intFromEnv("HSTS_MAX_AGE", 0)
 	if err != nil {
 		return Config{}, err
 	}
@@ -275,9 +371,9 @@ func Load() (Config, error) {
 		MaxSessionsPerAccount:      maxSessionsPerAccount,
 		SyncRateLimitCount:         syncRateLimitCount,
 		SyncRateLimitWindow:        syncRateLimitWindow,
-		ManagedBridgeToken:         os.Getenv("MANAGED_BRIDGE_TOKEN"),
+		ManagedBridgeToken:         managedBridgeToken,
 		MetricsEnabled:             metricsEnabled,
-		MetricsBearerToken:         os.Getenv("METRICS_BEARER_TOKEN"),
+		MetricsBearerToken:         metricsBearerToken,
 		AllowedOrigins:             csvListFromEnv("ALLOWED_ORIGINS"),
 		AllowedHosts:               allowedHosts,
 		TrustedProxyCIDRs:          csvListFromEnv("TRUSTED_PROXY_CIDRS"),
@@ -294,6 +390,11 @@ func Load() (Config, error) {
 
 		LapsedAccountSweepMaxDeletes: lapsedAccountSweepMaxDeletes,
 		AllowDevPlaceholderSecrets:   allowDevPlaceholderSecrets,
+		TLSCertFile:                  strings.TrimSpace(os.Getenv("TLS_CERT_FILE")),
+		TLSKeyFile:                   strings.TrimSpace(os.Getenv("TLS_KEY_FILE")),
+		TLSClientCAFile:              strings.TrimSpace(os.Getenv("TLS_CLIENT_CA_FILE")),
+		TLSTerminatedUpstream:        tlsTerminatedUpstream,
+		HSTSMaxAge:                   hstsMaxAge,
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -304,7 +405,11 @@ func Load() (Config, error) {
 }
 
 func fieldEncryptionKeyFromEnv(name string) ([]byte, error) {
-	raw := strings.TrimSpace(os.Getenv(name))
+	fromEnv, err := secretFromEnv(name)
+	if err != nil {
+		return nil, err
+	}
+	raw := strings.TrimSpace(fromEnv)
 	if raw == "" {
 		return nil, nil
 	}
@@ -422,6 +527,18 @@ func (c Config) Validate() error {
 	}
 	if c.LapsedAccountGracePeriod < MinLapsedAccountGracePeriod {
 		return fmt.Errorf("LAPSED_ACCOUNT_GRACE_PERIOD must be at least %s", MinLapsedAccountGracePeriod)
+	}
+	if (c.TLSCertFile == "") != (c.TLSKeyFile == "") {
+		return fmt.Errorf("TLS_CERT_FILE and TLS_KEY_FILE must be set together")
+	}
+	if c.TLSClientCAFile != "" && !c.TLSEnabled() {
+		return fmt.Errorf("TLS_CLIENT_CA_FILE requires TLS_CERT_FILE and TLS_KEY_FILE")
+	}
+	if c.HSTSMaxAge < 0 || c.HSTSMaxAge > MaxHSTSMaxAge {
+		return fmt.Errorf("HSTS_MAX_AGE must be between 0 and %d seconds", MaxHSTSMaxAge)
+	}
+	if c.HSTSMaxAge > 0 && !c.TLSEnabled() && !c.TLSTerminatedUpstream {
+		return fmt.Errorf("HSTS_MAX_AGE requires TLS_CERT_FILE and TLS_KEY_FILE, or TLS_TERMINATED_UPSTREAM=true")
 	}
 	// A placeholder key leaves every stored TOTP secret readable by anyone
 	// holding the database.

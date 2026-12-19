@@ -64,7 +64,11 @@ func run(args []string) error {
 	case "migrate":
 		return runMigrate(cfg)
 	case "healthcheck":
-		return runHealthcheck(cfg.BindAddr, 0)
+		probeTLS, err := healthcheckTLSConfig(cfg)
+		if err != nil {
+			return err
+		}
+		return runHealthcheckTLS(cfg.BindAddr, 0, probeTLS)
 	case "purge-lapsed-accounts":
 		return runPurgeLapsedAccounts(cfg, args[1:], os.Stdout)
 	default:
@@ -118,6 +122,12 @@ func warnReservedNamespaceAccounts(ctx context.Context, store *db.Store) {
 }
 
 func runServe(cfg config.Config) error {
+	// Before the database opens: an unreadable certificate stops startup
+	// without touching the volume.
+	tlsConfig, err := cfg.TLSConfig()
+	if err != nil {
+		return fmt.Errorf("tls: %w", err)
+	}
 	store, err := db.Open(cfg.DBPath)
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
@@ -178,8 +188,10 @@ func runServe(cfg config.Config) error {
 			TrustedProxyCIDRs:    cfg.TrustedProxyCIDRs,
 			RegistrationDisabled: !cfg.RegistrationEnabled,                                       // codecov:ignore -- same seam as SyncRateLimitCount above; the gate is covered in internal/api and the value in the config tests.
 			BlobSlotWait:         api.BlobSlotWaitFor(cfg.HTTPReadTimeout, cfg.HTTPWriteTimeout), // codecov:ignore -- same seam as SyncRateLimitCount above; the derivation is covered in internal/api.
+			HSTSMaxAge:           cfg.HSTSMaxAge,                                                 // codecov:ignore -- same seam as SyncRateLimitCount above; the header is covered in internal/api and the value in the config tests.
 		},
 	))
+	server.TLSConfig = tlsConfig
 
 	// codecov:ignore:start -- process wiring reached only once ListenAndServe is
 	// about to run. runServe's tested error paths (run_test.go) all return
@@ -235,9 +247,17 @@ func runServe(cfg config.Config) error {
 		)
 	}()
 
-	log.Printf("ovumcy-sync-community listening on %s", cfg.BindAddr)
-	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		return fmt.Errorf("serve: %w", err)
+	var serveErr error
+	if tlsConfig != nil {
+		log.Printf("ovumcy-sync-community listening on %s (TLS)", cfg.BindAddr)
+		// The certificate is already in server.TLSConfig.
+		serveErr = server.ListenAndServeTLS("", "")
+	} else {
+		log.Printf("ovumcy-sync-community listening on %s", cfg.BindAddr)
+		serveErr = server.ListenAndServe()
+	}
+	if serveErr != nil && serveErr != http.ErrServerClosed {
+		return fmt.Errorf("serve: %w", serveErr)
 	}
 	<-drained
 	// codecov:ignore:end

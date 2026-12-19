@@ -38,9 +38,42 @@ Core tracking in the Ovumcy app still remains local-first. This server is for op
 - reverse proxy forwards to `http://127.0.0.1:8080`
 - the reverse proxy is responsible for certificates, TLS policy, and internet exposure
 
-The app sets no `Strict-Transport-Security` header itself, so the TLS edge must send it (`max-age=31536000`); the example configs under `docs/examples/reverse-proxy` and `deploy/caddy` do.
+By default the app sends no `Strict-Transport-Security` header, so the TLS edge must send it (`max-age=31536000`); the example configs under `docs/examples/reverse-proxy` and `deploy/caddy` do. An edge that cannot set it can have the app do it: `HSTS_MAX_AGE=<seconds>` adds the header to every response, and startup refuses it unless you also state that TLS is terminated for every client, either with `TLS_TERMINATED_UPSTREAM=true` (a proxy in front) or by serving TLS from the app itself (below). Unset, no header is sent.
 
-This service itself does not terminate TLS. Never point clients at its raw `http://` port, on the public internet or on a LAN.
+By default this service does not terminate TLS. Never point clients at its raw `http://` port, on the public internet or on a LAN.
+
+### Encrypting The Bridge And Metrics Hop
+
+The managed bridge and `/metrics` authenticate with a static bearer token, so the hop that carries it must be encrypted whenever it crosses a network that is not a single trusted host: use the direct TLS listener below, a WireGuard or other mesh link, or a TLS-terminating sidecar. Plain HTTP is acceptable only on loopback or a host-internal Docker network.
+
+To serve TLS from the app itself, set both `TLS_CERT_FILE` and `TLS_KEY_FILE` (PEM paths inside the container). Setting only one, or pointing at an unreadable or invalid file, stops startup. The listener accepts TLS 1.2 and newer. Add `TLS_CLIENT_CA_FILE` to require a client certificate signed by that CA (mutual TLS), for example for the managed service's bridge client. The container `HEALTHCHECK` then probes over HTTPS on the loopback address; with mutual TLS it presents the server's own certificate, so either have the client CA also accept it or replace the healthcheck.
+
+## Secrets From Files
+
+`MANAGED_BRIDGE_TOKEN`, `METRICS_BEARER_TOKEN` and `FIELD_ENCRYPTION_KEY` each accept a `_FILE` variant (`MANAGED_BRIDGE_TOKEN_FILE`, `METRICS_BEARER_TOKEN_FILE`, `FIELD_ENCRYPTION_KEY_FILE`) naming a file whose content is the value; a trailing newline is dropped. Setting both a variable and its `_FILE` variant, or naming an unreadable or empty file, stops startup, and no error prints the value. With Compose secrets:
+
+```yaml
+services:
+  ovumcy-sync-community:
+    environment:
+      MANAGED_BRIDGE_TOKEN_FILE: /run/secrets/managed_bridge_token
+      FIELD_ENCRYPTION_KEY_FILE: /run/secrets/field_encryption_key
+    secrets:
+      - managed_bridge_token
+      - field_encryption_key
+secrets:
+  managed_bridge_token:
+    file: ./secrets/managed_bridge_token
+  field_encryption_key:
+    file: ./secrets/field_encryption_key
+```
+
+Leave the plain variable empty (as the base compose does) when using the `_FILE` form.
+
+### Rotation Schedule
+
+- **Bridge and metrics tokens:** rotate at least every 90 days, and at once when a host, backup or operator account that could read them is lost. Generate a new value, update the server and its one caller (the managed service, or your scraper), and restart; the old value stops working at the restart.
+- **`FIELD_ENCRYPTION_KEY`:** there is no in-place rotation (see "Operational Notes" under Two-Factor Authentication). Rotate only on suspected exposure: change the key, and every 2FA-enabled owner re-enrolls. Keep the key in your backups next to the database.
 
 ## TLS Is Required For The Mobile App
 
