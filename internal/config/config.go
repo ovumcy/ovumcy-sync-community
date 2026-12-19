@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -194,9 +195,48 @@ func secretFromEnv(name string) (string, error) {
 	return value, nil
 }
 
+// certReloader serves the listener's key pair and reloads it when either
+// file's modification time or size changes, so a renewed certificate is used
+// without a restart. A pair that fails to load keeps the previous one.
+type certReloader struct {
+	certFile, keyFile string
+	mu                sync.Mutex
+	current           *tls.Certificate
+	stamp             string
+	checked           time.Time
+}
+
+// certReloadCheckInterval bounds how often a handshake stats the files.
+const certReloadCheckInterval = time.Minute
+
+func certFilesStamp(certFile, keyFile string) string {
+	var stamp strings.Builder
+	for _, path := range []string{certFile, keyFile} {
+		if info, err := os.Stat(path); err == nil {
+			fmt.Fprintf(&stamp, "%d:%d;", info.ModTime().UnixNano(), info.Size())
+		}
+	}
+	return stamp.String()
+}
+
+func (r *certReloader) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if now := time.Now(); now.Sub(r.checked) >= certReloadCheckInterval {
+		r.checked = now
+		if stamp := certFilesStamp(r.certFile, r.keyFile); stamp != r.stamp {
+			if pair, err := tls.LoadX509KeyPair(r.certFile, r.keyFile); err == nil {
+				r.current, r.stamp = &pair, stamp
+			}
+		}
+	}
+	return r.current, nil
+}
+
 // TLSConfig loads the listener's certificate and optional client CA; nil when
 // the TLS listener is off. serve calls it before opening the database, so an
-// unreadable or invalid file stops startup.
+// unreadable or invalid file stops startup. The certificate is reloaded from
+// disk after a renewal (certReloader).
 func (c Config) TLSConfig() (*tls.Config, error) {
 	if !c.TLSEnabled() {
 		return nil, nil
@@ -205,7 +245,8 @@ func (c Config) TLSConfig() (*tls.Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("TLS_CERT_FILE / TLS_KEY_FILE cannot be loaded as a certificate and key pair")
 	}
-	cfg := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}}
+	reloader := &certReloader{certFile: c.TLSCertFile, keyFile: c.TLSKeyFile, current: &pair, stamp: certFilesStamp(c.TLSCertFile, c.TLSKeyFile)}
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}, GetCertificate: reloader.get}
 	if c.TLSClientCAFile != "" {
 		pem, err := os.ReadFile(c.TLSClientCAFile)
 		if err != nil {

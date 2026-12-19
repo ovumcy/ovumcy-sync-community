@@ -54,6 +54,48 @@ func writeTestCertPair(t *testing.T, dir string) (certPath, keyPath string) {
 	return certPath, keyPath
 }
 
+func TestTLSCertificateIsReloadedAfterRenewalAndKeptOnABrokenOne(t *testing.T) {
+	dir := t.TempDir()
+	certPath, keyPath := writeTestCertPair(t, dir)
+	tlsCfg, err := Config{TLSCertFile: certPath, TLSKeyFile: keyPath}.TLSConfig()
+	if err != nil || tlsCfg.GetCertificate == nil {
+		t.Fatalf("TLSConfig() = %v, %v; want a reloading GetCertificate", tlsCfg, err)
+	}
+	first, err := tlsCfg.GetCertificate(nil)
+	if err != nil || first == nil {
+		t.Fatalf("GetCertificate() = %v, %v", first, err)
+	}
+
+	// A renewal on disk: a new pair, with a later modification time.
+	writeTestCertPair(t, dir)
+	later := time.Now().Add(time.Hour)
+	for _, path := range []string{certPath, keyPath} {
+		if err := os.Chtimes(path, later, later); err != nil {
+			t.Fatalf("chtimes: %v", err)
+		}
+	}
+	reloader := &certReloader{certFile: certPath, keyFile: keyPath, current: first, stamp: "stale"}
+	renewed, _ := reloader.get(nil)
+	if string(renewed.Certificate[0]) == string(first.Certificate[0]) {
+		t.Fatal("the renewed certificate was not loaded")
+	}
+
+	// A half-written renewal keeps serving the last good pair.
+	if err := os.WriteFile(certPath, []byte("not a certificate"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	reloader.checked = time.Time{}
+	if kept, _ := reloader.get(nil); kept != renewed {
+		t.Fatal("a broken certificate file replaced the last good pair")
+	}
+
+	// Within the check interval the files are not looked at.
+	reloader.stamp, reloader.checked = "stale", time.Now()
+	if same, _ := reloader.get(nil); same != renewed {
+		t.Fatal("the files were re-read inside the check interval")
+	}
+}
+
 func writeSecretFile(t *testing.T, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "secret")
