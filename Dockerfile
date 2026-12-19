@@ -1,4 +1,7 @@
-FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS build
+# The build stage runs on the builder's own platform and cross-compiles: a Go
+# binary built with CGO off and -trimpath is the same whichever host built it,
+# so a rebuild needs no emulation to reproduce the published digest.
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS build
 
 ARG TARGETOS
 ARG TARGETARCH
@@ -10,7 +13,7 @@ RUN go mod download
 
 COPY . .
 
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /out/ovumcy-sync-community ./cmd/ovumcy-sync-community
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/ovumcy-sync-community ./cmd/ovumcy-sync-community
 
 # Prepare a /data dir to copy into the distroless image (no shell there to mkdir at runtime).
 RUN mkdir -p /out/data

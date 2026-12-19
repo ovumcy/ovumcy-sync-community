@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **The image is reproducible.** Labels and timestamps come from the commit and BuildKit is pinned, so a rebuild of the same commit gives the same index digest. An image is published only after a second build on a separate runner reproduced it; the release notes list the digest, and `docs/self-hosting.md` shows how to rebuild it yourself.
+- **The image index no longer carries BuildKit's own attestation manifests** (`unknown/unknown` platform entries). They embedded build timestamps; the signed SLSA provenance and both SBOMs are attested on the digest as before.
+- **A release tag re-runs the test suite and govulncheck at the tagged commit** before its image is built, and CI runs the documented `cosign verify` and `gh attestation verify` commands against every published image.
+
 ## [0.4.7] - 2026-12-15
 
 ### Compatibility

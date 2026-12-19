@@ -263,6 +263,38 @@ Two notes on the `oci://` form: resolve the tag to a digest yourself if you want
 verified, and log in to `ghcr.io` first — `gh attestation verify` reads the image reference through
 your container registry credentials.
 
+CI runs every `cosign verify` and `gh attestation verify` command above, as written, against each
+image it publishes (`scripts/verify-release-docs.sh`), so a command that stops working fails the
+build rather than your verification.
+
+### Rebuilding the image yourself
+
+Every image published after v0.4.7 is reproducible: building the same commit with the same pinned
+BuildKit gives the same image index digest. CI publishes an image only after a second build on a
+separate runner arrived at that digest, and each release's notes list it. To check it yourself, with Docker, git and `jq`:
+
+```bash
+git clone https://github.com/ovumcy/ovumcy-sync-community && cd ovumcy-sync-community
+git checkout v<version>
+docker buildx create --name ovumcy-repro --driver docker-container \
+  --driver-opt image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+VERSION=v<version> BUILDER=ovumcy-repro bash scripts/reproducible-build.sh rebuild
+docker buildx imagetools inspect ghcr.io/ovumcy/ovumcy-sync-community:<version>
+```
+
+The `index` digest in `rebuild/digests.txt` must equal the `Digest:` the last command prints, which
+is the digest `cosign verify` above checked. The build fetches modules through the Go proxy and
+checks each against `go.sum`; base images are pinned by digest.
+
+### What verification does not prove
+
+Verification proves what an image is, not what a server runs. A signature, provenance and a
+matching rebuild show that an image digest was built from this repository's source at a given
+commit. Nothing lets you attest what a remote operator actually runs: whether it is that image,
+unmodified, with which configuration. If you use a server someone else operates, the protection of
+your health data comes from the zero-knowledge design — the server never holds it in plaintext — not
+from release verification.
+
 ## Account Deletion
 
 `DELETE /account` lets an authenticated owner permanently erase their own account and every row this server holds for it: sessions, devices, the encrypted sync blob, the wrapped recovery-key package, any pending password reset token, and any pending TOTP login challenge. The bridge purge and the lapsed sweep erase a managed account the same way, except that one with a stamped revoke keeps a single row: its id and the newest revoke time (`managed_revoke_tombstones`). This exists for Google Play data-deletion compliance and general privacy hygiene.

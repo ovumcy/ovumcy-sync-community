@@ -1,0 +1,131 @@
+name: Reproducible Build
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+# A pull request that touches a build input is built twice on two runners and
+# must arrive at one digest, so a change that breaks reproducibility is caught
+# before main, where docker-image.yml would refuse to publish it. The weekly
+# run rebuilds the newest release and compares it with the digest in GHCR:
+# the published image must stay reproducible from source after the fact.
+on:
+  pull_request:
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - go.mod
+      - go.sum
+      - scripts/reproducible-build.sh
+      - .github/workflows/reproducible-build.yml
+      - .github/workflows/docker-image.yml
+  schedule:
+    - cron: "29 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  target:
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.pick.outputs.ref }}
+      version: ${{ steps.pick.outputs.version }}
+      buildkit: ${{ steps.pick.outputs.buildkit }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Pick the commit to rebuild
+        id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          # One BuildKit pin for both workflows: the one publish uses.
+          buildkit=$(sed -nE 's/^  BUILDKIT_IMAGE: (\S+)$/\1/p' .github/workflows/docker-image.yml)
+          [ -n "$buildkit" ] || { echo "::error::no BUILDKIT_IMAGE in docker-image.yml"; exit 1; }
+          echo "buildkit=$buildkit" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" = pull_request ]; then
+            echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+            echo "version=ci" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tag=$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          # Releases cut before the reproducible pipeline were not built to be
+          # rebuilt; there is nothing to compare until the first one after it.
+          if ! git cat-file -e "$tag:scripts/reproducible-build.sh" 2>/dev/null; then
+            echo "::notice::$tag predates reproducible builds; nothing to compare"
+            echo "ref=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "ref=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$tag" >> "$GITHUB_OUTPUT"
+
+  rebuild:
+    needs: target
+    if: needs.target.outputs.ref != ''
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        run: [first, second]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.target.outputs.ref }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=${{ needs.target.outputs.buildkit }}
+
+      - name: Build
+        env:
+          VERSION: ${{ needs.target.outputs.version }}
+        run: bash scripts/reproducible-build.sh .tmp/rebuild
+
+      - name: Upload digests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digests-${{ matrix.run }}
+          path: .tmp/rebuild/digests.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  compare:
+    needs: [target, rebuild]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digests-*
+
+      - name: Compare
+        env:
+          TAG: ${{ needs.target.outputs.version }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Rebuilds of ${TAG}"
+            echo '```'
+            cat digests-first/digests.txt
+            echo '---'
+            cat digests-second/digests.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if ! diff -u digests-first/digests.txt digests-second/digests.txt; then
+            echo "::error::two clean builds of the same commit differ; docker-image.yml would refuse to publish this"
+            exit 1
+          fi
+          [ "$TAG" = ci ] && exit 0
+          rebuilt=$(awk '$1 == "index" { print $2 }' digests-first/digests.txt)
+          published="sha256:$(skopeo inspect --raw "docker://ghcr.io/${GITHUB_REPOSITORY}:${TAG#v}" | sha256sum | cut -d' ' -f1)"
+          echo "published ${TAG}: ${published}" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$rebuilt" != "$published" ]; then
+            echo "::error::${TAG} rebuilds to ${rebuilt}; GHCR serves ${published}"
+            exit 1
+          fi
