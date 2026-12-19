@@ -198,7 +198,7 @@ func TestRegistrationCapsTakenLoginRefusalsPerClientAddress(t *testing.T) {
 
 	// Spend all but one slot, as earlier refusals would have.
 	limit := registerFailureRateLimitCount(100)
-	for i := 0; i < limit-1; i++ {
+	for range limit - 1 {
 		server.registerFailLimiter.Reserve(key)
 	}
 	registerFromAddress(t, handler, prober+":1000", "taken@example.com", http.StatusBadRequest)
@@ -240,7 +240,7 @@ func TestRotatingAttachedDevicesCannotExceedOneBudgetPerWindow(t *testing.T) {
 
 	// Each device has its own (login, device) bucket with room, yet the whole
 	// device path holds one budget: the guesses past it are refused.
-	for i := 0; i < budget; i++ {
+	for i := range budget {
 		loginWithDevice(t, handler, 1+i, "wrong password", devices[i], http.StatusUnauthorized)
 	}
 	// The right password from a fresh attached device now answers as a wrong
