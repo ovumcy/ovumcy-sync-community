@@ -127,6 +127,7 @@ func (s *SyncService) Capabilities() models.CapabilityDocument {
 		MaxBlobBytes:       int64(s.maxBlobBytes),
 		AtomicRekey:        true,
 		BlobCreateIfAbsent: true,
+		LoginDeviceID:      true,
 	}
 }
 
@@ -144,6 +145,7 @@ func (s *SyncService) CapabilitiesForAccount(account models.Account) models.Capa
 			MaxBlobBytes:       int64(s.maxBlobBytes),
 			AtomicRekey:        true,
 			BlobCreateIfAbsent: true,
+			LoginDeviceID:      true,
 		}
 	}
 
