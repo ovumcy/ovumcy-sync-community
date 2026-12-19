@@ -470,6 +470,7 @@ jobs:
     needs: publish
     runs-on: ubuntu-latest
     permissions:
+      attestations: read
       contents: read
       packages: read
     steps:
