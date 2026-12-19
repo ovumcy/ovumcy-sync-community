@@ -214,3 +214,71 @@ func TestRegistrationCapsTakenLoginRefusalsPerClientAddress(t *testing.T) {
 	// Another address is untouched.
 	registerFromAddress(t, handler, "198.51.100.78:1000", "free-login@example.com", http.StatusCreated)
 }
+
+func attachExtraDevice(t *testing.T, handler http.Handler, sessionToken, deviceID string) {
+	t.Helper()
+
+	performJSONRequest(t, handler, http.MethodPost, "/sync/devices", map[string]string{
+		"device_id":    deviceID,
+		"device_label": "Extra",
+	}, sessionToken, http.StatusOK)
+}
+
+func TestRotatingAttachedDevicesCannotExceedOneBudgetPerWindow(t *testing.T) {
+	const budget = 3
+	handler := newTestServerWithOptions(t, serverTestOptions{authRateLimitCount: budget, syncRateLimitCount: 100})
+	registerLockoutVictim(t, handler)
+	devices := []string{"rot-device-0001", "rot-device-0002", "rot-device-0003", "rot-device-0004"}
+	for i, deviceID := range devices {
+		// A session binds to its first device, so each device attaches from
+		// a session of its own.
+		var session registerPayload
+		decodeResponse(t, []byte(loginWithDevice(t, handler, 50+i, deviceBypassPassword, "", http.StatusOK)), &session)
+		attachExtraDevice(t, handler, session.SessionToken, deviceID)
+	}
+	fillIdentifierBucket(t, handler, budget)
+
+	// Each device has its own (login, device) bucket with room, yet the whole
+	// device path holds one budget: the guesses past it are refused.
+	for i := 0; i < budget; i++ {
+		loginWithDevice(t, handler, 1+i, "wrong password", devices[i], http.StatusUnauthorized)
+	}
+	// The right password from a fresh attached device now answers as a wrong
+	// one, without any compare.
+	loginWithDevice(t, handler, 10, deviceBypassPassword, devices[3], http.StatusUnauthorized)
+	loginWithDevice(t, handler, 11, deviceBypassPassword, devices[0], http.StatusUnauthorized)
+}
+
+func TestUnknownDeviceIDsDoNotSpendTheAccountDeviceBudget(t *testing.T) {
+	const budget = 2
+	handler := newTestServerWithOptions(t, serverTestOptions{authRateLimitCount: budget})
+	attachOwnerDevice(t, handler)
+	fillIdentifierBucket(t, handler, budget)
+
+	for i := 1; i <= 3*budget; i++ {
+		loginWithDevice(t, handler, i, "wrong password", fmt.Sprintf("invented-device-%04d", i), http.StatusUnauthorized)
+	}
+	loginWithDevice(t, handler, 20, deviceBypassPassword, ownerDeviceID, http.StatusOK)
+}
+
+func TestAttachedDeviceStillSignsInPastASpentIdentifierBucketWithinBudget(t *testing.T) {
+	handler := newTestServerWithOptions(t, serverTestOptions{authRateLimitCount: 3})
+	attachOwnerDevice(t, handler)
+	fillIdentifierBucket(t, handler, 3)
+
+	loginWithDevice(t, handler, 1, "wrong password", ownerDeviceID, http.StatusUnauthorized)
+	loginWithDevice(t, handler, 2, deviceBypassPassword, ownerDeviceID, http.StatusOK)
+}
+
+func TestLoginTrimsTheDeviceID(t *testing.T) {
+	handler := newTestServerWithOptions(t, serverTestOptions{authRateLimitCount: 2})
+	attachOwnerDevice(t, handler)
+	fillIdentifierBucket(t, handler, 2)
+
+	loginWithDevice(t, handler, 1, deviceBypassPassword, "  "+ownerDeviceID+"\t", http.StatusOK)
+
+	// A padded and a bare id are one device bucket, not two.
+	loginWithDevice(t, handler, 2, "wrong password", ownerDeviceID, http.StatusUnauthorized)
+	loginWithDevice(t, handler, 3, "wrong password", " "+ownerDeviceID+" ", http.StatusUnauthorized)
+	loginWithDevice(t, handler, 4, "wrong password", ownerDeviceID+"  ", http.StatusTooManyRequests)
+}

@@ -143,6 +143,7 @@ func NewServer(
 	// password (or TOTP challenge) verified and before the session insert.
 	if auth != nil {
 		auth.SetSessionIssueGate(server.sessionIssuePeek, server.sessionIssueGate)
+		auth.SetDeviceLoginGate(server.deviceLoginGate)
 	}
 	server.routes()
 	return server
@@ -605,6 +606,9 @@ func (s *Server) handleLogin(writer http.ResponseWriter, request *http.Request) 
 	// matches nothing confirms no password. The per-IP slot above and the
 	// per-account session-issue budget still apply.
 	identifierSlot, ok := s.reserveLoginIdentifier(payload.Login)
+	// Trimmed like the attach path, so the stored id and the one named here
+	// compare equal and key one bucket.
+	payload.DeviceID = strings.TrimSpace(payload.DeviceID)
 	deviceID := ""
 	var deviceSlot security.Reservation
 	if !ok {
@@ -2001,6 +2005,23 @@ func (s *Server) sessionIssueGate(accountID string) (refund func(), ok bool) {
 	}
 	var once sync.Once
 	return func() { once.Do(func() { s.sessionIssueLimiter.Refund(reservation) }) }, true
+}
+
+// deviceLoginGate charges one device-path login attempt to an account-wide
+// bucket on the auth limiter (the same AUTH_RATE_LIMIT_COUNT ceiling and
+// window as the per-login budget, no knob of its own). Device ids are listed
+// to any session holder, so the per-login-and-device bucket alone would add a
+// full budget per device; this bucket keeps the whole device path at one
+// budget per window. The service calls it only after the named device is
+// confirmed attached to the account. The refund returns the slot (at most
+// once) when the attempt issued a session.
+func (s *Server) deviceLoginGate(accountID string) (refund func(), ok bool) {
+	reservation, ok := s.authLimiter.Reserve("login_device_account:" + accountID)
+	if !ok {
+		return func() {}, false
+	}
+	var once sync.Once
+	return func() { once.Do(func() { s.authLimiter.Refund(reservation) }) }, true
 }
 
 // sessionReadRateLimitCount derives the read budget, leaving a non-positive or

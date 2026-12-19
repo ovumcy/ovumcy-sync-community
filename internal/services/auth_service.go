@@ -64,6 +64,17 @@ type AuthService struct {
 	// wrong credential, so it tells a guesser nothing about the credential
 	// or the account.
 	sessionIssuePeek func(accountID string) (full bool)
+	// deviceLoginGate is the account-wide budget of the device login path (nil
+	// = unmetered): see SetDeviceLoginGate.
+	deviceLoginGate func(accountID string) (refund func(), ok bool)
+}
+
+// SetDeviceLoginGate installs the account-wide budget a login past the
+// identifier budget draws on once its named device is confirmed attached. It
+// charges one attempt and reports whether it fit; refund gives the slot back
+// when the attempt issued a session.
+func (s *AuthService) SetDeviceLoginGate(gate func(accountID string) (refund func(), ok bool)) {
+	s.deviceLoginGate = gate
 }
 
 // SetSessionIssueGate installs the per-account budget a password login and a
@@ -290,6 +301,13 @@ func (s *AuthService) login(ctx context.Context, login string, password string, 
 	// this account. A missing device is answered exactly as a wrong password,
 	// after the one equalization, so a right password from an unknown device
 	// is indistinguishable from a wrong one.
+	//
+	// Device ids are not secrets (a session holder lists them), so the device
+	// path is also bounded per account: once an attached device is confirmed,
+	// the attempt draws on one account-wide budget before any compare, and a
+	// spent budget is answered as a wrong password without one. A stranger's
+	// invented ids never reach the charge.
+	refundDevicePath := func() {}
 	if requiredDeviceID != "" {
 		if _, err := s.store.FindDevice(ctx, account.ID, requiredDeviceID); err != nil {
 			if errors.Is(err, db.ErrNotFound) {
@@ -297,6 +315,16 @@ func (s *AuthService) login(ctx context.Context, login string, password string, 
 				return AuthResult{}, ErrInvalidCredentials
 			}
 			return AuthResult{}, err
+		}
+		if s.deviceLoginGate != nil {
+			refund, ok := s.deviceLoginGate(account.ID)
+			if !ok {
+				equalizePasswordTiming(password)
+				return AuthResult{}, ErrInvalidCredentials
+			}
+			if refund != nil {
+				refundDevicePath = refund
+			}
 		}
 	}
 
@@ -350,7 +378,12 @@ func (s *AuthService) login(ctx context.Context, login string, password string, 
 		}, nil
 	}
 
-	return s.createSessionForVerifiedPassword(ctx, account.ID, verifiedHash)
+	result, err := s.createSessionForVerifiedPassword(ctx, account.ID, verifiedHash)
+	if err == nil {
+		// A session was issued: only failures keep the device-path charge.
+		refundDevicePath()
+	}
+	return result, err
 }
 
 // innermostError follows the %w chain so a log line can name the cause's type
