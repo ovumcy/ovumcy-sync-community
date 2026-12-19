@@ -274,7 +274,7 @@ BuildKit gives the same image index digest. CI publishes an image only after a s
 separate runner arrived at that digest, and each release's notes list it. To check it yourself, with Docker, git and `jq`:
 
 ```bash
-git clone https://github.com/ovumcy/ovumcy-sync-community && cd ovumcy-sync-community
+git clone --config core.autocrlf=false https://github.com/ovumcy/ovumcy-sync-community && cd ovumcy-sync-community
 git checkout v<version>
 docker buildx create --name ovumcy-repro --driver docker-container \
   --driver-opt image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
@@ -284,7 +284,9 @@ docker buildx imagetools inspect ghcr.io/ovumcy/ovumcy-sync-community:<version>
 
 The `index` digest in `rebuild/digests.txt` must equal the `Digest:` the last command prints, which
 is the digest `cosign verify` above checked. The build fetches modules through the Go proxy and
-checks each against `go.sum`; base images are pinned by digest.
+checks each against `go.sum`; base images are pinned by digest. The clone keeps line endings as
+committed: a checkout that converts them to CRLF (Git for Windows' default) changes files compiled
+into the binary, and the digest with them.
 
 ### What verification does not prove
 
