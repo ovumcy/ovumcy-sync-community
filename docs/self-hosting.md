@@ -136,7 +136,7 @@ After that, any owner who opens *Account Security* in the Ovumcy app can enroll 
 
 ### Operational Notes
 
-- **Treat `FIELD_ENCRYPTION_KEY` as a long-lived secret.** Back it up alongside your database. Rotation is *not* transparent: changing the key invalidates every stored TOTP secret and forces every 2FA-enabled owner to re-enroll. There is no in-place key rotation.
+- **Treat `FIELD_ENCRYPTION_KEY` as a long-lived secret.** Keep it in a separate secret store, never in the database backup: a backup holding both opens every stored TOTP secret. If it is lost, every 2FA-enabled owner must re-enroll. Rotation is *not* transparent: changing the key invalidates every stored TOTP secret and forces every 2FA-enabled owner to re-enroll. There is no in-place key rotation.
 - **Never log the key, the otpauth provisioning URIs, raw codes, or raw challenge ids.** The server already redacts these; if you add custom logging, keep them out.
 - **2FA is per account, not server-wide.** Even after you set the env var, individual owners must explicitly enroll. Existing accounts continue to log in with password only until they opt in.
 - **Disabling the server-wide key after some accounts enrolled is destructive.** The TOTP endpoints will start returning `503 totp_not_configured` and those owners cannot complete login. Either keep the key set or have owners disable 2FA on their accounts first.

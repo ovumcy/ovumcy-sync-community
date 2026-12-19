@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Docs now agree that `FIELD_ENCRYPTION_KEY` stays out of the database backup.** Keep it in a separate secret store; losing it means every 2FA-enrolled account re-enrolls. `data-handling.md` also lists the two columns it omitted and a protection requirement per data class, and `threat-model.md` states the dependency remediation windows (critical 7 days, high 30 days) and the resource-intensive components.
+- **CI checks module hygiene and licences**: `go mod tidy -diff`, `go mod verify` and a pinned `go-licenses` allowlist (Apache-2.0, BSD-3-Clause, MIT) run as the `module-hygiene` job.
+
 - **The image is reproducible.** Labels and timestamps come from the commit and BuildKit is pinned, so a rebuild of the same commit gives the same index digest. An image is published only after a second build on a separate runner reproduced it; the release notes list the digest, and `docs/self-hosting.md` shows how to rebuild it yourself.
 - **The image index no longer carries BuildKit's own attestation manifests** (`unknown/unknown` platform entries). They embedded build timestamps; the signed SLSA provenance and both SBOMs are attested on the digest as before.
 - **A release tag re-runs the test suite and govulncheck at the tagged commit** before its image is built, and CI runs the documented `cosign verify` and `gh attestation verify` commands against every published image.
