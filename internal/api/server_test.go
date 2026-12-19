@@ -941,7 +941,9 @@ func TestServerRegisterRejectsInvalidRegistrationInput(t *testing.T) {
 		password string
 	}{
 		{name: "weak password", login: "owner@example.com", password: "short"},
-		{name: "password over bcrypt byte limit", login: "owner@example.com", password: strings.Repeat("ж", 37)},
+		{name: "password over byte limit", login: "owner@example.com", password: strings.Repeat("ж", 600)},
+		{name: "common password", login: "owner@example.com", password: "winniethepooh"},
+		{name: "password containing the login", login: "owner@example.com", password: "xx-owner@example.com-xx"},
 		{name: "login too short", login: "ab", password: "correct horse battery staple"},
 		{name: "reserved managed namespace", login: "managed:squatter1234", password: "correct horse battery staple"},
 	} {

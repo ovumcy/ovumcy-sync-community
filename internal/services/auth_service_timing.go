@@ -1,6 +1,6 @@
 package services
 
-import "golang.org/x/crypto/bcrypt"
+import "github.com/ovumcy/ovumcy-sync-community/internal/security"
 
 // passwordTimingEqualizationHash is a fixed bcrypt cost-12 placeholder used
 // by equalizePasswordTiming to spend bcrypt compute on the early-return
@@ -24,5 +24,8 @@ const passwordTimingEqualizationHash = "$2a$12$5bMoXWIwOWMCRDczpLalB.31XU1vox8if
 // equalizer was actually invoked replace this with a counting function and
 // avoid wall-clock fragility.
 var equalizePasswordTiming = func(plain string) {
-	_ = bcrypt.CompareHashAndPassword([]byte(passwordTimingEqualizationHash), []byte(plain))
+	// ComparePasswordHash, not bcrypt directly: an input past bcrypt's 72
+	// bytes (accepted passwords reach 1024) costs exactly one placeholder
+	// compare there too.
+	_ = security.ComparePasswordHash(passwordTimingEqualizationHash, plain)
 }

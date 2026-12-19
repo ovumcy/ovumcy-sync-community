@@ -95,3 +95,11 @@ The automated `go-licenses` report above could not auto-classify this module's `
 file (it uses a slightly nonstandard header). Manual inspection confirms it is the standard
 3-clause BSD template also used by `golang.org/x/sys`, `golang.org/x/crypto`, and the other
 `modernc.org/*` modules in this table.
+
+## Embedded data: common-password list
+
+`internal/security/common_passwords.txt` is embedded with `go:embed`. It is derived from
+[SecLists](https://github.com/danielmiessler/SecLists) (MIT License, Copyright (c) 2018 Daniel
+Miessler), commit `9e869e944d309a0e779d73be15ad9aae8797601f`, files `Passwords/Leaked-Databases/`
+`rockyou-75.txt`, `rockyou-70.txt`, `phpbb.txt` and `myspace.txt`: entries lower-cased,
+deduplicated and filtered to at least 12 characters. See `internal/security/README.md`.

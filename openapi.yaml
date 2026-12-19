@@ -2254,7 +2254,7 @@ components:
         password:
           type: string
           format: password
-          description: On registration, minimum 12 characters (after trimming) and at most 72 UTF-8 bytes (bcrypt's input ceiling); hashed with bcrypt.
+          description: On registration, minimum 12 characters (after trimming) and at most 1024 UTF-8 bytes; not a common password, not containing "ovumcy" or the login; hashed with bcrypt (a password over 72 bytes is SHA-256 pre-hashed first).
       required: [login, password]
       additionalProperties: false
 

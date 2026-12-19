@@ -191,6 +191,10 @@ func (s *AuthService) Register(ctx context.Context, login string, password strin
 		return AuthResult{}, ErrInvalidRegistrationInput
 	}
 
+	if err := security.ValidatePasswordForLogin(password, normalizedLogin); err != nil {
+		return AuthResult{}, ErrInvalidRegistrationInput
+	}
+
 	passwordHash, err := security.HashPassword(password)
 	if err != nil {
 		if errors.Is(err, security.ErrWeakPassword) {
@@ -484,6 +488,10 @@ func (s *AuthService) ChangePassword(
 
 	if currentPassword == newPassword {
 		return "", ErrNewPasswordMustDiffer
+	}
+
+	if err := security.ValidatePasswordForLogin(newPassword, account.Login); err != nil {
+		return "", ErrWeakNewPassword
 	}
 
 	newHash, err := s.hashPassword(newPassword)

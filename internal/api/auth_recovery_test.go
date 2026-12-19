@@ -216,9 +216,9 @@ func TestResetPasswordEndpointRejectsWeakNew(t *testing.T) {
 	var forgot forgotPayload
 	decodeResponse(t, forgotResponse.Body.Bytes(), &forgot)
 
-	// The over-long password is 37 Cyrillic runes = 74 bytes, past bcrypt's
-	// 72-byte ceiling; both rejections leave the token usable.
-	for _, rejected := range []string{"short", strings.Repeat("ж", 37)} {
+	// The over-long password is 600 Cyrillic runes = 1200 bytes, past the
+	// byte cap; each rejection leaves the token usable.
+	for _, rejected := range []string{"short", strings.Repeat("ж", 600), "winniethepooh"} {
 		response := performJSONRequest(
 			t,
 			handler,
