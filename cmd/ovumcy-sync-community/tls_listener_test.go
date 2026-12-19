@@ -116,7 +116,7 @@ func TestTLSListenerServesHTTPSAndRefusesTLS11AndPlainHTTP(t *testing.T) {
 
 	plain, err := (&http.Client{Timeout: 5 * time.Second}).Get("http://" + addr + "/")
 	if err == nil {
-		defer plain.Body.Close()
+		defer func() { _ = plain.Body.Close() }()
 		if plain.StatusCode == http.StatusOK {
 			t.Fatal("plain HTTP was served on the TLS listener")
 		}
