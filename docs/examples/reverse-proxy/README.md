@@ -20,6 +20,10 @@ They are baselines; adapt them to your TLS policy.
   your certificate source. ECH is not offered in the versions this example targets; the server
   name stays visible.
 
+Stapling only works when the certificate names an OCSP responder. Let's Encrypt stopped issuing
+OCSP URLs in 2025, so with its certificates stapling is a no-op (nginx logs a warning at startup);
+revocation then relies on short certificate lifetimes and CRLs.
+
 With none of these is the server name hidden from a network observer unless ECH is actually
 enabled end to end (proxy, DNS record, and a client that supports it). The mobile app does not
 depend on it.

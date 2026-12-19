@@ -35,7 +35,8 @@ http:
           - url: "http://ovumcy-sync-community:8080"
 
   middlewares:
-    # The app sets no HSTS itself; the TLS edge must. Add
+    # HSTS is set here, at the TLS edge. Leave HSTS_MAX_AGE unset on the app
+    # behind this proxy so the header is not sent twice. Add
     # stsIncludeSubdomains only when every subdomain is served over HTTPS, and
     # stsPreload only if you intend to submit the domain to the preload list
     # (hard to undo).
