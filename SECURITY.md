@@ -125,7 +125,18 @@ snapshot.
   and the device is attached to the account. Any other outcome, a right
   password from an unattached device included, is the same `401
   invalid_credentials` as a wrong password after one timing equalization, so
-  the device check confirms nothing about the password. The per-login guess
+  the device check confirms nothing about the password. Device ids are listed
+  to any session holder, so once a device is confirmed attached the attempt
+  also draws on one account-wide device-path bucket at the same budget
+  (`AUTH_RATE_LIMIT_COUNT` per window, refunded when a session is issued): all
+  attached devices together get no more guesses per window than the per-login
+  ceiling, and an id that is not attached never reaches it. The id is trimmed
+  of surrounding whitespace, as at attach. Pinned by
+  `TestRotatingAttachedDevicesCannotExceedOneBudgetPerWindow`,
+  `TestUnknownDeviceIDsDoNotSpendTheAccountDeviceBudget` and
+  `TestLoginTrimsTheDeviceID`
+  ([internal/api/login_device_bypass_test.go](internal/api/login_device_bypass_test.go)).
+  The per-login guess
   ceiling for a client that names no attached device is unchanged (5 per 15
   minutes), and the per-IP and per-account session-issue limits still apply.
   Residual: a client that names no device, or one not yet attached, is still
@@ -159,7 +170,11 @@ snapshot.
   client address over 24 hours (4 × `AUTH_RATE_LIMIT_COUNT`, 20 at the
   default): past it the address answers `429 rate_limited` to every
   registration, taken login or free, until the window ends. Successful and
-  malformed registrations do not count. Pinned by
+  malformed registrations do not count. Side effect: clients that share one
+  address (a NAT, a carrier gateway, a proxy outside `TRUSTED_PROXY_CIDRS`)
+  share the cap, so enough taken-login refusals from one of them refuse a new
+  registration from all of them for up to 24 hours; sign-in is unaffected.
+  Pinned by
   `TestRegistrationCapsTakenLoginRefusalsPerClientAddress`
   ([internal/api/login_device_bypass_test.go](internal/api/login_device_bypass_test.go)). Login and forgot-password stay
   enumeration-safe. Pinned by `TestServerRegisterRejectsDuplicateLogin`
