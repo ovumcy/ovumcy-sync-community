@@ -2,9 +2,13 @@ package security
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"golang.org/x/crypto/bcrypt"
@@ -73,37 +77,123 @@ func ValidateLogin(login string) bool {
 	return true
 }
 
-// MaxPasswordBytes is bcrypt's hard input ceiling: GenerateFromPassword
-// refuses anything longer with ErrPasswordTooLong. Checking it up front turns
-// an over-long password into the ordinary weak-password rejection instead of
-// a 500, and lets ResetPassword refuse it before spending the reset token.
-const MaxPasswordBytes = 72
+// MaxPasswordBytes caps an accepted password's size in bytes. bcrypt itself
+// reads only the first bcryptInputBytes bytes, so a longer password is
+// pre-hashed (see prehashMarker) rather than refused; the cap only bounds the
+// work an over-long request can ask for, and turns an over-long password into
+// the ordinary weak-password rejection. ResetPassword checks it before
+// spending the reset token.
+const MaxPasswordBytes = 1024
+
+// bcryptInputBytes is how much of its input bcrypt actually hashes.
+const bcryptInputBytes = 72
+
+// prehashMarker prefixes the stored hash of a password longer than
+// bcryptInputBytes: the marker, then the bcrypt hash of the base64 SHA-256 of
+// the password. A plain bcrypt hash always starts with "$2", so the marker is
+// unambiguous, and the hash of a password of at most bcryptInputBytes bytes
+// stays plain bcrypt.
+const prehashMarker = "$ovumcy-sha256$"
+
+//go:embed common_passwords.txt
+var commonPasswordsRaw string
+
+var (
+	commonPasswordsOnce sync.Once
+	commonPasswords     map[string]struct{}
+)
+
+// productTerms are context words no password may contain.
+var productTerms = []string{"ovumcy"}
+
+// minLoginContextBytes is the shortest login a password is checked against
+// for containing it.
+const minLoginContextBytes = 4
+
+func commonPasswordSet() map[string]struct{} {
+	commonPasswordsOnce.Do(func() {
+		lines := strings.Split(commonPasswordsRaw, "\n")
+		commonPasswords = make(map[string]struct{}, len(lines))
+		for _, line := range lines {
+			if line = strings.TrimSpace(line); line != "" {
+				commonPasswords[line] = struct{}{}
+			}
+		}
+	})
+	return commonPasswords
+}
 
 // ValidatePassword enforces the strength rule: at least 12 Unicode runes after
 // trimming whitespace (runes, not bytes, matching ovumcy-managed's
 // HashPassword so the same password is never accepted by one backend and
-// rejected by the other) and at most MaxPasswordBytes bytes untrimmed — the
-// bytes bcrypt actually hashes.
+// rejected by the other), at most MaxPasswordBytes bytes untrimmed, not on the
+// embedded common-password list and not containing a product term.
 func ValidatePassword(password string) error {
-	if utf8.RuneCountInString(strings.TrimSpace(password)) < 12 || len(password) > MaxPasswordBytes {
+	trimmed := strings.TrimSpace(password)
+	if utf8.RuneCountInString(trimmed) < 12 || len(password) > MaxPasswordBytes {
+		return ErrWeakPassword
+	}
+	folded := strings.ToLower(trimmed)
+	if _, common := commonPasswordSet()[folded]; common {
+		return ErrWeakPassword
+	}
+	for _, term := range productTerms {
+		if strings.Contains(folded, term) {
+			return ErrWeakPassword
+		}
+	}
+	return nil
+}
+
+// ValidatePasswordForLogin is ValidatePassword plus the context rule: a
+// password containing the account's login (case-insensitive, login of at least
+// minLoginContextBytes bytes) is weak. Only passwords being set go through it,
+// never a login attempt.
+func ValidatePasswordForLogin(password string, login string) error {
+	if err := ValidatePassword(password); err != nil {
+		return err
+	}
+	normalized := NormalizeLogin(login)
+	if len(normalized) >= minLoginContextBytes && strings.Contains(strings.ToLower(password), normalized) {
 		return ErrWeakPassword
 	}
 	return nil
 }
 
+// generatePasswordHash hashes without the strength policy: plain bcrypt up to
+// bcryptInputBytes, the marked pre-hash form beyond it.
+func generatePasswordHash(password string) (string, error) {
+	if len(password) <= bcryptInputBytes {
+		hash, err := bcrypt.GenerateFromPassword([]byte(password), hashCost)
+		return string(hash), err
+	}
+	hash, err := bcrypt.GenerateFromPassword(prehashInput(password), hashCost)
+	if err != nil {
+		return "", err // codecov:ignore -- the pre-hash input is a fixed 44 bytes and hashCost a valid cost; bcrypt cannot fail on it.
+	}
+	return prehashMarker + string(hash), nil
+}
+
+// prehashInput is the base64 SHA-256 of password (44 bytes, inside bcrypt's
+// input), the value bcrypt hashes for a password longer than bcryptInputBytes.
+func prehashInput(password string) []byte {
+	sum := sha256.Sum256([]byte(password))
+	return []byte(base64.StdEncoding.EncodeToString(sum[:]))
+}
+
 // HashPassword validates password (ValidatePassword) before returning its
-// bcrypt hash.
+// hash.
 func HashPassword(password string) (string, error) {
 	if err := ValidatePassword(password); err != nil {
 		return "", err
 	}
 
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), hashCost)
+	hash, err := generatePasswordHash(password)
 	if err != nil {
-		return "", err // codecov:ignore -- ValidatePassword above rejects input over bcrypt's 72-byte ceiling and PasswordHashCost is a fixed valid cost; bcrypt cannot fail on validated input.
+		return "", err // codecov:ignore -- ValidatePassword above bounds the input and PasswordHashCost is a fixed valid cost; hashing cannot fail on validated input.
 	}
 
-	return string(hash), nil
+	return hash, nil
 }
 
 // HashPasswordForRehash bcrypt-hashes a password the caller has just verified
@@ -115,13 +205,7 @@ func HashPassword(password string) (string, error) {
 // from the equalization placeholder. Every new password goes through
 // HashPassword.
 func HashPasswordForRehash(password string) (string, error) {
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), hashCost)
-	if err != nil {
-		// bcrypt verifies only the first 72 bytes, so a longer password can
-		// match a 72-byte one and land here; that login skips the upgrade.
-		return "", err
-	}
-	return string(hash), nil
+	return generatePasswordHash(password)
 }
 
 // IsReservedManagedLogin reports whether a login falls in the reserved
@@ -130,7 +214,19 @@ func IsReservedManagedLogin(login string) bool {
 	return strings.HasPrefix(NormalizeLogin(login), reservedManagedLoginPrefix)
 }
 
+// ComparePasswordHash verifies password against a stored hash exactly as
+// received. A marked hash is compared against the pre-hash of the whole
+// password. A plain bcrypt hash covers at most bcryptInputBytes bytes, so a
+// longer input is a mismatch — bcrypt would otherwise match it on its prefix
+// alone — after the same bcrypt work a real compare spends.
 func ComparePasswordHash(hash string, password string) error {
+	if rest, marked := strings.CutPrefix(hash, prehashMarker); marked {
+		return bcrypt.CompareHashAndPassword([]byte(rest), prehashInput(password))
+	}
+	if len(password) > bcryptInputBytes {
+		_ = bcrypt.CompareHashAndPassword([]byte(hash), []byte(password[:bcryptInputBytes]))
+		return bcrypt.ErrMismatchedHashAndPassword
+	}
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password))
 }
 
@@ -141,7 +237,7 @@ func ComparePasswordHash(hash string, password string) error {
 // a hash whose cost cannot even be read is left to the compare path to
 // surface — it is never rewritten blindly.
 func PasswordHashNeedsRehash(hash string) bool {
-	cost, err := bcrypt.Cost([]byte(hash))
+	cost, err := bcrypt.Cost([]byte(strings.TrimPrefix(hash, prehashMarker)))
 	return err == nil && cost < hashCost
 }
 

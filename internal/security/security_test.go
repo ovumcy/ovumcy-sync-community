@@ -71,22 +71,21 @@ func TestHashPasswordCountsRunesNotBytes(t *testing.T) {
 	}
 }
 
-// TestHashPasswordRejectsPasswordOverBcryptByteLimit pins the byte ceiling as
-// a weak-password rejection, never bcrypt's raw ErrPasswordTooLong. 37
-// Cyrillic runes are 74 UTF-8 bytes: well past the rune minimum, just past
-// the byte maximum.
-func TestHashPasswordRejectsPasswordOverBcryptByteLimit(t *testing.T) {
+// TestHashPasswordRejectsPasswordOverByteLimit pins the byte ceiling as a
+// weak-password rejection. 513 Cyrillic runes are 1026 UTF-8 bytes: well past
+// the rune minimum, just past the byte maximum.
+func TestHashPasswordRejectsPasswordOverByteLimit(t *testing.T) {
 	for name, password := range map[string]string{
-		"ascii 73 bytes":    strings.Repeat("a", MaxPasswordBytes+1),
-		"cyrillic 37 runes": strings.Repeat("ж", 37),
+		"ascii 1025 bytes":   strings.Repeat("a", MaxPasswordBytes+1),
+		"cyrillic 513 runes": strings.Repeat("ж", 513),
 	} {
 		if _, err := HashPassword(password); !errors.Is(err, ErrWeakPassword) {
 			t.Fatalf("%s: expected ErrWeakPassword, got %v", name, err)
 		}
 	}
 
-	if _, err := HashPassword(strings.Repeat("ж", 36)); err != nil {
-		t.Fatalf("expected a 72-byte password to hash, got %v", err)
+	if _, err := HashPassword(strings.Repeat("ж", 512)); err != nil {
+		t.Fatalf("expected a 1024-byte password to hash, got %v", err)
 	}
 }
 

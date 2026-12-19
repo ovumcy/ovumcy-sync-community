@@ -9,9 +9,9 @@ import (
 	"github.com/ovumcy/ovumcy-sync-community/internal/security"
 )
 
-// overlongPassword is 37 Cyrillic runes = 74 UTF-8 bytes: valid by the rune
-// minimum, over bcrypt's 72-byte ceiling.
-var overlongPassword = strings.Repeat("ж", 37)
+// overlongPassword is 600 Cyrillic runes = 1200 UTF-8 bytes: valid by the rune
+// minimum, over security.MaxPasswordBytes.
+var overlongPassword = strings.Repeat("ж", 600)
 
 const lengthTestPassword = "correct horse battery staple"
 

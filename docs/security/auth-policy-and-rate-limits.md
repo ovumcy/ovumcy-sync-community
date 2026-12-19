@@ -135,7 +135,7 @@ Notes on the table:
 
 | Item | Value | Source |
 | --- | --- | --- |
-| Password length | at least 12 Unicode runes after trimming whitespace; at most 72 UTF-8 bytes (bcrypt's input ceiling), rejected as weak before a reset token is consumed | `ValidatePassword`, `internal/security/password.go` |
+| Password length | at least 12 Unicode runes after trimming whitespace; at most 1024 UTF-8 bytes (`MaxPasswordBytes`); a password over 72 bytes is stored as bcrypt of its SHA-256 under a marker, one of at most 72 bytes stays plain bcrypt, and an input over 72 bytes never matches a plain hash; not on the embedded common-password list, not containing "ovumcy" or (register, change-password; 4+ bytes) the login; all rejected as weak before a reset token is consumed; login never applies these rules | `ValidatePassword`, `internal/security/password.go` |
 | Login | lowercased and trimmed, 3 to 254 bytes on registration (`MaxLoginBytes`; login does not re-check it), the `managed:` prefix is reserved and rejected | `NormalizeLogin`, `ValidateLogin` |
 | Device id and label | 8 to 128 bytes and 2 to 64 bytes after trimming on attach (`MaxDeviceIDBytes`, `MaxDeviceLabelBytes`); removal does not re-check them | `SyncService.newDeviceRow` |
 | Request body media type | a request with a body must declare `application/json`, else 415 `unsupported_media_type` before any limiter, so a cross-site `text/plain` POST cannot spend a per-IP bucket | `Server.ServeHTTP` |
