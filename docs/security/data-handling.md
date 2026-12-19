@@ -12,6 +12,17 @@ Sensitivity classes used below:
 - **Metadata**: usage facts about an account.
 - **Ciphertext**: opaque client-encrypted content.
 
+What each class owes, wherever a copy of it sits (the live database, a backup, a snapshot):
+
+- **Identity**: readable only by the operator and the account's own sessions; never written to
+  logs, and a backup holding it is access-controlled like the database.
+- **Credential**: stored only as a hash or AEAD ciphertext, never as plaintext; the keys that open
+  it (`FIELD_ENCRYPTION_KEY`) live in a separate secret store, never in the database or its backup.
+- **Metadata**: scoped to the account in every query and kept off logs and metrics labels; it is
+  linkable usage data, so it is protected like identity.
+- **Ciphertext**: stored and returned byte for byte; the server holds no key for it, and a backup
+  of it is as sensitive as the live rows.
+
 The server never stores cycle dates, symptoms, notes, recovery phrases, client master keys or
 decrypted payloads.
 
@@ -19,10 +30,10 @@ decrypted payloads.
 
 | Table | Columns | Class | Notes |
 | --- | --- | --- | --- |
-| `accounts` | `id`, `login`, `created_at`, `mode`, `premium_active`, `lapsed_at`, `entitlement_signal_as_of`, `last_active_at` | Identity, metadata | `login` is the only user-chosen identifier; `mode` is `self_hosted` or `managed`; `lapsed_at` and `entitlement_signal_as_of` (the ordering point of the newest bridge lapse/reactivation signal) are set only for managed accounts; `last_active_at` is the newest sign-in or authenticated request, to the hour, read only by the optional inactive-account retention |
+| `accounts` | `id`, `login`, `created_at`, `mode`, `premium_active`, `lapsed_at`, `entitlement_signal_as_of`, `sessions_revoked_as_of`, `last_active_at` | Identity, metadata | `login` is the only user-chosen identifier; `mode` is `self_hosted` or `managed`; `lapsed_at`, `entitlement_signal_as_of` (the ordering point of the newest bridge lapse/reactivation signal) and `sessions_revoked_as_of` (the managed service's instant of its newest stamped session revoke, in Unix nanoseconds) are set only for managed accounts; `last_active_at` is the newest sign-in or authenticated request, to the hour, read only by the optional inactive-account retention |
 | `accounts` | `password_hash`, `recovery_code_hash` | Credential | bcrypt, cost 12; an empty recovery hash means no recovery code |
 | `accounts` | `totp_secret_encrypted`, `totp_enabled`, `totp_last_used_step` | Credential | Secret is AES-256-GCM under `FIELD_ENCRYPTION_KEY`, AAD bound to the account; the last used step blocks replay |
-| `sessions` | `id`, `account_id`, `token_hash`, `created_at`, `last_seen_at`, `expires_at`, `device_id` | Credential (hash), metadata | Token stored as SHA-256 only; `device_id` is the device the session first attached (NULL until then) |
+| `sessions` | `id`, `account_id`, `token_hash`, `created_at`, `last_seen_at`, `expires_at`, `device_id`, `expected_phrase_fingerprint_hex` | Credential (hash), metadata | Token stored as SHA-256 only; `device_id` is the device the session first attached (NULL until then); `expected_phrase_fingerprint_hex` is the one-way recovery-phrase tag a managed session was minted with (NULL when none was sent and always for a self-hosted session), never the phrase |
 | `devices` | `account_id`, `device_id`, `device_label`, `created_at`, `last_seen_at` | Metadata | The label is client-supplied text; clients should not put personal data in it |
 | `encrypted_blobs` | `account_id`, `schema_version`, `generation`, `checksum_sha256`, `ciphertext`, `ciphertext_size`, `created_at`, `updated_at` | Ciphertext, metadata | One row per account; the checksum and size are visible to the operator |
 | `recovery_key_packages` | `account_id`, `algorithm`, `kdf`, `mnemonic_word_count`, `wrap_nonce_hex`, `wrapped_master_key_hex`, `phrase_fingerprint_hex`, `updated_at` | Ciphertext, credential | Wrapped master key; the phrase is not stored |
@@ -72,7 +83,9 @@ For operators:
 - Give backups a fixed retention and rotate them on schedule, so a deleted account leaves every copy
   within a known time. Choose the window with the grace period in mind.
 - Encrypt backups and restrict access; they hold the same hashes and metadata as the live database.
-  `FIELD_ENCRYPTION_KEY` is not in the database, so keep it out of the same backup.
+  `FIELD_ENCRYPTION_KEY` is not in the database, so keep it in a separate secret store and never in
+  the database backup: a backup that carries both opens every stored TOTP secret. If the key is
+  lost, every 2FA-enrolled account must re-enroll; there is no recovery from the database.
 - After a restore, expect previously deleted accounts to reappear. Re-apply deletions that happened
   after the backup was taken.
 

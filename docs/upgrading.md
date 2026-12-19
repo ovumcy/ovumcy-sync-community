@@ -25,9 +25,10 @@ symmetric — read "Rollback limits" before you start. Background:
 1. **Back up the database.** Stop writes or snapshot the volume, then copy the `/data` volume
    (the SQLite file). Do this before `migrate`, not after: it is the only thing that makes a
    rollback possible. Procedure and restore drill: [backup-restore.md](backup-restore.md).
-2. **Back up `FIELD_ENCRYPTION_KEY`** (if set) alongside the database, in your secret store. It
-   cannot be recovered from the database, and a different key leaves 2FA-enrolled accounts unable
-   to log in ([troubleshooting.md](troubleshooting.md)).
+2. **Confirm `FIELD_ENCRYPTION_KEY`** (if set) is kept in a separate secret store, never in the
+   database backup. It cannot be recovered from the database; losing it, or running with a
+   different key, leaves 2FA-enrolled accounts unable to log in until they re-enroll
+   ([troubleshooting.md](troubleshooting.md)).
 3. **Read the release notes** for the target version for new or changed environment variables.
 4. **Pin the image by digest.** Resolve the tag you intend to run to its `sha256:` digest and
    reference `ghcr.io/ovumcy/ovumcy-sync-community@sha256:<digest>` in your compose file, so what
