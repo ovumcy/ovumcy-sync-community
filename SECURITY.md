@@ -232,6 +232,15 @@ snapshot.
   are entirely unaffected: the lapse marker can only ever be set by the
   bridge, on a `mode=managed` account.
 
+- **Bridge and metrics transport is the operator's to encrypt.** The managed bridge and `/metrics`
+  authenticate with a static bearer token, so that hop must be encrypted (the optional direct TLS
+  listener, a WireGuard or other mesh link, or a TLS-terminating sidecar) whenever it crosses a
+  network that is not a single trusted host; plain HTTP is acceptable only on loopback or a
+  host-internal Docker network. The server cannot verify the deployed network.
+- **Secrets live in process memory.** `FIELD_ENCRYPTION_KEY` is used in-process (no isolated
+  cryptographic module), and the three secrets may be read from files (`*_FILE`) rather than the
+  environment. Rotation is an operator schedule (`docs/self-hosting.md`), not an expiry.
+
 ## Test Enforcement Matrix
 
 This section maps each test-enforceable claim above — and the core security
@@ -483,6 +492,9 @@ on the account's next successful login.
 | `/metrics` is absent when disabled and requires the bearer token when configured | `TestServerMetricsEndpointReturnsNotFoundWhenDisabled`, `TestServerMetricsEndpointRequiresBearerTokenWhenConfigured`, `TestServerMetricsEndpointRejectsAWrongBearerToken` (same-length, shorter, longer, empty and wrong-scheme tokens all 401), `TestServerMetricsEndpointReturnsPrometheusPayload` (the right token scrapes) in [internal/api/server_test.go](internal/api/server_test.go) |
 | Startup refuses `METRICS_ENABLED=true` without `METRICS_BEARER_TOKEN`, so `/metrics` is never served unauthenticated | `TestLoadRejectsMetricsWithoutBearerToken` in [internal/config/load_test.go](internal/config/load_test.go) |
 | Startup refuses a `METRICS_BEARER_TOKEN` shorter than 32 bytes, since `/metrics` is not rate-limited, without echoing the token | `TestValidateRejectsShortMetricsBearerToken` in [internal/config/config_test.go](internal/config/config_test.go) |
+| `MANAGED_BRIDGE_TOKEN`, `METRICS_BEARER_TOKEN` and `FIELD_ENCRYPTION_KEY` can be read from `*_FILE` files (trailing newline dropped); a variable and its `_FILE` set together, or an unreadable or empty file, stops startup, and no error carries the value | `TestLoadReadsSecretsFromFilesAndTrimsTheTrailingNewline`, `TestLoadRefusesASecretSetBothDirectlyAndByFile`, `TestLoadRefusesAnUnreadableOrEmptySecretFile`, `TestSecretFileContentIsNeverEchoedByAValidationError` in [internal/config/transport_secrets_test.go](internal/config/transport_secrets_test.go) |
+| The optional TLS listener (`TLS_CERT_FILE` + `TLS_KEY_FILE`, both or neither) serves TLS 1.2 and newer, refuses plain HTTP, requires a client certificate when `TLS_CLIENT_CA_FILE` is set, and an unreadable file stops startup before the database opens | `TestValidateRefusesHalfAConfiguredTLSListener`, `TestTLSConfigRefusesUnreadableFiles` in [internal/config/transport_secrets_test.go](internal/config/transport_secrets_test.go); `TestTLSListenerServesHTTPSAndRefusesTLS11AndPlainHTTP`, `TestTLSListenerWithAClientCARequiresAClientCertificate`, `TestRunServeRefusesUnreadableTLSFilesBeforeOpeningTheDatabase` in [cmd/ovumcy-sync-community/tls_listener_test.go](cmd/ovumcy-sync-community/tls_listener_test.go) |
+| `Strict-Transport-Security` is sent only when `HSTS_MAX_AGE` is set, and startup refuses it unless TLS is served or stated upstream (`TLS_TERMINATED_UPSTREAM=true`) | `TestStrictTransportSecurityFollowsHSTSMaxAge` in [internal/api/hsts_test.go](internal/api/hsts_test.go); `TestHSTSMaxAgeNeedsTLSOrAnUpstreamStatement` in [internal/config/transport_secrets_test.go](internal/config/transport_secrets_test.go) |
 | An invalid `FIELD_ENCRYPTION_KEY` is reported without quoting any character of it | `TestFieldEncryptionKeyFromEnvRejectsInvalidHexCharacters` in [internal/config/load_test.go](internal/config/load_test.go) |
 | Startup refuses a `FIELD_ENCRYPTION_KEY` whose decoded bytes are all zero, naming the variable and never the value; an unset key still starts with TOTP off | `TestValidateRefusesAnAllZeroFieldKey` in [internal/config/hardening_test.go](internal/config/hardening_test.go); `TestRunRefusesAnAllZeroFieldKeyBeforeAnyCommand` in [cmd/ovumcy-sync-community/run_test.go](cmd/ovumcy-sync-community/run_test.go) |
 | Every session-authenticated route passes a per-client-IP bucket before the session lookup; a valid session refunds its slot, so only failed lookups — and requests the handler itself answers 429 — stay charged | `TestWithAuthRateLimitsFailedLookupsPerClientIP`, `TestWithAuthKeepsTheIPSlotChargedOnAHandler429` in [internal/api/pre_auth_hardening_test.go](internal/api/pre_auth_hardening_test.go) |

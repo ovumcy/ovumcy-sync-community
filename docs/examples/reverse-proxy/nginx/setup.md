@@ -7,6 +7,9 @@ the certificate paths. The certificate must be one the phone trusts — publicly
 by a CA installed on the device; the Ovumcy app refuses a self-signed one
 ([self-hosting.md](../../../self-hosting.md), "TLS Is Required For The Mobile App").
 
+OCSP stapling reads the CA chain (without the leaf) from `certs/chain.pem`; see
+[the proxy examples overview](../README.md) for cipher policy and ECH.
+
 ## What it does and why
 
 - **TLS** terminates at nginx; the app container speaks plain HTTP on `:8080`.

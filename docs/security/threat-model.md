@@ -140,6 +140,18 @@ the strength of the phrase and the client KDF, which are client concerns and out
   self-hosted account. Treat it as a high-value secret, restrict the bridge network path, and rotate by
   restarting with a new value.
 
+### Secrets at rest in the runtime
+
+- Mitigation: the bridge token, the metrics token and `FIELD_ENCRYPTION_KEY` may be supplied as
+  files (`*_FILE`, Docker or Compose secrets) so they stay out of the container environment and
+  the compose file; both forms set at once is refused at startup.
+- Accepted residual: the key is used by AES-GCM in process memory, and a deployment at the strictest
+  verification level would need that done in an isolated cryptographic module. A self-hosted
+  process holds the key in memory; whoever can read process memory or the mounted secret file reads
+  it. Rotation is by operator schedule (`docs/self-hosting.md`), not by expiry.
+- Transport: the bridge and metrics hop carries a static bearer token and must be encrypted
+  whenever it leaves a single trusted host (direct TLS listener, mesh link or TLS sidecar).
+
 ### Metrics endpoint exposure
 
 - Mitigation: the endpoint is off unless `METRICS_ENABLED=true`, and startup refuses that setting
