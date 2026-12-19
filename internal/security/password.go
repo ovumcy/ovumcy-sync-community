@@ -124,9 +124,9 @@ func commonPasswordSet() map[string]struct{} {
 }
 
 // ValidatePassword enforces the strength rule: at least 12 Unicode runes after
-// trimming whitespace (runes, not bytes, matching ovumcy-managed's
-// HashPassword so the same password is never accepted by one backend and
-// rejected by the other), at most MaxPasswordBytes bytes untrimmed, not on the
+// trimming whitespace (runes, not bytes, the same minimum ovumcy-managed's
+// HashPassword counts; the byte cap and the list below are this server's
+// own), at most MaxPasswordBytes bytes untrimmed, not on the
 // embedded common-password list and not containing a product term.
 func ValidatePassword(password string) error {
 	trimmed := strings.TrimSpace(password)
