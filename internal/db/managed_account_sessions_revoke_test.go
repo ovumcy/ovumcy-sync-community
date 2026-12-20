@@ -100,6 +100,7 @@ func seedSessionRevokeAccount(t *testing.T, store *Store, accountID string, mode
 		t.Fatalf("create totp failure window for %s: %v", accountID, err)
 	}
 	seedRevokeTombstone(t, store, accountID, now.UnixNano())
+	seedPendingPasswordReset(t, store, accountID, now)
 }
 
 // seedRevokeTombstone writes a managed_revoke_tombstones row directly: the
@@ -112,6 +113,20 @@ func seedRevokeTombstone(t *testing.T, store *Store, accountID string, asOfNanos
 		accountID, asOfNanos,
 	); err != nil {
 		t.Fatalf("seed revoke tombstone for %s: %v", accountID, err)
+	}
+}
+
+// seedPendingPasswordReset writes a pending_password_resets row directly, so
+// the erase and revoke tests hold one beside the account.
+func seedPendingPasswordReset(t *testing.T, store *Store, accountID string, now time.Time) {
+	t.Helper()
+	if _, err := store.db.ExecContext(context.Background(),
+		`INSERT INTO pending_password_resets
+		   (account_id, new_password_hash, new_recovery_code_hash, posture_digest, requested_at, effective_at)
+		 VALUES (?, 'seed-password-hash', 'seed-recovery-hash', 'seed-digest', ?, ?)`,
+		accountID, now.UTC().Format(time.RFC3339Nano), now.Add(48*time.Hour).UTC().Format(time.RFC3339Nano),
+	); err != nil {
+		t.Fatalf("seed pending password reset for %s: %v", accountID, err)
 	}
 }
 
