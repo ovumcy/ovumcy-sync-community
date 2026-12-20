@@ -69,6 +69,34 @@ func (e enrolledForReset) currentCode() string {
 	return security.GenerateTOTPCode(e.secret, e.now.Unix()/security.TOTPStepSeconds)
 }
 
+func (e enrolledForReset) cancelStepUp(password string) StepUp {
+	return StepUp{SessionTokenHash: security.HashToken(e.sessionToken), CurrentPassword: password}
+}
+
+// The cancel hands back a fresh recovery code, so a bearer token alone is not
+// enough: a wrong password or a missing TOTP code is refused and the hold, the
+// session and the recovery code stay as they were.
+func TestCancelWithoutStepUpIsRefusedAndKeepsTheHold(t *testing.T) {
+	e := enrollForReset(t)
+	ctx := context.Background()
+	if _, err := e.auth.ResetPassword(ctx, e.resetToken(t), pendingResetNewPassword); err != nil {
+		t.Fatalf("ResetPassword: %v", err)
+	}
+
+	if _, err := e.auth.CancelPendingPasswordReset(ctx, e.accountID, e.cancelStepUp("not the password at all"), e.currentCode()); !errors.Is(err, ErrInvalidCurrentPassword) {
+		t.Fatalf("wrong password: got %v, want ErrInvalidCurrentPassword", err)
+	}
+	if _, err := e.auth.CancelPendingPasswordReset(ctx, e.accountID, e.cancelStepUp(pendingResetOldPassword), ""); err == nil {
+		t.Fatal("a cancel without a TOTP code must be refused")
+	}
+	if _, found, _ := e.auth.GetPendingPasswordReset(ctx, e.accountID); !found {
+		t.Fatal("a refused cancel must leave the hold")
+	}
+	if _, err := e.auth.Authenticate(ctx, e.sessionToken); err != nil {
+		t.Fatalf("a refused cancel revokes nothing: %v", err)
+	}
+}
+
 func (e enrolledForReset) at(when time.Time) {
 	setTOTPClock(e.auth, e.totp, when)
 }
@@ -219,7 +247,7 @@ func TestCancelRotatesTheRecoveryCodeAndRevokesEverySession(t *testing.T) {
 		t.Fatalf("ResetPassword: %v", err)
 	}
 
-	fresh, err := e.auth.CancelPendingPasswordReset(ctx, e.accountID, security.HashToken(e.sessionToken))
+	fresh, err := e.auth.CancelPendingPasswordReset(ctx, e.accountID, e.cancelStepUp(pendingResetOldPassword), e.currentCode())
 	if err != nil {
 		t.Fatalf("CancelPendingPasswordReset: %v", err)
 	}
@@ -250,7 +278,7 @@ func TestCancelRotatesTheRecoveryCodeAndRevokesEverySession(t *testing.T) {
 func TestCancelWithNothingHeldRotatesNothing(t *testing.T) {
 	e := enrollForReset(t)
 	ctx := context.Background()
-	if _, err := e.auth.CancelPendingPasswordReset(ctx, e.accountID, security.HashToken(e.sessionToken)); !errors.Is(err, ErrNoPendingPasswordReset) {
+	if _, err := e.auth.CancelPendingPasswordReset(ctx, e.accountID, e.cancelStepUp(pendingResetOldPassword), e.currentCode()); !errors.Is(err, ErrNoPendingPasswordReset) {
 		t.Fatalf("expected ErrNoPendingPasswordReset, got %v", err)
 	}
 	if _, err := e.auth.Authenticate(ctx, e.sessionToken); err != nil {

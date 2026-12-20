@@ -39,7 +39,8 @@ func TestPendingPasswordResetRoutesWithNothingHeld(t *testing.T) {
 		t.Fatalf("GET: %d %s, want 200 {\"pending\":false}", got.Code, got.Body.String())
 	}
 
-	cancel := send(http.MethodDelete, "/account/pending-reset", token)
+	cancel := performJSONRequest(t, handler, http.MethodDelete, "/account/pending-reset",
+		map[string]string{"current_password": stepUpOwnerPassword}, token, http.StatusNotFound)
 	if cancel.Code != http.StatusNotFound || !strings.Contains(cancel.Body.String(), `"no_pending_password_reset"`) {
 		t.Fatalf("DELETE: %d %s, want 404 no_pending_password_reset", cancel.Code, cancel.Body.String())
 	}

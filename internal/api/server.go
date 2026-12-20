@@ -855,20 +855,29 @@ func (s *Server) handleCancelPendingPasswordReset(
 	if !s.allowAuthRequestForAccount(writer, request, account.ID) {
 		return
 	}
+	// The cancel returns a fresh recovery code, so it is a step-up route:
+	// the same body and budget as recovery-code regeneration.
+	var payload regenerateRecoveryCodeRequest
+	if !decodeJSON(writer, request, &payload, 4<<10) {
+		return
+	}
+	stepUpSlot, ok := s.allowStepUpAttempt(writer, account.ID)
+	if !ok {
+		return
+	}
 	recoveryCode, err := s.auth.CancelPendingPasswordReset(
 		request.Context(),
 		account.ID,
-		security.HashToken(bearerTokenFromRequest(request)),
+		stepUpFromRequest(request, payload.CurrentPassword),
+		payload.Code,
 	)
+	s.settleStepUpAttempt(stepUpSlot, err)
 	if err != nil {
-		switch {
-		case errors.Is(err, services.ErrNoPendingPasswordReset):
+		if errors.Is(err, services.ErrNoPendingPasswordReset) {
 			writeError(writer, http.StatusNotFound, "no_pending_password_reset")
-		case errors.Is(err, services.ErrUnauthorized):
-			writeError(writer, http.StatusUnauthorized, "unauthorized")
-		default:
-			writeError(writer, http.StatusInternalServerError, "internal_error")
+			return
 		}
+		mapTOTPError(writer, err)
 		return
 	}
 	writeJSON(writer, http.StatusOK, map[string]string{

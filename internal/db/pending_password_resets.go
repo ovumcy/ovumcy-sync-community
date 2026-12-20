@@ -67,6 +67,37 @@ func readAccountPosture(ctx context.Context, q rowQueryer, accountID string) (st
 	return postureDigest(passwordHash, recoveryHash, secret, enabled), enabled, nil
 }
 
+// rebindPendingResetToUpgradedHash moves a held reset bound to the posture
+// with previousPasswordHash onto the account's current posture, inside the
+// caller's transaction, which has just replaced only the password hash (a
+// bcrypt cost upgrade of the same password). A held reset bound to any other
+// posture stays as it is, still void.
+func rebindPendingResetToUpgradedHash(ctx context.Context, tx *sql.Tx, accountID string, previousPasswordHash string) error {
+	var recoveryHash, secret string
+	var enabled bool
+	if err := tx.QueryRowContext(
+		ctx,
+		`SELECT recovery_code_hash, totp_secret_encrypted, totp_enabled FROM accounts WHERE id = ?`,
+		accountID,
+	).Scan(&recoveryHash, &secret, &enabled); err != nil {
+		return fmt.Errorf("read posture for hash upgrade: %w", err) // codecov:ignore -- the caller's UPDATE of this row succeeded in the same transaction, so the row exists.
+	}
+	current, _, err := readAccountPosture(ctx, tx, accountID)
+	if err != nil {
+		return err // codecov:ignore -- same row, same transaction as the read above.
+	}
+	if _, err := tx.ExecContext(
+		ctx,
+		`UPDATE pending_password_resets SET posture_digest = ? WHERE account_id = ? AND posture_digest = ?`,
+		current,
+		accountID,
+		postureDigest(previousPasswordHash, recoveryHash, secret, enabled),
+	); err != nil {
+		return fmt.Errorf("rebind pending password reset: %w", err)
+	}
+	return nil
+}
+
 // ResetTokenAccountID returns the account of a reset token that is currently
 // unconsumed and unexpired (the predicate of consumeResetTokenSQL), read-only.
 // It lets the reset choose its branch from the account's TOTP state; the claim
@@ -364,6 +395,11 @@ func (s *Store) CancelPendingPasswordReset(
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit cancel pending password reset: %w", err) // codecov:ignore -- COMMIT on a transaction whose statements all succeeded needs a fake driver, the same deviation documented for DeleteManagedAccount's COMMIT branch in fault_injection_test.go.
+	}
+	if !stands {
+		// A void hold is cleared but nothing was rotated: the caller must not
+		// be handed a recovery code the account does not hold.
+		return ErrNotFound
 	}
 	if !stands {
 		return ErrNotFound

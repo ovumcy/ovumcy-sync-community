@@ -86,7 +86,7 @@ type resetPasswordAnswer struct {
 // caller's session.
 func TestCodelessResetOfATOTPAccountIsPendingOverHTTP(t *testing.T) {
 	handler := newPendingResetTestServer(t)
-	token, _, _, recoveryCode := enrollOwnerWithRecoveryCode(t, handler)
+	token, secret, nextStep, recoveryCode := enrollOwnerWithRecoveryCode(t, handler)
 	resetToken := forgotForTOTPOwner(t, handler, recoveryCode)
 
 	before := time.Now().UTC()
@@ -137,7 +137,14 @@ func TestCodelessResetOfATOTPAccountIsPendingOverHTTP(t *testing.T) {
 	performJSONRequest(t, handler, http.MethodPost, "/auth/login",
 		map[string]string{"login": "owner@example.com", "password": "a brand new held password"}, "", http.StatusUnauthorized)
 
-	cancelResp := performJSONRequest(t, handler, http.MethodDelete, "/account/pending-reset", nil, token, http.StatusOK)
+	// A bearer token alone cannot cancel: the cancel hands out a recovery
+	// code, so it needs the password and a current TOTP code.
+	performJSONRequest(t, handler, http.MethodDelete, "/account/pending-reset",
+		map[string]string{"current_password": "not the password at all", "code": security.GenerateTOTPCode(secret, nextStep)}, token, http.StatusUnauthorized)
+	performJSONRequest(t, handler, http.MethodGet, "/auth/session", nil, token, http.StatusOK)
+
+	cancelResp := performJSONRequest(t, handler, http.MethodDelete, "/account/pending-reset",
+		map[string]string{"current_password": totpTestPassword, "code": security.GenerateTOTPCode(secret, nextStep)}, token, http.StatusOK)
 	var cancel struct {
 		Status       string `json:"status"`
 		RecoveryCode string `json:"recovery_code"`
