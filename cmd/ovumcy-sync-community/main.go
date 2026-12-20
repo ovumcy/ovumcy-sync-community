@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
+	"regexp"
 	"sync"
 	"syscall"
 	"time"
@@ -34,7 +36,24 @@ func newHTTPServer(cfg config.Config, handler http.Handler) *http.Server {
 		// A non-nil empty map keeps the TLS listener on HTTP/1.1: the body
 		// limit and blob-slot handling are only exercised there.
 		TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){},
+		ErrorLog:     log.New(peerAddressStripper{log.Writer()}, "", log.LstdFlags),
 	}
+}
+
+// serverPeerAddress matches the client address net/http writes into its own
+// error lines (failed TLS handshakes, recovered panics), which this server
+// does not log.
+var serverPeerAddress = regexp.MustCompile(`(http: TLS handshake error from|http: panic serving) \S+: `)
+
+// peerAddressStripper removes the client address from net/http's error log
+// lines before they reach the process log.
+type peerAddressStripper struct{ out io.Writer }
+
+func (w peerAddressStripper) Write(line []byte) (int, error) {
+	if _, err := w.out.Write(serverPeerAddress.ReplaceAll(line, []byte("$1 <peer>: "))); err != nil {
+		return 0, err
+	}
+	return len(line), nil
 }
 
 func main() {
