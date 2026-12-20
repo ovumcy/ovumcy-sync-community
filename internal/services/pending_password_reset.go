@@ -19,6 +19,21 @@ const DefaultPasswordResetTOTPDelay = 48 * time.Hour
 // ErrNoPendingPasswordReset: the account has no held reset that still stands.
 var ErrNoPendingPasswordReset = errors.New("no_pending_password_reset")
 
+type pendingResetAppliedKey struct{}
+
+// WithPendingResetAppliedObserver returns ctx carrying observe, which a sign-in
+// or forgot-password call runs with the account id when it applies that
+// account's held reset, so the transport can record the apply for the request.
+func WithPendingResetAppliedObserver(ctx context.Context, observe func(accountID string)) context.Context {
+	return context.WithValue(ctx, pendingResetAppliedKey{}, observe)
+}
+
+func notePendingResetApplied(ctx context.Context, accountID string) {
+	if observe, ok := ctx.Value(pendingResetAppliedKey{}).(func(string)); ok {
+		observe(accountID)
+	}
+}
+
 // SetPasswordResetTOTPDelay sets the hold of a code-less recovery-code reset
 // of a TOTP-enrolled account. A non-positive value keeps
 // DefaultPasswordResetTOTPDelay; the configuration layer bounds the rest.
@@ -116,5 +131,6 @@ func (s *AuthService) completeDuePendingReset(ctx context.Context, account model
 	if outcome != db.PendingPasswordResetApplied {
 		return account, nil
 	}
+	notePendingResetApplied(ctx, account.ID)
 	return s.store.FindAccountByID(ctx, account.ID)
 }

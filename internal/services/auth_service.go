@@ -760,7 +760,9 @@ func (s *AuthService) ResetPasswordWithTOTP(
 			return PasswordResetResult{}, ErrTOTPNotConfigured
 		}
 		if err := s.totpChallenges.VerifyAccountCodeForReset(ctx, account, totpCode); err != nil {
-			return PasswordResetResult{}, err
+			// The account is named for the security event only: the caller
+			// already proved the recovery code, and the field is never sent.
+			return PasswordResetResult{AccountID: account.ID}, err
 		}
 	}
 
@@ -785,6 +787,7 @@ func (s *AuthService) ResetPasswordWithTOTP(
 			return PasswordResetResult{}, err
 		}
 		return PasswordResetResult{
+			AccountID:    account.ID,
 			RecoveryCode: plainRecovery,
 			ResetState:   PasswordResetStatePending,
 			EffectiveAt:  &effectiveAt,

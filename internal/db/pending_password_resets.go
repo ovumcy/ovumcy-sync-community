@@ -197,6 +197,11 @@ func (s *Store) HoldPasswordReset(
 	if _, err := tx.ExecContext(ctx, `DELETE FROM password_reset_tokens WHERE account_id = ?`, accountID); err != nil {
 		return fmt.Errorf("delete reset tokens on hold: %w", err)
 	}
+	// A held reset is the owner's activity: the inactive-account retention
+	// sweep must not erase the account while the hold runs.
+	if err := touchAccountActivity(ctx, tx, accountID, now); err != nil {
+		return err // codecov:ignore -- the update targets the accounts row readAccountPosture just read in the same transaction; failing it after that needs a fake driver, the same deviation as the COMMIT branch below.
+	}
 
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit hold password reset: %w", err) // codecov:ignore -- COMMIT on a transaction whose statements all succeeded needs a fake driver, the same deviation documented for DeleteManagedAccount's COMMIT branch in fault_injection_test.go.

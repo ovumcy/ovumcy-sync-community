@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -48,6 +49,7 @@ var auditTOTPCodeRoutes = map[string]bool{
 	"POST /auth/login":          true,
 	"POST /auth/totp/challenge": true,
 	"POST /auth/totp/verify":    true,
+	"POST /auth/reset-password": true,
 }
 
 // auditRouteEvents names the routes whose every outcome is an event. Any other
@@ -64,6 +66,7 @@ var auditRouteEvents = map[string]string{
 	"POST /auth/forgot-password":                          "password_reset_request",
 	"POST /auth/reset-password":                           "password_reset",
 	"POST /auth/recovery-code/regenerate":                 "recovery_code_regenerate",
+	"DELETE /account/pending-reset":                       "password_reset_cancel",
 	"DELETE /account":                                     "account_delete",
 	"DELETE /auth/session":                                "session_revoke",
 	"POST /managed/session":                               "managed_session",
@@ -81,6 +84,9 @@ type auditState struct {
 	errorClass   string
 	outcome      string
 	gate         string
+	// pendingResetApplied: this request applied the account's held
+	// recovery-code reset (TOTP removed, sessions revoked).
+	pendingResetApplied bool
 }
 
 // auditWriter records the status and the error key of a response. It is the
@@ -179,6 +185,19 @@ func noteAuditGateRefused(writer http.ResponseWriter, gate string) {
 
 // noteAuditOutcome replaces the result word for a success that is not a plain
 // success (a password check that stops at a second factor).
+// withPendingResetAudit is the request context with an observer that marks
+// this request's entry when a sign-in or forgot-password applies the
+// account's held reset, naming the account: the apply strips the second
+// factor and ends every session, whatever the request's own outcome.
+func withPendingResetAudit(writer http.ResponseWriter, request *http.Request) context.Context {
+	return services.WithPendingResetAppliedObserver(request.Context(), func(accountID string) {
+		if audit := auditOf(writer); audit != nil {
+			audit.state.pendingResetApplied = true
+			audit.state.accountID = accountID
+		}
+	})
+}
+
 func noteAuditOutcome(writer http.ResponseWriter, outcome string) {
 	if audit := auditOf(writer); audit != nil {
 		audit.state.outcome = outcome
@@ -282,6 +301,9 @@ func (s *Server) logSecurityEvent(audit *auditWriter, request *http.Request) {
 	}
 	if audit.state.accountID != "" {
 		attrs = append(attrs, slog.String("account_id", audit.state.accountID))
+	}
+	if audit.state.pendingResetApplied {
+		attrs = append(attrs, slog.String("pending_reset", "applied"))
 	}
 	if s.logClientIP {
 		// The same value the rate limiter keys on: the socket peer, or the

@@ -1483,7 +1483,7 @@ func (s *Store) UpdateTOTPSecretAndEnabled(
 }
 
 // DisableTOTP clears the TOTP secret, deletes the account's login challenges
-// and revokes every session in one transaction. The clear applies only while
+// and reset tokens, and revokes every session in one transaction. The clear applies only while
 // the password hash and the enabled secret are still the ones the caller
 // verified: a password change/reset or a disable-and-re-enroll that commits
 // first makes it change nothing (ErrConflict), and so does a revocation of the
@@ -1537,6 +1537,7 @@ func (s *Store) DisableTOTP(
 	}{
 		{`DELETE FROM totp_challenges WHERE account_id = ?`, "delete totp challenges on disable"},
 		{`DELETE FROM sessions WHERE account_id = ?`, "delete all sessions on disable"},
+		{`DELETE FROM password_reset_tokens WHERE account_id = ?`, "delete reset tokens on disable"},
 	} {
 		if _, err := tx.ExecContext(ctx, cleanup.query, accountID); err != nil {
 			return fmt.Errorf("%s: %w", cleanup.what, err)
