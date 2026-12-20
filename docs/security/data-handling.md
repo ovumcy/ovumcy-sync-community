@@ -30,6 +30,7 @@ decrypted payloads.
 | `totp_challenges` | `challenge_id_hash`, `account_id`, `created_at`, `expires_at`, `failed_attempts` | Credential (hash) | Valid for 5 minutes, locked after 5 failed attempts |
 | `managed_revoke_tombstones` | `account_id`, `revoked_as_of` | Metadata | Managed accounts only: the newest stamped bridge revoke for an id that had no account row when the revoke arrived (kept after the first mint creates it) or whose account was erased, so a mint authorized before it issues no session |
 | `totp_failure_windows` | `account_id`, `window_started_unix`, `failed_attempts` | Metadata | One row per account (the pending enrollment secret's lifetime guess count); cleared by an enrollment start or a completed enrollment |
+| `inactive_sweep_heartbeat` | `id`, `seen_at` | Metadata | One row, no account reference: the instant the optional inactive-account retention last ran, so a gap of more than 72 hours (server off, clock jump, a restored backup, the setting just enabled) restarts every self-hosted account's count instead of erasing it. Not erased with any account |
 
 ## Retention and deletion
 
@@ -49,8 +50,11 @@ accounts have no automatic retention limit unless the operator sets `INACTIVE_AC
 (off by default, at least `720h` when set): a self-hosted account then is erased, with every row
 it owns, once it has gone that long without a sign-in, an authenticated request, or a device,
 blob or recovery-key write. The server checks once a day, and re-checks each account inside its
-erase transaction, so an account used in the meantime is kept. Managed accounts are never
-affected by it.
+erase transaction, so an account used in the meantime is kept. The count only runs while the
+sweep runs: when more than 72 hours passed since its previous run (the server was off, its clock
+jumped forward, a backup was restored, or the setting was just enabled), that run restarts every
+self-hosted account's count from itself and erases nothing, so enabling the setting never erases
+on its first run. Managed accounts are never affected by it.
 
 ## Backups outlive erasure
 

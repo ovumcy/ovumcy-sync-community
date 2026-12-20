@@ -60,6 +60,70 @@ const (
 // passes a non-positive limit.
 const DefaultInactiveAccountSweepLimit = 500
 
+// InactiveSweepMaxGap is the longest silence between two retention-sweep runs
+// that still counts as the server having been up: the sweep runs daily, so a
+// gap past three days means the server was off, its clock jumped, a backup
+// was restored, or the setting was just enabled.
+const InactiveSweepMaxGap = 72 * time.Hour
+
+const (
+	// inactiveSweepGapDays is InactiveSweepMaxGap in the days julianday()
+	// returns.
+	inactiveSweepGapDays = float64(InactiveSweepMaxGap / (24 * time.Hour))
+
+	// inactiveSweepHeartbeatGapSQL reads the distance, in days, between ?1
+	// and the stored heartbeat. NULL when the stored instant is unreadable.
+	inactiveSweepHeartbeatGapSQL = `SELECT julianday(?1) - julianday(seen_at) FROM inactive_sweep_heartbeat WHERE id = 1`
+	creditInactiveSweepGapSQL    = `UPDATE accounts SET last_active_at = ?1
+	WHERE mode = 'self_hosted' AND julianday(COALESCE(last_active_at, created_at)) < julianday(?1)`
+	upsertInactiveSweepHeartbeatSQL = `INSERT INTO inactive_sweep_heartbeat (id, seen_at) VALUES (1, ?1)
+	ON CONFLICT(id) DO UPDATE SET seen_at = excluded.seen_at`
+)
+
+// CreditInactiveSweepGap makes the retention clock count only while the sweep
+// is running. In one transaction it reads the heartbeat (the instant of the
+// previous call); when there is none, when it is unreadable, or when it lies
+// more than InactiveSweepMaxGap from now in either direction, it credits every
+// self-hosted account whose recorded activity (last_active_at, else
+// created_at) is older than now with now as its last activity. It then stores
+// now as the heartbeat. It reports whether a gap was credited; the caller
+// erases nothing in that run. Managed accounts are never touched.
+func (s *Store) CreditInactiveSweepGap(ctx context.Context, now time.Time) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin credit inactive sweep gap: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	nowText := now.UTC().Format(time.RFC3339Nano)
+	var gapDays sql.NullFloat64
+	err = tx.QueryRowContext(ctx, inactiveSweepHeartbeatGapSQL, nowText).Scan(&gapDays)
+	credit := false
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		credit = true
+	case err != nil:
+		return false, fmt.Errorf("read inactive sweep heartbeat: %w", err)
+	default:
+		credit = !gapDays.Valid || gapDays.Float64 > inactiveSweepGapDays || gapDays.Float64 < -inactiveSweepGapDays
+	}
+
+	if credit {
+		if _, err := tx.ExecContext(ctx, creditInactiveSweepGapSQL, nowText); err != nil {
+			return false, fmt.Errorf("credit inactive sweep gap: %w", err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, upsertInactiveSweepHeartbeatSQL, nowText); err != nil {
+		return false, fmt.Errorf("store inactive sweep heartbeat: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit credit inactive sweep gap: %w", err) // codecov:ignore -- on this store's single-connection sqlite (WAL, busy_timeout) a COMMIT whose statements all succeeded has no deterministically injectable in-process failure; needs a fake driver.
+	}
+	return credit, nil
+}
+
 // ListInactiveSelfHostedAccountIDs returns up to limit ids of self-hosted
 // accounts inactive since cutoff (inactiveSelfHostedAccountPredicate), in id
 // order, starting strictly after afterID ("" starts at the first). Managed

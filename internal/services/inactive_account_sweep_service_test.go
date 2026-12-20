@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/db"
+	"github.com/ovumcy/ovumcy-sync-community/internal/models"
 )
 
 // fakeInactiveStore serves a fixed id list in keyset pages and answers each
@@ -19,6 +20,15 @@ type fakeInactiveStore struct {
 	deleted     []string
 	checkpoints int
 	listErr     error
+
+	credited    bool
+	creditErr   error
+	creditCalls []time.Time
+}
+
+func (f *fakeInactiveStore) CreditInactiveSweepGap(_ context.Context, now time.Time) (bool, error) {
+	f.creditCalls = append(f.creditCalls, now)
+	return f.credited, f.creditErr
 }
 
 func (f *fakeInactiveStore) ListInactiveSelfHostedAccountIDs(_ context.Context, cutoff time.Time, afterID string, limit int) ([]string, error) {
@@ -111,6 +121,146 @@ func TestInactiveSweepSurfacesListAndContextErrors(t *testing.T) {
 	}
 	if len(store.deleted) != 0 {
 		t.Fatalf("canceled run deleted %v", store.deleted)
+	}
+}
+
+// A run the store reports as having credited a gap erases nothing and does not
+// list: the accounts' counts restart at this run.
+func TestInactiveSweepErasesNothingOnARunThatCreditedAGap(t *testing.T) {
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	store := &fakeInactiveStore{ids: []string{"a", "b"}, credited: true}
+	result, err := newFakeInactiveSweep(store, 90*24*time.Hour, now).Run(context.Background(), 0)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !result.DormancyCredited || result.Examined != 0 || result.Deleted != 0 {
+		t.Fatalf("result = %+v, want only DormancyCredited", result)
+	}
+	if len(store.cutoffs) != 0 || len(store.deleted) != 0 || store.checkpoints != 0 {
+		t.Fatalf("a credited run listed %d times, deleted %v, checkpointed %d", len(store.cutoffs), store.deleted, store.checkpoints)
+	}
+	if len(store.creditCalls) != 1 || !store.creditCalls[0].Equal(now) {
+		t.Fatalf("credit calls = %v, want one at %s", store.creditCalls, now)
+	}
+}
+
+// A store error from the heartbeat step stops the run before any listing, and
+// a zero retention never touches the heartbeat.
+func TestInactiveSweepStopsWhenTheHeartbeatFails(t *testing.T) {
+	boom := errors.New("heartbeat unavailable")
+	store := &fakeInactiveStore{ids: []string{"a"}, creditErr: boom}
+	result, err := newFakeInactiveSweep(store, 90*24*time.Hour, time.Now()).Run(context.Background(), 0)
+	if !errors.Is(err, boom) {
+		t.Fatalf("run error = %v, want the heartbeat error", err)
+	}
+	if result.DormancyCredited || len(store.cutoffs) != 0 || len(store.deleted) != 0 {
+		t.Fatalf("run went on after a heartbeat error: result %+v, lists %d, deleted %v", result, len(store.cutoffs), store.deleted)
+	}
+
+	off := &fakeInactiveStore{credited: true}
+	if _, err := newFakeInactiveSweep(off, 0, time.Now()).Run(context.Background(), 0); err != nil || len(off.creditCalls) != 0 {
+		t.Fatalf("zero retention touched the heartbeat: %d calls, err %v", len(off.creditCalls), err)
+	}
+}
+
+// TestInactiveSweepRetentionClockCountsOnlyWhileTheSweepRuns drives the
+// service over a real store and a controlled clock: the first run ever erases
+// nothing, daily runs erase an account only once it has been idle past the
+// retention, and a long outage restarts every account's count from the first
+// run after it, so the sweep after the outage erases nobody either.
+func TestInactiveSweepRetentionClockCountsOnlyWhileTheSweepRuns(t *testing.T) {
+	ctx := context.Background()
+	const retention = 90 * 24 * time.Hour
+	day := 24 * time.Hour
+	t0 := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	created := t0.Add(-400 * day)
+
+	accountsLeft := func(store *db.Store) map[string]bool {
+		t.Helper()
+		left := map[string]bool{}
+		for _, id := range []string{"idle-self-hosted", "idle-managed"} {
+			if _, err := store.FindAccountByID(ctx, id); err == nil {
+				left[id] = true
+			} else if !errors.Is(err, db.ErrNotFound) {
+				t.Fatalf("read account %s: %v", id, err)
+			}
+		}
+		return left
+	}
+	seed := func(store *db.Store) {
+		t.Helper()
+		for id, mode := range map[string]string{"idle-self-hosted": "self_hosted", "idle-managed": "managed"} {
+			if _, err := store.CreateAccount(ctx, models.Account{
+				ID: id, Login: id + "@example.com", PasswordHash: "hash", Mode: mode, CreatedAt: created,
+			}); err != nil {
+				t.Fatalf("create %s: %v", id, err)
+			}
+		}
+	}
+	runAt := func(service *InactiveAccountSweepService, clock *time.Time, at time.Time) InactiveAccountSweepResult {
+		t.Helper()
+		*clock = at
+		result, err := service.Run(ctx, 0)
+		if err != nil {
+			t.Fatalf("run at %s: %v", at, err)
+		}
+		return result
+	}
+
+	store := openTestStore(t)
+	seed(store)
+	clock := t0
+	service := NewInactiveAccountSweepService(store, retention)
+	service.now = func() time.Time { return clock }
+
+	if result := runAt(service, &clock, t0); !result.DormancyCredited || result.Deleted != 0 {
+		t.Fatalf("first run ever = %+v, want a credited run that erases nothing", result)
+	}
+	if got := accountsLeft(store); !got["idle-self-hosted"] || !got["idle-managed"] {
+		t.Fatalf("accounts after the first run = %v, want both kept", got)
+	}
+
+	// Daily runs: the account counts idle from the first run (t0), so it is
+	// kept through day 90 and erased on day 91.
+	for d := 1; d <= 90; d++ {
+		if result := runAt(service, &clock, t0.Add(time.Duration(d)*day)); result.DormancyCredited || result.Deleted != 0 {
+			t.Fatalf("day %d = %+v, want a plain run that erases nothing", d, result)
+		}
+	}
+	result := runAt(service, &clock, t0.Add(91*day))
+	if result.Deleted != 1 || len(result.DeletedAccountIDs) != 1 || result.DeletedAccountIDs[0] != "idle-self-hosted" {
+		t.Fatalf("day 91 = %+v, want the idle self-hosted account erased", result)
+	}
+	if got := accountsLeft(store); got["idle-self-hosted"] || !got["idle-managed"] {
+		t.Fatalf("accounts after day 91 = %v, want only the managed one left", got)
+	}
+
+	// A second server: the same two accounts, runs for 30 days, then 120 days
+	// of silence. The run after the silence restarts the count; the one after
+	// it, a day later, erases nobody; the erase comes 91 days after the
+	// restart.
+	store = openTestStore(t)
+	seed(store)
+	service = NewInactiveAccountSweepService(store, retention)
+	service.now = func() time.Time { return clock }
+	runAt(service, &clock, t0)
+	for d := 1; d <= 30; d++ {
+		runAt(service, &clock, t0.Add(time.Duration(d)*day))
+	}
+	back := t0.Add(150 * day)
+	if result := runAt(service, &clock, back); !result.DormancyCredited || result.Deleted != 0 {
+		t.Fatalf("first run after the outage = %+v, want a credited run that erases nothing", result)
+	}
+	if result := runAt(service, &clock, back.Add(day)); result.DormancyCredited || result.Deleted != 0 {
+		t.Fatalf("second run after the outage = %+v, want a plain run that erases nothing", result)
+	}
+	for d := 2; d <= 90; d++ {
+		if result := runAt(service, &clock, back.Add(time.Duration(d)*day)); result.Deleted != 0 {
+			t.Fatalf("day %d after the outage erased %v", d, result.DeletedAccountIDs)
+		}
+	}
+	if result := runAt(service, &clock, back.Add(91*day)); result.Deleted != 1 {
+		t.Fatalf("day 91 after the outage = %+v, want the idle account erased", result)
 	}
 }
 
