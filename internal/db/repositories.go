@@ -599,6 +599,7 @@ var accountChildTables = [...]string{
 	"totp_challenges",
 	"totp_failure_windows",
 	"managed_revoke_tombstones",
+	"pending_password_resets",
 }
 
 // deleteAccountChildRows deletes accountID's rows from every accountChildTables
