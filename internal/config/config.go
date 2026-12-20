@@ -184,7 +184,7 @@ func secretFromEnv(name string) (string, error) {
 	if direct != "" {
 		return "", fmt.Errorf("%s and %s_FILE are both set; set only one", name, name)
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 G703 -- the path is the operator's own deployment setting (a mounted secret file), never request input
 	if err != nil {
 		return "", fmt.Errorf("%s_FILE cannot be read: %w", name, errors.Unwrap(err))
 	}

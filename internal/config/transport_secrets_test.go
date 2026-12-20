@@ -4,9 +4,11 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"math/big"
 	"os"
@@ -110,7 +112,8 @@ func TestLoadReadsSecretsFromFilesAndTrimsTheTrailingNewline(t *testing.T) {
 	t.Setenv("MANAGED_BRIDGE_TOKEN_FILE", writeSecretFile(t, bridgeTokenFixture+"\n"))
 	t.Setenv("METRICS_ENABLED", "true")
 	t.Setenv("METRICS_BEARER_TOKEN_FILE", writeSecretFile(t, metricsTokenFixture+"\r\n"))
-	keyHex := strings.Repeat("9f3c1e7a", 8)
+	keySum := sha256.Sum256([]byte("transport-secrets-test-field-key"))
+	keyHex := hex.EncodeToString(keySum[:])
 	t.Setenv("FIELD_ENCRYPTION_KEY_FILE", writeSecretFile(t, keyHex+"\n"))
 
 	cfg, err := Load()

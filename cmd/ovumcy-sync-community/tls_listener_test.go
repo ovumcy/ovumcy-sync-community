@@ -124,10 +124,11 @@ func TestTLSListenerServesHTTPSAndRefusesTLS11AndPlainHTTP(t *testing.T) {
 }
 
 // dialNoSNI handshakes with the address as an IP literal, so no server name is
-// sent, and returns the leaf certificate and negotiated protocol.
-func dialNoSNI(t *testing.T, addr string, protos []string) (leaf []byte, negotiated string) {
+// sent, verifies the served certificate against certPath through its IP
+// address, and returns the leaf certificate and negotiated protocol.
+func dialNoSNI(t *testing.T, addr, certPath string, protos []string) (leaf []byte, negotiated string) {
 	t.Helper()
-	conn, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true, NextProtos: protos, MinVersion: tls.VersionTLS12}) //nolint:gosec // reads the served certificate, no trust decision
+	conn, err := tls.Dial("tcp", addr, &tls.Config{RootCAs: trustPool(t, certPath), NextProtos: protos, MinVersion: tls.VersionTLS12})
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
@@ -159,7 +160,7 @@ func TestTLSListenerServesTheRenewedCertificateToAClientWithoutSNI(t *testing.T)
 	if err != nil {
 		t.Fatalf("load renewed pair: %v", err)
 	}
-	got, _ := dialNoSNI(t, addr, nil)
+	got, _ := dialNoSNI(t, addr, newCert, nil)
 	if string(got) != string(want.Certificate[0]) {
 		t.Fatal("a client sending no SNI was served the startup certificate after a renewal")
 	}
@@ -168,7 +169,7 @@ func TestTLSListenerServesTheRenewedCertificateToAClientWithoutSNI(t *testing.T)
 func TestTLSListenerDoesNotNegotiateHTTP2(t *testing.T) {
 	certPath, keyPath := writeListenerCert(t)
 	addr := serveTLSForTest(t, config.Config{TLSCertFile: certPath, TLSKeyFile: keyPath})
-	_, proto := dialNoSNI(t, addr, []string{"h2", "http/1.1"})
+	_, proto := dialNoSNI(t, addr, certPath, []string{"h2", "http/1.1"})
 	if proto != "http/1.1" {
 		t.Fatalf("negotiated protocol = %q, want http/1.1", proto)
 	}
