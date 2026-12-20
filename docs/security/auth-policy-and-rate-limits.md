@@ -85,7 +85,9 @@ Notes on the table:
   `login_device_account:<account>` bucket (same budget, refunded on a session), so rotating through
   an account's attached devices adds no guesses; the id is trimmed first. The two buckets are
   separate, so a caller who knows an attached device id gets up to 2 × `AUTH_RATE_LIMIT_COUNT`
-  guesses per window (accepted residual, SECURITY.md). A right password from an
+  guesses per window (accepted residual, SECURITY.md); the same caller can also spend the account-wide
+  bucket with wrong passwords, so the owner's attached devices are refused until the window ends and
+  the recovery code (forgot-password) is the way in. A right password from an
   unattached device is the same 401 `invalid_credentials` as a wrong
   one, after one timing equalization. A request with no device id, or one over 128 bytes, still gets
   429. The TOTP challenge leg needs no change: a challenge exists only after a right password, so

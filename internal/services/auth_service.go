@@ -367,6 +367,10 @@ func (s *AuthService) login(ctx context.Context, login string, password string, 
 		}
 		challengeID, expiresAt, issueErr := s.totpChallenges.IssueChallengeForVerifiedPassword(ctx, account.ID, verifiedHash)
 		if issueErr != nil {
+			if errors.Is(issueErr, errLoginStateMoved) {
+				// Not a guess: LoginFromDevice verifies once more and charges again.
+				refundDevicePath()
+			}
 			return AuthResult{}, issueErr
 		}
 		return AuthResult{
@@ -379,8 +383,10 @@ func (s *AuthService) login(ctx context.Context, login string, password string, 
 	}
 
 	result, err := s.createSessionForVerifiedPassword(ctx, account.ID, verifiedHash)
-	if err == nil {
-		// A session was issued: only failures keep the device-path charge.
+	if err == nil || errors.Is(err, errLoginStateMoved) {
+		// A session was issued, or the state moved under a verified password and
+		// LoginFromDevice verifies once more (charging again): only failures keep
+		// the device-path charge.
 		refundDevicePath()
 	}
 	return result, err
