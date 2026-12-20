@@ -125,7 +125,8 @@ func TestManagedRevokeWithoutAsOfStillDeletesSessionsAndStampsNothing(t *testing
 	mintManagedAt(t, handler, accountID, authorizedAt, http.StatusOK)
 }
 
-// A revoke whose body fails to decode answers 400 invalid_json but still
+// A revoke whose body fails to decode answers 400 invalid_json (413
+// payload_too_large when oversize) but still
 // deletes the sessions and stamps nothing; an oversize body included.
 func TestManagedRevokeWithAMalformedBodyStillDeletesSessionsAndStampsNothing(t *testing.T) {
 	handler := newTestServer(t)
@@ -142,12 +143,16 @@ func TestManagedRevokeWithAMalformedBodyStillDeletesSessionsAndStampsNothing(t *
 		`{"as_of":"` + stamp + `","pad":"` + strings.Repeat("x", 5<<10) + `"}`,
 	} {
 		token := mintManagedAt(t, handler, accountID, authorizedAt, http.StatusOK)
+		wantStatus, wantKey := http.StatusBadRequest, "invalid_json"
+		if len(body) > 4<<10 {
+			wantStatus, wantKey = http.StatusRequestEntityTooLarge, "payload_too_large"
+		}
 		response := performRawRequest(t, handler, http.MethodPost, sessionsRevokePath(accountID),
-			[]byte(body), bridgeToken, http.StatusBadRequest)
+			[]byte(body), bridgeToken, wantStatus)
 		var payload map[string]string
 		decodeResponse(t, response.Body.Bytes(), &payload)
-		if payload["error"] != "invalid_json" {
-			t.Fatalf("body %.40q: error = %q, want invalid_json", body, payload["error"])
+		if payload["error"] != wantKey {
+			t.Fatalf("body %.40q: error = %q, want %s", body, payload["error"], wantKey)
 		}
 		performJSONRequest(t, handler, http.MethodGet, "/auth/session", nil, token, http.StatusUnauthorized)
 	}

@@ -86,6 +86,18 @@ func (s *Store) CreateAccount(ctx context.Context, account models.Account) (mode
 // transaction, so a failed session insert leaves no account that registration
 // reported as failed. ErrConflict when the login is taken; nothing is stored.
 func (s *Store) CreateAccountWithSession(ctx context.Context, account models.Account, session models.Session) error {
+	return s.CreateAccountWithSessionCapped(ctx, account, session, 0)
+}
+
+// ErrAccountLimit: the self-hosted account count already equals the cap.
+var ErrAccountLimit = errors.New("account_limit")
+
+// CreateAccountWithSessionCapped is CreateAccountWithSession under an optional
+// ceiling on self-hosted accounts (maxAccounts <= 0: none). The count and the
+// insert are one statement, so concurrent registrations cannot overshoot;
+// managed-mode accounts are not counted. ErrAccountLimit at the cap, nothing
+// stored.
+func (s *Store) CreateAccountWithSessionCapped(ctx context.Context, account models.Account, session models.Session, maxAccounts int) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin create account: %w", err)
@@ -94,7 +106,11 @@ func (s *Store) CreateAccountWithSession(ctx context.Context, account models.Acc
 		_ = tx.Rollback()
 	}()
 
-	if err := insertAccount(ctx, tx, account); err != nil {
+	if maxAccounts > 0 {
+		if err := insertAccountUnderCap(ctx, tx, account, maxAccounts); err != nil {
+			return err
+		}
+	} else if err := insertAccount(ctx, tx, account); err != nil {
 		return err
 	}
 	if err := insertSession(ctx, tx, session); err != nil {
@@ -127,6 +143,37 @@ func insertAccount(ctx context.Context, execer accountExecer, account models.Acc
 			return ErrConflict
 		}
 		return fmt.Errorf("insert account: %w", err)
+	}
+	return nil
+}
+
+func insertAccountUnderCap(ctx context.Context, execer accountExecer, account models.Account, maxAccounts int) error {
+	result, err := execer.ExecContext(
+		ctx,
+		`INSERT INTO accounts (id, login, password_hash, recovery_code_hash, mode, premium_active, created_at)
+SELECT ?, ?, ?, ?, ?, ?, ?
+WHERE (SELECT COUNT(1) FROM accounts WHERE mode <> 'managed') < ?`,
+		account.ID,
+		account.Login,
+		account.PasswordHash,
+		account.RecoveryCodeHash,
+		account.Mode,
+		boolToInt(account.PremiumActive),
+		account.CreatedAt.UTC().Format(time.RFC3339Nano),
+		maxAccounts,
+	)
+	if err != nil {
+		if isUniqueConstraint(err) {
+			return ErrConflict
+		}
+		return fmt.Errorf("insert account: %w", err)
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("insert account: %w", err) // codecov:ignore -- the SQLite driver always reports a count.
+	}
+	if inserted == 0 {
+		return ErrAccountLimit
 	}
 	return nil
 }

@@ -91,6 +91,11 @@ type Config struct {
 	// who finds it. A value strconv.ParseBool rejects fails startup rather
 	// than falling back to open registration.
 	RegistrationEnabled bool
+	// MaxAccounts, from MAX_ACCOUNTS (default 0 = unlimited), caps the
+	// self-hosted accounts POST /auth/register may create; registration past
+	// it answers 403 account_limit_reached. Managed-bridge accounts are not
+	// counted and the bridge is not gated by it.
+	MaxAccounts int
 	// FieldEncryptionKey holds the master key used to encrypt privacy-sensitive
 	// account-row fields (currently the TOTP secret); HKDF derives the per-field
 	// 32-byte key from it, so any length >= 32 bytes is accepted. The server
@@ -356,6 +361,11 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	maxAccounts, err := nonNegativeIntFromEnv("MAX_ACCOUNTS", 0)
+	if err != nil {
+		return Config{}, err
+	}
+
 	metricsEnabled, err := boolFromEnv("METRICS_ENABLED", false)
 	if err != nil {
 		return Config{}, err
@@ -482,6 +492,7 @@ func Load() (Config, error) {
 		AllowedHosts:               allowedHosts,
 		TrustedProxyCIDRs:          csvListFromEnv("TRUSTED_PROXY_CIDRS"),
 		RegistrationEnabled:        registrationEnabled,
+		MaxAccounts:                maxAccounts,
 		FieldEncryptionKey:         fieldKey,
 		TOTPIssuer:                 stringFromEnv("TOTP_ISSUER", "ovumcy-sync-community"),
 		LapsedAccountGracePeriod:   lapsedAccountGracePeriod,

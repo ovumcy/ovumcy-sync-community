@@ -138,6 +138,7 @@ func newAuthService(store *db.Store, cfg config.Config) *services.AuthService {
 	store.SetSessionIdleTTL(cfg.SessionIdleTTL)
 	authService := services.NewAuthService(store, cfg.SessionTTL)
 	authService.SetMaxSessionsPerAccount(cfg.MaxSessionsPerAccount)
+	authService.SetMaxAccounts(cfg.MaxAccounts)
 	return authService
 }
 

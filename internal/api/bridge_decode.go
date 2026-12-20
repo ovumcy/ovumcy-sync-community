@@ -49,8 +49,8 @@ func (b *bridgeInstant) timePtr() *time.Time {
 
 // decodeBridgeJSON is decodeJSON for a managed-bridge body, held to exact keys.
 func decodeBridgeJSON(writer http.ResponseWriter, request *http.Request, target any, maxBytes int64) bool {
-	if !readBridgeJSONBody(writer, request, target, maxBytes, false) {
-		writeError(writer, http.StatusBadRequest, "invalid_json")
+	if err := readBridgeJSONBody(writer, request, target, maxBytes, false); err != nil {
+		writeBodyError(writer, err)
 		return false
 	}
 	return true
@@ -59,18 +59,21 @@ func decodeBridgeJSON(writer http.ResponseWriter, request *http.Request, target 
 // readBridgeJSONBody reads a bridge body whose object keys must match the
 // target's json tags exactly, each at most once: encoding/json alone folds
 // case and keeps the last of repeated keys. An empty body is accepted only
-// when optional. On false, target must not be used.
-func readBridgeJSONBody(writer http.ResponseWriter, request *http.Request, target any, maxBytes int64, optional bool) bool {
+// when optional. On a non-nil error, target must not be used.
+func readBridgeJSONBody(writer http.ResponseWriter, request *http.Request, target any, maxBytes int64, optional bool) error {
 	raw, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, maxBytes))
 	_ = request.Body.Close()
 	if err != nil {
-		return false
+		return bodyReadError(err)
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
-		return optional
+		if optional {
+			return nil
+		}
+		return errInvalidJSONBody
 	}
 	if !hasExactKeys(raw, jsonFieldNames(target)) {
-		return false
+		return errInvalidJSONBody
 	}
 	request.Body = io.NopCloser(bytes.NewReader(raw))
 	return readJSONBody(writer, request, target, maxBytes)

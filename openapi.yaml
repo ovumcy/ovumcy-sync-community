@@ -38,9 +38,11 @@ info:
     except the two recovery-key routes (`PUT /sync/recovery-key`,
     `PUT /managed/accounts/{account_id}/recovery-key`), which allow 8 KiB, and
     `PUT /sync/blob`, which allows base64(`MAX_BLOB_BYTES`) plus 8 KiB. A body
-    over its cap, malformed JSON, an unknown field, an empty body or data after
-    the first JSON value all answer `400 invalid_json` (the `InvalidJSON`
-    response, listed on each body-taking operation); the one exception is
+    over its cap answers `413 payload_too_large` (the `PayloadTooLarge`
+    response, on every body-taking operation and not repeated per operation);
+    malformed JSON, an unknown field, an empty body or data after the first
+    JSON value answer `400 invalid_json` (the `InvalidJSON` response, listed
+    on each body-taking operation); the one exception is
     `POST /managed/accounts/{account_id}/sessions/revoke`, where an empty body
     answers `400 invalid_managed_instant`. Managed-bridge bodies are also held
     to exact keys (a case-folded or repeated key is `400 invalid_json`) and
@@ -222,7 +224,7 @@ paths:
                 registrationFailed:
                   value: { error: registration_failed }
         "403":
-          description: Registration is closed on this server (`REGISTRATION_ENABLED=false`).
+          description: Registration is closed on this server (`REGISTRATION_ENABLED=false`), or `MAX_ACCOUNTS` self-hosted accounts already exist (`account_limit_reached`, whether or not the login is taken; nothing is stored; the managed bridge is not counted or gated).
           content:
             application/json:
               schema:
@@ -230,6 +232,8 @@ paths:
               examples:
                 registrationDisabled:
                   value: { error: registration_disabled }
+                accountLimitReached:
+                  value: { error: account_limit_reached }
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
         "429":
@@ -1359,7 +1363,8 @@ paths:
         An absent or empty body still deletes the sessions but stamps nothing
         and answers 400 `invalid_managed_instant`; a body that fails to decode
         also deletes them unstamped and answers 400 `invalid_json` (a
-        non-strict `as_of`, a case-folded or repeated key included). A 415,
+        non-strict `as_of`, a case-folded or repeated key included; an oversize
+        body answers 413 `payload_too_large` the same way). A 415,
         with or without a body, comes before the bearer check and deletes
         nothing.
       security:
@@ -1506,7 +1511,7 @@ paths:
                 replaced:
                   value: { status: recovery_key_replaced }
         "400":
-          description: account_id fails the managed-account id pattern, the body is not acceptable JSON (malformed, an unknown field, trailing data or over 8 KiB; `invalid_json`, see `InvalidJSON`), or the package or `expected_phrase_fingerprint_hex` fails validation, or the body carries neither precondition (no `expected_phrase_fingerprint_hex`, `expect_absent` not true), or `expect_absent` is true together with a non-null `expected_phrase_fingerprint_hex` (`invalid_recovery_package`).
+          description: account_id fails the managed-account id pattern, the body is not acceptable JSON (malformed, an unknown field or trailing data; `invalid_json`, see `InvalidJSON`; over 8 KiB is 413 `payload_too_large`), or the package or `expected_phrase_fingerprint_hex` fails validation, or the body carries neither precondition (no `expected_phrase_fingerprint_hex`, `expect_absent` not true), or `expect_absent` is true together with a non-null `expected_phrase_fingerprint_hex` (`invalid_recovery_package`).
           content:
             application/json:
               schema:
@@ -1957,7 +1962,7 @@ paths:
                 $ref: "#/components/schemas/BlobResponse"
         "400":
           description: |
-            `invalid_blob`: non-positive schema_version/generation, absent, null or negative expected_generation, a generation more than 15 minutes ahead of server time (other than `expected_generation` + 1 with `expected_generation` itself above that bound — when that is not the stored row the answer is 409 `stale_generation`, see above), empty ciphertext, ciphertext over `MAX_BLOB_BYTES`, malformed checksum_sha256, or a checksum that does not match the ciphertext. `invalid_ciphertext`: ciphertext_base64 is not valid base64. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`); an oversize request body (over base64(`MAX_BLOB_BYTES`) plus 8 KiB) answers `invalid_json`, while a body inside that cap whose decoded ciphertext is over `MAX_BLOB_BYTES` answers `invalid_blob`.
+            `invalid_blob`: non-positive schema_version/generation, absent, null or negative expected_generation, a generation more than 15 minutes ahead of server time (other than `expected_generation` + 1 with `expected_generation` itself above that bound — when that is not the stored row the answer is 409 `stale_generation`, see above), empty ciphertext, ciphertext over `MAX_BLOB_BYTES`, malformed checksum_sha256, or a checksum that does not match the ciphertext. `invalid_ciphertext`: ciphertext_base64 is not valid base64. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`); an oversize request body (over base64(`MAX_BLOB_BYTES`) plus 8 KiB) answers 413 `payload_too_large` (see `PayloadTooLarge`), while a body inside that cap whose decoded ciphertext is over `MAX_BLOB_BYTES` answers `invalid_blob`.
           content:
             application/json:
               schema:
@@ -2186,7 +2191,7 @@ components:
             internalError:
               value: { error: internal_error }
     InvalidJSON:
-      description: "The request body is not acceptable JSON: malformed, an unknown field, an empty body, data after the first JSON value, or larger than the route's cap (4 KiB; 8 KiB on the recovery-key routes; base64(`MAX_BLOB_BYTES`) plus 8 KiB on `PUT /sync/blob`). A field of the wrong type, including a non-RFC 3339 `as_of`, is `invalid_json` too."
+      description: "The request body is not acceptable JSON: malformed, an unknown field, an empty body or data after the first JSON value. A body over the route's cap is `413 payload_too_large` instead (see `PayloadTooLarge`). A field of the wrong type, including a non-RFC 3339 `as_of`, is `invalid_json` too."
       content:
         application/json:
           schema:
@@ -2194,6 +2199,15 @@ components:
           examples:
             invalidJSON:
               value: { error: invalid_json }
+    PayloadTooLarge:
+      description: "The request body is over the route's cap (4 KiB; 8 KiB on the recovery-key routes; base64(`MAX_BLOB_BYTES`) plus 8 KiB on `PUT /sync/blob` and `PUT /sync/rekey`). Every body-taking operation can answer it, so it is not repeated per operation. A body inside the cap that is not acceptable JSON stays `400 invalid_json`."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          examples:
+            payloadTooLarge:
+              value: { error: payload_too_large }
     UnsupportedMediaType:
       description: "The request carries a body that is not declared `Content-Type: application/json` (parameters such as `charset` are allowed). Checked before any rate limiter, so the refused request spends no bucket. A request without a body needs no content type."
       content:

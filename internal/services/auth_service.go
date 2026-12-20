@@ -18,6 +18,9 @@ var ErrInvalidCredentials = errors.New("invalid_credentials")
 var ErrUnauthorized = errors.New("unauthorized")
 var ErrInvalidCurrentPassword = errors.New("invalid_current_password")
 
+// ErrAccountLimitReached: MAX_ACCOUNTS self-hosted accounts already exist.
+var ErrAccountLimitReached = errors.New("account_limit_reached")
+
 // ErrManagedAccountDeleteViaBridge refuses a managed session's own account
 // deletion: only the bridge purge erases a managed account.
 var ErrManagedAccountDeleteViaBridge = errors.New("managed_account_delete_via_bridge")
@@ -51,6 +54,7 @@ type AuthService struct {
 	store          *db.Store
 	sessionTTL     time.Duration
 	maxSessions    int
+	maxAccounts    int
 	now            func() time.Time
 	hashPassword   func(string) (string, error)
 	rehashPassword func(string) (string, error)
@@ -178,6 +182,12 @@ func (s *AuthService) SetMaxSessionsPerAccount(maxSessions int) {
 	s.maxSessions = maxSessions
 }
 
+// SetMaxAccounts caps the self-hosted accounts Register may create
+// (<= 0: unlimited). Managed-bridge mints are not counted.
+func (s *AuthService) SetMaxAccounts(maxAccounts int) {
+	s.maxAccounts = maxAccounts
+}
+
 // AttachTOTPChallengeIssuer wires the TOTP login second-factor flow. When
 // non-nil and the account has TOTP enabled, Login returns a TOTP challenge
 // instead of a session token. When nil (the default), Login on a TOTP-enabled
@@ -222,7 +232,7 @@ func (s *AuthService) Register(ctx context.Context, login string, password strin
 	if err != nil {
 		return AuthResult{}, err // codecov:ignore -- newSession fails only on a crypto-primitive error that cannot occur in practice (see its own codecov:ignore annotations).
 	}
-	err = s.store.CreateAccountWithSession(ctx, models.Account{
+	err = s.store.CreateAccountWithSessionCapped(ctx, models.Account{
 		ID:               accountID,
 		Login:            normalizedLogin,
 		PasswordHash:     passwordHash,
@@ -230,10 +240,13 @@ func (s *AuthService) Register(ctx context.Context, login string, password strin
 		Mode:             "self_hosted",
 		PremiumActive:    false,
 		CreatedAt:        now,
-	}, session)
+	}, session, s.maxAccounts)
 	if err != nil {
 		if errors.Is(err, db.ErrConflict) {
 			return AuthResult{}, ErrRegistrationFailed
+		}
+		if errors.Is(err, db.ErrAccountLimit) {
+			return AuthResult{}, ErrAccountLimitReached
 		}
 		return AuthResult{}, err
 	}
