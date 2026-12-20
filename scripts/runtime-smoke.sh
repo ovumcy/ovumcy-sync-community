@@ -148,6 +148,7 @@ ciphertext = b"runtime-smoke-ciphertext"
 print(json.dumps({
     "schema_version": 1,
     "generation": 1,
+    "expected_generation": 0,
     "checksum_sha256": hashlib.sha256(ciphertext).hexdigest(),
     "ciphertext_base64": base64.b64encode(ciphertext).decode("ascii"),
 }))
@@ -443,6 +444,7 @@ ciphertext = b"delete-account-smoke-ciphertext"
 print(json.dumps({
     "schema_version": 1,
     "generation": 1,
+    "expected_generation": 0,
     "checksum_sha256": hashlib.sha256(ciphertext).hexdigest(),
     "ciphertext_base64": base64.b64encode(ciphertext).decode("ascii"),
 }))
