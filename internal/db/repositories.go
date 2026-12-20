@@ -2214,6 +2214,16 @@ func (s *Store) DeleteSessionByTokenHash(ctx context.Context, tokenHash string) 
 	return nil
 }
 
+// CountSelfHostedAccounts counts the accounts MAX_ACCOUNTS caps: every
+// account but a managed-bridge mint, the same set insertAccountUnderCap counts.
+func (s *Store) CountSelfHostedAccounts(ctx context.Context) (int, error) {
+	var count int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM accounts WHERE mode <> 'managed'`).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count self-hosted accounts: %w", err) // codecov:ignore -- a COUNT on an open store fails only when the database itself does.
+	}
+	return count, nil
+}
+
 // CountSelfHostedAccountsInManagedNamespace counts non-managed accounts whose
 // login sits in the reserved "managed:" namespace: rows a release before the
 // reservation let a self-hosted client register. Only a count leaves the
