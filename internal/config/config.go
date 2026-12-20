@@ -40,10 +40,19 @@ const MaxBlobBytesCeiling = 64 << 20
 // behind it, for far longer than any rate limit needs.
 const MaxRateLimitWindow = 24 * time.Hour
 
+// DefaultSessionIdleTTL is the SESSION_IDLE_TTL default: two weeks without an
+// authenticated request ends a session.
+const DefaultSessionIdleTTL = 14 * 24 * time.Hour
+
 type Config struct {
-	BindAddr            string
-	DBPath              string
-	SessionTTL          time.Duration
+	BindAddr   string
+	DBPath     string
+	SessionTTL time.Duration
+	// SessionIdleTTL, from SESSION_IDLE_TTL (default 336h, or SESSION_TTL
+	// when that is shorter), ends a session that has not made an
+	// authenticated request for that long, ahead of its absolute SESSION_TTL.
+	// Zero disables the idle bound; it may not exceed SessionTTL.
+	SessionIdleTTL      time.Duration
 	MaxDevices          int
 	MaxBlobBytes        int
 	AuthRateLimitCount  int
@@ -145,6 +154,13 @@ type Config struct {
 
 func Load() (Config, error) {
 	sessionTTL, err := durationFromEnv("SESSION_TTL", 720*time.Hour)
+	if err != nil {
+		return Config{}, err
+	}
+
+	// The default never exceeds a shortened SESSION_TTL, so an existing
+	// deployment that only lowered SESSION_TTL keeps starting.
+	sessionIdleTTL, err := durationFromEnv("SESSION_IDLE_TTL", min(DefaultSessionIdleTTL, sessionTTL))
 	if err != nil {
 		return Config{}, err
 	}
@@ -268,6 +284,7 @@ func Load() (Config, error) {
 		BindAddr:                   stringFromEnv("BIND_ADDR", ":8080"),
 		DBPath:                     stringFromEnv("DB_PATH", "./data/ovumcy-sync-community.sqlite"),
 		SessionTTL:                 sessionTTL,
+		SessionIdleTTL:             sessionIdleTTL,
 		MaxDevices:                 maxDevices,
 		MaxBlobBytes:               maxBlobBytes,
 		AuthRateLimitCount:         authRateLimitCount,
@@ -333,6 +350,12 @@ func (c Config) Validate() error {
 	}
 	if c.SessionTTL <= 0 {
 		return fmt.Errorf("SESSION_TTL must be positive")
+	}
+	if c.SessionIdleTTL < 0 {
+		return fmt.Errorf("SESSION_IDLE_TTL must not be negative (0 disables the idle bound)")
+	}
+	if c.SessionIdleTTL > c.SessionTTL {
+		return fmt.Errorf("SESSION_IDLE_TTL must not exceed SESSION_TTL")
 	}
 	if c.MaxDevices <= 0 {
 		return fmt.Errorf("MAX_DEVICES must be positive")

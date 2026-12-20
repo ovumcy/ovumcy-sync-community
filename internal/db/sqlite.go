@@ -24,6 +24,12 @@ type Store struct {
 	// against; time.Now outside tests (SetClockForTests).
 	now func() time.Time
 
+	// sessionIdleTTL ends a session whose last_seen_at is older than it, in
+	// the same guards that check expires_at; zero (the default) disables the
+	// idle bound. SetSessionIdleTTL sets it once at startup, before the store
+	// serves requests.
+	sessionIdleTTL time.Duration
+
 	// ready caches CheckReady's last answer; see readinessCacheTTL.
 	ready struct {
 		mu        sync.Mutex
@@ -39,6 +45,24 @@ type Store struct {
 		// ttl replaces readinessCacheTTL in tests when non-zero.
 		ttl time.Duration
 	}
+}
+
+// SetSessionIdleTTL sets the inactivity bound every session guard applies;
+// zero or negative disables it. Called once at startup, not concurrently with
+// store calls.
+func (s *Store) SetSessionIdleTTL(idle time.Duration) {
+	s.sessionIdleTTL = max(idle, 0)
+}
+
+// SessionIdleTTL reports the bound SetSessionIdleTTL set (zero: disabled).
+func (s *Store) SessionIdleTTL() time.Duration {
+	return s.sessionIdleTTL
+}
+
+// liveWindow is the instant and idle bound a session guard judges a session
+// against.
+func (s *Store) liveWindow() liveWindow {
+	return liveWindow{now: s.now(), idle: s.sessionIdleTTL}
 }
 
 // SetClockForTests replaces the clock the session guard reads, for a test

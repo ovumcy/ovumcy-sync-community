@@ -14,6 +14,7 @@ numbers at their defaults from `internal/config/config.go`. The claims are pinne
 | Read-state budget | 30 x `SYNC_RATE_LIMIT_COUNT` = 300 per 1m (`sessionReadRateLimitMultiplier`) |
 | `MAX_BLOB_BYTES` | 16 MiB (16777216) |
 | `SESSION_TTL` | 720h |
+| `SESSION_IDLE_TTL` | 336h, or `SESSION_TTL` when shorter; `0` disables; startup refuses a negative value or one above `SESSION_TTL` |
 | `MAX_SESSIONS_PER_ACCOUNT` | the larger of 10 and 2 x `MAX_DEVICES` live sessions per account; startup refuses a value below `MAX_DEVICES` |
 
 A throttled request gets `429` with `{"error": "rate_limited"}` and `Retry-After` set to
@@ -142,6 +143,7 @@ Notes on the table:
 | Request origin | a request of any method whose `Origin` is not in `ALLOWED_ORIGINS` answers 403 `origin_not_allowed` before any limiter, so a cross-site body-less no-cors POST cannot spend a per-IP bucket; a request without `Origin` passes unless its `Sec-Fetch-Site` is `cross-site` or `same-site` (a cross-site no-cors GET), which gets the same 403 except on `/healthz`, `/readyz` and `/metrics` (browsers send `Sec-Fetch-Site` only over HTTPS or to localhost, so over plain HTTP such a GET still reaches the session-lookup bucket) | `Server.ServeHTTP` |
 | Password and recovery-code hashing | bcrypt, cost 12 (`PasswordHashCost`); older lower-cost hashes are re-hashed on the next successful login | `internal/security/password.go`, `AuthService.Login` |
 | Session lifetime | `SESSION_TTL`, default 720h; stored as a hash, never in plaintext | `internal/config/config.go`, `AuthService.newSession` |
+| Session idle bound | `SESSION_IDLE_TTL`, default 336h: a session with no authenticated request for that long is over (see "Idle sessions") | `AuthService.Authenticate`, `liveSessionSQL`, `Store.TouchSession` |
 | Password-reset token lifetime | 30 minutes, single use (`PasswordResetTokenTTL`) | `internal/services/auth_service.go` |
 | TOTP login challenge lifetime | 5 minutes, single use (`TOTPChallengeTTL`) | `internal/services/totp_service.go` |
 | TOTP failed attempts per challenge | 5, after which the challenge is burnt (`maxTOTPChallengeFailedAttempts`) | `internal/services/totp_service.go` |
@@ -159,12 +161,49 @@ Notes on the table:
 | TOTP disabled (needs password and current code) | all | `TOTPService.Disable` |
 | Entitlement lapse signal (`active=false`) | all | `ManagedBridgeService.SetAccountLapseSignal` |
 | Logout | the presented session | `AuthService.RevokeSession` |
-| Sign-in past `MAX_SESSIONS_PER_ACCOUNT` (password login, TOTP challenge, managed-bridge session) | the account's sessions beyond the cap, expired ones first, then the oldest by creation (not by last use), never the one just minted, in the minting transaction | `Store.mintCappedSession` |
+| Sign-in past `MAX_SESSIONS_PER_ACCOUNT` (password login, TOTP challenge, managed-bridge session) | the account's sessions beyond the cap, expired or idle ones first, then the oldest by creation (not by last use), never the one just minted, in the minting transaction | `Store.mintCappedSession` |
 | Account delete | everything for the account (cascade) | `AuthService.DeleteAccount` |
 
 Recovery-code regeneration and TOTP enroll-start leave sessions untouched; the revocation for enrollment
 happens at verify. Regeneration does delete pending reset tokens, so a token issued against the old code
 cannot outlive the rotation.
+
+### Idle sessions
+
+A session that makes no authenticated request for `SESSION_IDLE_TTL` (default 336h, two weeks) is
+over, even though its absolute `SESSION_TTL` has not run out: `Authenticate` refuses it, and the
+in-transaction session guard every session-authenticated write re-checks (`liveSessionSQL`, device
+attach) applies the same bound against the session's `last_seen_at`. Each authenticated request
+moves `last_seen_at` forward; a refused request does not, so presenting an idle token again never
+reopens it. The bound is exclusive: a session last seen exactly `SESSION_IDLE_TTL` ago is over.
+`0` disables the idle bound; startup refuses a negative value or one above `SESSION_TTL`, and when
+`SESSION_IDLE_TTL` is unset its default is the shorter of 336h and `SESSION_TTL`. Unlike a change to
+`SESSION_TTL`, a lower `SESSION_IDLE_TTL` applies to existing sessions at the next restart. An idle
+session's row stays until its `expires_at` sweep, and the session cap evicts idle sessions before
+live ones.
+
+### Session list and targeted revoke (decision)
+
+There is no route listing an account's sessions or ending one other session by id. The levers are
+the table above: logout ends the presented session, removing a device ends the sessions bound to
+it, a password change ends every other session (and rotates the password a leaked token may have
+come with), a reset ends all of them, and the idle bound ends sessions nobody uses. An account
+holds at most `MAX_SESSIONS_PER_ACCOUNT` sessions, one per signed-in client, so "end every other
+session" is the containment step a suspected leak needs.
+
+An operator ends sessions directly in the database, with the server stopped and a backup taken
+first (`docs/backup-restore.md`), using the `sqlite3` command-line tool on the host:
+
+```sh
+# one account's sessions
+sqlite3 ./data/ovumcy-sync-community.sqlite \
+  "DELETE FROM sessions WHERE account_id = (SELECT id FROM accounts WHERE login = 'user@example.com');"
+# every session on the server
+sqlite3 ./data/ovumcy-sync-community.sqlite "DELETE FROM sessions;"
+```
+
+Each affected client gets `401` on its next request and signs in again; account data, devices and
+blobs are untouched.
 
 ## Enumeration and timing safety
 

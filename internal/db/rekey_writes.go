@@ -61,21 +61,21 @@ func (s *Store) ReplaceRecoveryKeyAndBlobForSession(
 	var stored models.RecoveryKeyPackage
 	switch guard.Mode {
 	case RekeyStepUp:
-		if err := requireStepUpState(ctx, tx, s.now(), accountID, guard.VerifiedHash, guard.VerifiedTOTPEnabled, guard.SessionTokenHash); err != nil {
+		if err := requireStepUpState(ctx, tx, s.liveWindow(), accountID, guard.VerifiedHash, guard.VerifiedTOTPEnabled, guard.SessionTokenHash); err != nil {
 			return models.RecoveryKeyPackage{}, err
 		}
 		if stored, err = upsertRecoveryKeyPackage(ctx, tx, recoveryKeyPackage); err != nil {
 			return models.RecoveryKeyPackage{}, err
 		}
 	case RekeyFirstManaged:
-		if err := requireLiveSession(ctx, tx, s.now(), accountID, guard.SessionTokenHash); err != nil {
+		if err := requireLiveSession(ctx, tx, s.liveWindow(), accountID, guard.SessionTokenHash); err != nil {
 			return models.RecoveryKeyPackage{}, err
 		}
 		if stored, _, err = insertFirstRecoveryKeyPackageForSession(ctx, tx, recoveryKeyPackage, guard.SessionTokenHash); err != nil {
 			return models.RecoveryKeyPackage{}, fmt.Errorf("rekey: %w", err)
 		}
 	default:
-		if err := requireLiveSession(ctx, tx, s.now(), accountID, guard.SessionTokenHash); err != nil {
+		if err := requireLiveSession(ctx, tx, s.liveWindow(), accountID, guard.SessionTokenHash); err != nil {
 			return models.RecoveryKeyPackage{}, err
 		}
 		if stored, err = requireStoredRecoveryKeyPackage(ctx, tx, recoveryKeyPackage); err != nil {

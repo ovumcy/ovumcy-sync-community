@@ -99,6 +99,9 @@ func runMigrate(cfg config.Config) error {
 }
 
 func newAuthService(store *db.Store, cfg config.Config) *services.AuthService {
+	// The idle bound lives on the store, so Authenticate and every in-
+	// transaction session guard read the one value.
+	store.SetSessionIdleTTL(cfg.SessionIdleTTL)
 	authService := services.NewAuthService(store, cfg.SessionTTL)
 	authService.SetMaxSessionsPerAccount(cfg.MaxSessionsPerAccount)
 	return authService

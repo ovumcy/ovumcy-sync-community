@@ -41,3 +41,21 @@ func TestNewAuthServiceAppliesTheConfiguredSessionCap(t *testing.T) {
 		t.Fatal("expected the first session revoked past a cap of 2")
 	}
 }
+
+// The serve path must hand SESSION_IDLE_TTL to the store, which every session
+// guard and Authenticate read; a store left at its zero default would silently
+// run without an idle bound.
+func TestNewAuthServiceAppliesTheConfiguredIdleBound(t *testing.T) {
+	store, err := db.Open(filepath.Join(t.TempDir(), "wiring-idle.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = store.Close()
+	})
+
+	newAuthService(store, config.Config{SessionTTL: time.Hour, SessionIdleTTL: 45 * time.Minute, MaxSessionsPerAccount: 2})
+	if got := store.SessionIdleTTL(); got != 45*time.Minute {
+		t.Fatalf("store idle bound = %s, want 45m0s", got)
+	}
+}
