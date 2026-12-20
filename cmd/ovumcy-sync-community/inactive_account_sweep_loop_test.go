@@ -85,6 +85,38 @@ func TestInactiveAccountSweepLoopDisabledNeverRuns(t *testing.T) {
 	}
 }
 
+func TestInactiveAccountSweepLoopLogsACreditedGapAndNothingElse(t *testing.T) {
+	logs := captureSweepLog(t)
+	sweeper := &recordingInactiveSweeper{
+		result:   services.InactiveAccountSweepResult{DormancyCredited: true},
+		observed: make(chan struct{}, 4),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		runInactiveAccountSweepLoop(ctx, sweeper, 5*time.Millisecond)
+		close(done)
+	}()
+	select {
+	case <-sweeper.observed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("loop never ran")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("loop did not stop on cancel")
+	}
+	out := logs.String()
+	if !strings.Contains(out, "restarted the inactivity count of every self-hosted account, erased nothing") {
+		t.Fatalf("log %q does not report the credited gap", out)
+	}
+	if strings.Contains(out, "deleted") || strings.Contains(out, "account_id=") {
+		t.Fatalf("a credited run logged an erase or an account id: %q", out)
+	}
+}
+
 func TestInactiveAccountSweepLoopLogsIdsAndErrorsThenStops(t *testing.T) {
 	logs := captureSweepLog(t)
 	sweeper := &recordingInactiveSweeper{
