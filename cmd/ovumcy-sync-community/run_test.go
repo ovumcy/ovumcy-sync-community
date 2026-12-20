@@ -115,3 +115,15 @@ func TestRunRejectsUnknownCommandMentionsPurgeLapsedAccounts(t *testing.T) {
 		t.Fatalf("expected the unknown-command error to mention purge-lapsed-accounts, got %v", err)
 	}
 }
+
+func TestRunHealthcheckRefusesUnreadableTLSFiles(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "absent")
+	t.Setenv("TLS_CERT_FILE", missing)
+	t.Setenv("TLS_KEY_FILE", missing)
+	t.Setenv("BIND_ADDR", "127.0.0.1:1")
+
+	err := run([]string{"healthcheck"})
+	if err == nil || !strings.Contains(err.Error(), "TLS_CERT_FILE") {
+		t.Fatalf("run(healthcheck) error = %v, want the TLS file refusal", err)
+	}
+}
