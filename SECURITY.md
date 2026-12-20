@@ -135,7 +135,11 @@ snapshot.
   knows an attached device id (a current or former session holder; ids survive
   a password reset) gets up to twice the per-login ceiling per window, one
   budget on each path. Folding the two together would let anyone who knows the
-  login lock the owner's devices out again. The id is trimmed
+  login lock the owner's devices out again. The same caller can also spend
+  the account-wide device bucket with wrong passwords (about twice the
+  per-login ceiling in requests per window, across the two paths), after which
+  the owner's attached devices are refused until that window ends; the
+  recovery code (forgot-password) remains the way in. The id is trimmed
   of surrounding whitespace, as at attach. Pinned by
   `TestRotatingAttachedDevicesCannotExceedOneBudgetPerWindow`,
   `TestUnknownDeviceIDsDoNotSpendTheAccountDeviceBudget` and
