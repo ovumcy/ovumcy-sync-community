@@ -313,6 +313,12 @@ func TestLoadSurfacesEveryValidationAndParseError(t *testing.T) {
 			wantErr: "SESSION_IDLE_TTL must not be negative",
 		},
 		{
+			name:    "session idle ttl under a minute",
+			envName: "SESSION_IDLE_TTL",
+			envValu: "30s",
+			wantErr: "SESSION_IDLE_TTL must be 0 or at least 1m",
+		},
+		{
 			name:    "session idle ttl past session ttl",
 			envName: "SESSION_IDLE_TTL",
 			envValu: "721h",

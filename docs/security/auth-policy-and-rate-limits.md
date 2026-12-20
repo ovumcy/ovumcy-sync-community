@@ -176,11 +176,14 @@ in-transaction session guard every session-authenticated write re-checks (`liveS
 attach) applies the same bound against the session's `last_seen_at`. Each authenticated request
 moves `last_seen_at` forward; a refused request does not, so presenting an idle token again never
 reopens it. The bound is exclusive: a session last seen exactly `SESSION_IDLE_TTL` ago is over.
-`0` disables the idle bound; startup refuses a negative value or one above `SESSION_TTL`, and when
-`SESSION_IDLE_TTL` is unset its default is the shorter of 336h and `SESSION_TTL`. Unlike a change to
-`SESSION_TTL`, a lower `SESSION_IDLE_TTL` applies to existing sessions at the next restart. An idle
-session's row stays until its `expires_at` sweep, and the session cap evicts idle sessions before
-live ones.
+`0` disables the idle bound; startup refuses a negative value, a positive one under `1m`, or one
+above `SESSION_TTL`, and when `SESSION_IDLE_TTL` is unset its default is the shorter of 336h and
+`SESSION_TTL`. Unlike a change to `SESSION_TTL`, a lower `SESSION_IDLE_TTL` applies to existing
+sessions at the next restart. An idle session's row stays until its `expires_at` sweep, and the
+session cap evicts idle sessions before live ones. Idleness is computed on each request, not
+recorded: raising `SESSION_IDLE_TTL` (or setting it to `0`) and restarting makes a session refused
+as idle valid again until its `expires_at`. While a leaked token is suspected, lower the bound and
+never raise it; ending the sessions (below) is what removes them.
 
 ### Session list and targeted revoke (decision)
 
@@ -197,10 +200,14 @@ first (`docs/backup-restore.md`), using the `sqlite3` command-line tool on the h
 ```sh
 # one account's sessions
 sqlite3 ./data/ovumcy-sync-community.sqlite \
-  "DELETE FROM sessions WHERE account_id = (SELECT id FROM accounts WHERE login = 'user@example.com');"
+  "DELETE FROM sessions WHERE account_id = (SELECT id FROM accounts WHERE login = lower(trim('user@example.com'))); SELECT changes();"
 # every session on the server
 sqlite3 ./data/ovumcy-sync-community.sqlite "DELETE FROM sessions;"
 ```
+
+Logins are stored lower-cased and trimmed, hence `lower(trim(...))`; a managed account's login is
+`managed:<account id>`. The first command prints how many sessions it removed: `0` means no account
+has that login (or it had no sessions), not that its sessions were ended.
 
 Each affected client gets `401` on its next request and signs in again; account data, devices and
 blobs are untouched.
