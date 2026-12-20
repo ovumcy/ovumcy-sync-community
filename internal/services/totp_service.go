@@ -67,6 +67,7 @@ const maxTOTPChallengeFailedAttempts = 5
 type TOTPMetricsObserver interface {
 	ObserveTOTPEnrollmentCompletion(result string)
 	ObserveTOTPChallengeCompletion(result string)
+	ObserveTOTPPreviousKey(result string)
 }
 
 // TOTPService owns enrollment, verification, disable, and the login
@@ -118,6 +119,12 @@ func (s *TOTPService) observeEnrollmentCompletion(result string) {
 func (s *TOTPService) observeChallengeCompletion(result string) {
 	if s.metrics != nil {
 		s.metrics.ObserveTOTPChallengeCompletion(result)
+	}
+}
+
+func (s *TOTPService) observePreviousKey(result string) {
+	if s.metrics != nil {
+		s.metrics.ObserveTOTPPreviousKey(result)
 	}
 }
 
@@ -391,7 +398,7 @@ func (s *TOTPService) Disable(
 		return err
 	}
 
-	if reservation, err := s.verifyAccountCodeReserved(ctx, account, code); err != nil {
+	if reservation, err := s.verifyAccountCodeReserved(ctx, account, code, false); err != nil {
 		// The claim is bound to the verified secret, so a concurrent disable
 		// that committed first surfaces here as a replay. That is a state
 		// refusal like the not-enabled check above, so it spends no slot.
@@ -482,15 +489,17 @@ func (s *TOTPService) VerifyAccountCode(ctx context.Context, account models.Acco
 }
 
 func (s *TOTPService) verifyAccountCode(ctx context.Context, account models.Account, code string) error {
-	_, err := s.verifyAccountCodeReserved(ctx, account, code)
+	_, err := s.verifyAccountCodeReserved(ctx, account, code, true)
 	return err
 }
 
 // verifyAccountCodeReserved is verifyAccountCode that, on ErrTOTPReplayed,
 // also returns the slot the verified code drew, for a caller that turns the
 // lost claim into a state refusal and refunds it. On any other outcome the
-// reservation is the zero value, whose refund is a no-op.
-func (s *TOTPService) verifyAccountCodeReserved(ctx context.Context, account models.Account, code string) (totpReservation, error) {
+// reservation is the zero value, whose refund is a no-op. reencrypt is false
+// for a caller whose next write is guarded on the ciphertext it read (Disable):
+// rewriting it first would make that guard miss.
+func (s *TOTPService) verifyAccountCodeReserved(ctx context.Context, account models.Account, code string, reencrypt bool) (totpReservation, error) {
 	// An absent code is a client that does not know the step-up exists, not
 	// a guess: refuse it without spending a slot of the owner's window.
 	if code == "" {
@@ -523,7 +532,7 @@ func (s *TOTPService) verifyAccountCodeReserved(ctx context.Context, account mod
 	if !claimed {
 		return reservation, ErrTOTPReplayed
 	}
-	if underPrevious {
+	if underPrevious && reencrypt {
 		s.reencryptSecret(ctx, account.ID, account.TOTPSecretEncrypted, rawSecret)
 	}
 	budget.succeedInSession(reservation)
@@ -730,6 +739,7 @@ func (s *TOTPService) decryptSecret(encrypted, accountID string) (secret string,
 	}
 	for _, key := range s.previousKeys {
 		if previousSecret, previousErr := security.DecryptField(encrypted, key, aad); previousErr == nil {
+			s.observePreviousKey("read")
 			return previousSecret, true, nil
 		}
 	}
@@ -743,11 +753,13 @@ func (s *TOTPService) decryptSecret(encrypted, accountID string) (secret string,
 // The write is guarded on the ciphertext the caller read, so a disable or a
 // re-enrollment in between is not overwritten.
 func (s *TOTPService) reencryptSecret(ctx context.Context, accountID, oldEncrypted, secret string) {
-	fresh, err := security.EncryptField(secret, s.secretKey, aadForTOTPSecret(accountID))
-	if err != nil {
-		return // codecov:ignore -- EncryptField fails only on crypto primitives with a non-empty key and aad, which cannot occur in practice.
+	result := "reencrypt_failed"
+	if fresh, err := security.EncryptField(secret, s.secretKey, aadForTOTPSecret(accountID)); err == nil {
+		if replaced, err := s.store.ReplaceTOTPSecretCiphertext(ctx, accountID, oldEncrypted, fresh); err == nil && replaced {
+			result = "reencrypted"
+		}
 	}
-	_, _ = s.store.ReplaceTOTPSecretCiphertext(ctx, accountID, oldEncrypted, fresh)
+	s.observePreviousKey(result)
 }
 
 // aadForTOTPSecret returns the AEAD aad that binds an encrypted TOTP secret

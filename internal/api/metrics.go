@@ -11,12 +11,13 @@ import (
 )
 
 type Metrics struct {
-	registry              *prometheus.Registry
-	inFlight              prometheus.Gauge
-	requestTotal          *prometheus.CounterVec
-	requestDuration       *prometheus.HistogramVec
-	totpEnrollmentTotal   *prometheus.CounterVec
-	totpChallengeTotal    *prometheus.CounterVec
+	registry             *prometheus.Registry
+	inFlight             prometheus.Gauge
+	requestTotal         *prometheus.CounterVec
+	requestDuration      *prometheus.HistogramVec
+	totpEnrollmentTotal  *prometheus.CounterVec
+	totpChallengeTotal   *prometheus.CounterVec
+	totpPreviousKeyTotal *prometheus.CounterVec
 }
 
 func NewMetrics() *Metrics {
@@ -69,6 +70,18 @@ func NewMetrics() *Metrics {
 		},
 		[]string{"result"},
 	)
+	// A stored TOTP secret opened by a FIELD_ENCRYPTION_KEY_PREVIOUS key:
+	// while `read` still grows, dropping the previous key would lock owners
+	// out of their second factor.
+	totpPreviousKeyTotal := prometheus.NewCounterVec(
+		prometheus.CounterOpts{
+			Namespace: "ovumcy",
+			Subsystem: "sync_community",
+			Name:      "totp_secret_previous_key_total",
+			Help:      "TOTP secrets opened by a previous field-encryption key (`read`) and their re-encryption under the current key (`reencrypted`, `reencrypt_failed`).",
+		},
+		[]string{"result"},
+	)
 
 	registry.MustRegister(
 		collectors.NewGoCollector(),
@@ -77,15 +90,17 @@ func NewMetrics() *Metrics {
 		requestDuration,
 		totpEnrollmentTotal,
 		totpChallengeTotal,
+		totpPreviousKeyTotal,
 	)
 
 	return &Metrics{
-		registry:            registry,
-		inFlight:            inFlight,
-		requestTotal:        requestTotal,
-		requestDuration:     requestDuration,
-		totpEnrollmentTotal: totpEnrollmentTotal,
-		totpChallengeTotal:  totpChallengeTotal,
+		registry:             registry,
+		inFlight:             inFlight,
+		requestTotal:         requestTotal,
+		requestDuration:      requestDuration,
+		totpEnrollmentTotal:  totpEnrollmentTotal,
+		totpChallengeTotal:   totpChallengeTotal,
+		totpPreviousKeyTotal: totpPreviousKeyTotal,
 	}
 }
 
@@ -114,6 +129,16 @@ func (m *Metrics) ObserveTOTPChallengeCompletion(result string) {
 		return
 	}
 	m.totpChallengeTotal.WithLabelValues(result).Inc()
+}
+
+// ObserveTOTPPreviousKey records a stored TOTP secret opened by a previous
+// field-encryption key (`read`) and the outcome of its re-encryption under the
+// current key (`reencrypted`, `reencrypt_failed`).
+func (m *Metrics) ObserveTOTPPreviousKey(result string) {
+	if m == nil {
+		return
+	}
+	m.totpPreviousKeyTotal.WithLabelValues(result).Inc()
 }
 
 func (m *Metrics) Handler() http.Handler {

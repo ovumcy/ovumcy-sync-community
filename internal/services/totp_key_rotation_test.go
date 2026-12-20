@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -225,5 +226,63 @@ func TestStepUpAcceptsThePreviousStepOnceAndRefusesTwoStepsBack(t *testing.T) {
 	// The current step's code is higher than the claimed one and still verifies.
 	if err := totp.VerifyAccountCode(ctx, account, security.GenerateTOTPCode(secret, step)); err != nil {
 		t.Fatalf("current step after claiming the previous one: %v", err)
+	}
+}
+
+type previousKeyMetrics struct{ results []string }
+
+func (m *previousKeyMetrics) ObserveTOTPEnrollmentCompletion(string) {}
+func (m *previousKeyMetrics) ObserveTOTPChallengeCompletion(string)  {}
+func (m *previousKeyMetrics) ObserveTOTPPreviousKey(result string) {
+	m.results = append(m.results, result)
+}
+
+// Disable's write is guarded on the ciphertext it verified against, so a
+// secret under a previous key must not be re-encrypted before that write.
+func TestDisableUnderAPreviousKeyClearsTheSecret(t *testing.T) {
+	auth, original, now := fixedTOTPClock(t)
+	accountID, sessionToken, secret, _ := enrollTOTP(t, auth, original, now)
+	rotated := NewTOTPService(auth.store, auth, totpTestKey(101), "ovumcy-sync-community-test")
+	rotated.SetPreviousSecretKeys([][]byte{totpTestKey(1)})
+	observed := &previousKeyMetrics{}
+	rotated.AttachMetricsObserver(observed)
+	later := now.Add(security.TOTPStepSeconds * time.Second)
+	setTOTPClock(auth, rotated, later)
+
+	code := security.GenerateTOTPCode(secret, later.Unix()/security.TOTPStepSeconds)
+	stepUp := StepUp{SessionTokenHash: security.HashToken(sessionToken), CurrentPassword: "correct horse battery staple", TOTPCode: code}
+	if err := rotated.Disable(context.Background(), accountID, stepUp); err != nil {
+		t.Fatalf("disable under a previous key: %v", err)
+	}
+	if got := storedTOTPCiphertext(t, auth, accountID); got != "" {
+		t.Fatal("disable left a stored secret behind")
+	}
+	if got := strings.Join(observed.results, ","); got != "read" {
+		t.Fatalf("previous-key metric = %q, want read", got)
+	}
+}
+
+func TestPreviousKeyMetricCountsReadAndReencryption(t *testing.T) {
+	rotated, auth, accountID, secret, later := enrolledKeyRotationFixture(t, totpTestKey(101), [][]byte{totpTestKey(1)})
+	observed := &previousKeyMetrics{}
+	rotated.AttachMetricsObserver(observed)
+	ctx := context.Background()
+	account, err := auth.store.FindAccountByID(ctx, accountID)
+	if err != nil {
+		t.Fatalf("find account: %v", err)
+	}
+	if err := rotated.VerifyAccountCode(ctx, account, security.GenerateTOTPCode(secret, later.Unix()/security.TOTPStepSeconds)); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if got := strings.Join(observed.results, ","); got != "read,reencrypted" {
+		t.Fatalf("previous-key metric = %q, want read,reencrypted", got)
+	}
+
+	// The rewrite is guarded on the ciphertext read: a stale one reports the
+	// failure instead of overwriting.
+	observed.results = nil
+	rotated.reencryptSecret(ctx, accountID, "stale-ciphertext", string(secret))
+	if got := strings.Join(observed.results, ","); got != "reencrypt_failed" {
+		t.Fatalf("previous-key metric = %q, want reencrypt_failed", got)
 	}
 }
