@@ -46,15 +46,45 @@ func (s *AuthService) GetPendingPasswordReset(ctx context.Context, accountID str
 }
 
 // CancelPendingPasswordReset discards the account's held reset for a
-// signed-in caller; it asks for no re-authentication, since cancelling is
-// protective. The held reset exists because someone presented the recovery
+// signed-in caller who re-proves the password and, with TOTP enrolled, a
+// current code (step-up, as for recovery-code regeneration): the cancel hands
+// back a fresh recovery code, which a stolen bearer token alone must never
+// obtain. The held reset exists because someone presented the recovery
 // code, so the cancel also rotates it, in the same transaction, and revokes
 // every session of the account, the caller's included: the code that asked
 // for the reset stops working, and the new code is returned once. The
 // password and TOTP stay as they are. ErrNoPendingPasswordReset when nothing
 // stands (nothing is rotated then); ErrUnauthorized when the caller's session
 // is gone.
-func (s *AuthService) CancelPendingPasswordReset(ctx context.Context, accountID string, sessionTokenHash string) (string, error) {
+func (s *AuthService) CancelPendingPasswordReset(ctx context.Context, accountID string, stepUp StepUp, totpCode string) (string, error) {
+	// Nothing held answers before any credential is checked, so the route
+	// spends no step-up verification on an account with nothing to cancel.
+	if _, found, err := s.GetPendingPasswordReset(ctx, accountID); err != nil {
+		return "", err
+	} else if !found {
+		return "", ErrNoPendingPasswordReset
+	}
+	// The cancel returns a fresh recovery code, so it is a step-up like
+	// RegenerateRecoveryCode: a bearer token alone must not mint one.
+	account, err := s.store.FindAccountByID(ctx, accountID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return "", ErrUnauthorized // codecov:ignore -- the held reset cascades with its account, so this needs an erase between two reads.
+		}
+		return "", err
+	}
+	if err := compareCurrentPassword(account.PasswordHash, stepUp.CurrentPassword); err != nil {
+		return "", err
+	}
+	if account.TOTPEnabled {
+		if s.totpChallenges == nil {
+			return "", ErrTOTPNotConfigured
+		}
+		if err := s.totpChallenges.VerifyAccountCode(ctx, account, totpCode); err != nil {
+			return "", err
+		}
+	}
+	sessionTokenHash := stepUp.SessionTokenHash
 	plainRecovery, recoveryHash, err := security.NewRecoveryCode()
 	if err != nil {
 		return "", err // codecov:ignore -- crypto-primitive error that cannot occur in practice (see internal/security/password.go's own codecov:ignore annotation on NewRecoveryCode's internal rand.Read).

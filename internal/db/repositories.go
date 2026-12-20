@@ -276,7 +276,16 @@ func (s *Store) UpgradeAccountPasswordHash(
 	verifiedHash string,
 	upgradedHash string,
 ) error {
-	result, err := s.db.ExecContext(
+	// A cost upgrade is not a credential change: a held reset bound to the
+	// verified hash is carried over to the upgraded one in the same
+	// transaction, so it is not voided (pending_password_resets.go).
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin upgrade account password hash: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	result, err := tx.ExecContext(
 		ctx,
 		`UPDATE accounts SET password_hash = ? WHERE id = ? AND password_hash = ?`,
 		upgradedHash,
@@ -295,6 +304,12 @@ func (s *Store) UpgradeAccountPasswordHash(
 		return ErrNotFound
 	}
 
+	if err := rebindPendingResetToUpgradedHash(ctx, tx, accountID, verifiedHash); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit upgrade account password hash: %w", err) // codecov:ignore -- a commit failure after a successful in-tx write needs a fake driver, the same deviation as the RowsAffected branch above.
+	}
 	return nil
 }
 

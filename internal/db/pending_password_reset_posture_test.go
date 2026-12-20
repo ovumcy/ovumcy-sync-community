@@ -1,0 +1,94 @@
+package db
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/ovumcy/ovumcy-sync-community/internal/models"
+)
+
+// seedHeldReset enrolls TOTP on a seeded account and stores a held reset
+// bound to its current posture.
+func seedHeldReset(t *testing.T, store *Store, accountID string) models.Account {
+	t.Helper()
+	ctx := context.Background()
+	account := seedFaultInjectionAccount(t, store, accountID)
+	if _, err := store.db.ExecContext(ctx, `UPDATE accounts SET totp_enabled = 1 WHERE id = ?`, accountID); err != nil {
+		t.Fatalf("enable totp: %v", err)
+	}
+	digest, _, err := readAccountPosture(ctx, store.db, accountID)
+	if err != nil {
+		t.Fatalf("posture: %v", err)
+	}
+	now := time.Now().UTC()
+	if _, err := store.db.ExecContext(ctx,
+		`INSERT INTO pending_password_resets (account_id, new_password_hash, new_recovery_code_hash, posture_digest, requested_at, effective_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		accountID, "held-password-hash", "held-recovery-hash", digest,
+		now.Format(time.RFC3339Nano), now.Add(48*time.Hour).Format(time.RFC3339Nano),
+	); err != nil {
+		t.Fatalf("seed held reset: %v", err)
+	}
+	return account
+}
+
+// A bcrypt cost upgrade of the same password is not a credential change: the
+// held reset still stands after it.
+func TestPasswordHashUpgradeKeepsAHeldReset(t *testing.T) {
+	store := openTestStore(t)
+	ctx := context.Background()
+	account := seedHeldReset(t, store, "account-held")
+
+	if _, err := store.FindPendingPasswordReset(ctx, account.ID); err != nil {
+		t.Fatalf("held reset before the upgrade: %v", err)
+	}
+	if err := store.UpgradeAccountPasswordHash(ctx, account.ID, account.PasswordHash, "upgraded-hash"); err != nil {
+		t.Fatalf("upgrade: %v", err)
+	}
+	if _, err := store.FindPendingPasswordReset(ctx, account.ID); err != nil {
+		t.Fatalf("the upgrade must not void the held reset: %v", err)
+	}
+
+	// A real credential change still voids it.
+	if _, err := store.db.ExecContext(ctx, `UPDATE accounts SET recovery_code_hash = 'rotated' WHERE id = ?`, account.ID); err != nil {
+		t.Fatalf("rotate: %v", err)
+	}
+	if _, err := store.FindPendingPasswordReset(ctx, account.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a rotation must void the held reset, got %v", err)
+	}
+}
+
+// Cancelling a hold the account has moved past clears it, but answers
+// ErrNotFound and rotates nothing, so no recovery code is handed out that the
+// account does not hold.
+func TestCancelOfAVoidHoldRotatesNothing(t *testing.T) {
+	store := openTestStore(t)
+	ctx := context.Background()
+	account := seedHeldReset(t, store, "account-void")
+	now := time.Now().UTC()
+	if _, err := store.CreateSession(ctx, models.Session{
+		ID: "session-void", AccountID: account.ID, TokenHash: "session-void-hash",
+		CreatedAt: now, LastSeenAt: now, ExpiresAt: now.Add(time.Hour),
+	}); err != nil {
+		t.Fatalf("session: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE pending_password_resets SET posture_digest = 'moved' WHERE account_id = ?`, account.ID); err != nil {
+		t.Fatalf("void: %v", err)
+	}
+
+	if err := store.CancelPendingPasswordReset(ctx, account.ID, "session-void-hash", "new-recovery-hash"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cancel of a void hold: got %v, want ErrNotFound", err)
+	}
+	after, err := store.FindAccountByID(ctx, account.ID)
+	if err != nil {
+		t.Fatalf("find: %v", err)
+	}
+	if after.RecoveryCodeHash != account.RecoveryCodeHash {
+		t.Fatal("a void hold's cancel must not rotate the recovery code")
+	}
+	var left int
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pending_password_resets WHERE account_id = ?`, account.ID).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("the void hold must be cleared: %d rows, err=%v", left, err)
+	}
+}
