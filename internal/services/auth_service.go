@@ -209,7 +209,20 @@ func (s *AuthService) Register(ctx context.Context, login string, password strin
 		return AuthResult{}, ErrInvalidRegistrationInput
 	}
 
-	passwordHash, err := security.HashPassword(password)
+	// A full cap refuses before bcrypt, so a spent server spends no hash per
+	// request. The refusal does not depend on the login, so it reveals
+	// nothing; the capped INSERT below stays the authority against a race.
+	if s.maxAccounts > 0 {
+		count, err := s.store.CountSelfHostedAccounts(ctx)
+		if err != nil {
+			return AuthResult{}, err // codecov:ignore -- a COUNT on the open store fails only when the database itself does, the same class as the INSERT error below.
+		}
+		if count >= s.maxAccounts {
+			return AuthResult{}, ErrAccountLimitReached
+		}
+	}
+
+	passwordHash, err := s.hashPassword(password)
 	if err != nil {
 		if errors.Is(err, security.ErrWeakPassword) {
 			return AuthResult{}, ErrInvalidRegistrationInput
