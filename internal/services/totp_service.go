@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"time"
@@ -431,10 +432,11 @@ func (s *TOTPService) Disable(
 		if conflictErr != nil {
 			return conflictErr
 		}
-		if attempt > 0 {
-			return ErrInvalidCurrentPassword // codecov:ignore -- needs a second hash move the password still matches (another rehash) between the retry's read and its write within one synchronous call.
+		if attempt > 1 {
+			return ErrInvalidCurrentPassword // codecov:ignore -- needs a further hash or ciphertext move (another rehash or re-encryption) between each retry's read and its write within one synchronous call.
 		}
 		verifiedHash = current.PasswordHash
+		account.TOTPSecretEncrypted = current.TOTPSecretEncrypted
 	}
 }
 
@@ -458,18 +460,31 @@ func (s *TOTPService) disableConflict(
 		return models.Account{}, err
 		// codecov:ignore:end
 	}
+	moved := current.TOTPSecretEncrypted != verified.TOTPSecretEncrypted
 	switch {
 	case !current.TOTPEnabled:
 		return models.Account{}, ErrTOTPNotEnabled // codecov:ignore -- a disable that commits before the step claim makes the claim lose (it is bound to the verified secret; Disable re-reads and returns ErrTOTPNotEnabled, covered in TestDisableRacingAStateChange); only one landing between the claim and DisableTOTP within this synchronous call gets here.
-	case current.TOTPSecretEncrypted != verified.TOTPSecretEncrypted:
+	case moved && !s.sameSecretAfterRewrite(current, verified.TOTPSecretEncrypted, verified.ID, s.openedSecret(verified)):
 		return models.Account{}, ErrTOTPInvalidCode // codecov:ignore -- as above: a re-enroll before the claim loses it (ErrTOTPReplayed); only one between the claim and DisableTOTP within this synchronous call gets here.
-	case current.PasswordHash == verifiedHash:
+	case !moved && current.PasswordHash == verifiedHash:
 		return models.Account{}, ErrInvalidCurrentPassword // codecov:ignore -- the CAS missed, yet hash, flag and secret all read back unchanged: only a change that was reverted between the two statements of this one synchronous call gets here.
 	}
-	if security.ComparePasswordHash(current.PasswordHash, currentPassword) != nil {
+	// A re-encryption of the same secret moved only the ciphertext: the
+	// verified code still belongs to it, so the write retries against it.
+	if current.PasswordHash != verifiedHash && security.ComparePasswordHash(current.PasswordHash, currentPassword) != nil {
 		return models.Account{}, ErrInvalidCurrentPassword
 	}
 	return current, nil
+}
+
+// openedSecret is the plaintext of the account's stored ciphertext, or "" when
+// no key opens it (which matches no secret).
+func (s *TOTPService) openedSecret(account models.Account) string {
+	secret, _, err := s.decryptSecret(account.TOTPSecretEncrypted, account.ID)
+	if err != nil {
+		return ""
+	}
+	return secret
 }
 
 func (s *TOTPService) totpNoLongerEnabled(ctx context.Context, accountID string) bool {
@@ -523,7 +538,7 @@ func (s *TOTPService) verifyAccountCodeReserved(ctx context.Context, account mod
 		return totpReservation{}, ErrTOTPInvalidCode
 	}
 
-	claimed, err := s.store.ClaimTOTPStep(ctx, account.ID, account.TOTPSecretEncrypted, step)
+	claimed, claimedOn, err := s.claimStepAcrossRewrite(ctx, account.ID, account.TOTPSecretEncrypted, rawSecret, step)
 	if err != nil {
 		// A correct code the store failed to claim is not a spent guess.
 		budget.limiter.refund(reservation)
@@ -532,7 +547,7 @@ func (s *TOTPService) verifyAccountCodeReserved(ctx context.Context, account mod
 	if !claimed {
 		return reservation, ErrTOTPReplayed
 	}
-	if underPrevious && reencrypt {
+	if underPrevious && reencrypt && claimedOn == account.TOTPSecretEncrypted {
 		s.reencryptSecret(ctx, account.ID, account.TOTPSecretEncrypted, rawSecret)
 	}
 	budget.succeedInSession(reservation)
@@ -676,7 +691,7 @@ func (s *TOTPService) VerifyChallenge(
 		return AuthResult{}, ErrTOTPInvalidCode
 	}
 
-	claimed, err := s.store.ClaimTOTPStep(ctx, account.ID, account.TOTPSecretEncrypted, step)
+	claimed, claimedOn, err := s.claimStepAcrossRewrite(ctx, account.ID, account.TOTPSecretEncrypted, rawSecret, step)
 	if err != nil {
 		// A correct code the store failed to claim is not a spent guess.
 		budget.limiter.refund(reservation)
@@ -687,7 +702,7 @@ func (s *TOTPService) VerifyChallenge(
 		return AuthResult{}, ErrTOTPReplayed
 	}
 	budget.succeedSignIn(reservation)
-	if underPrevious {
+	if underPrevious && claimedOn == account.TOTPSecretEncrypted {
 		s.reencryptSecret(ctx, account.ID, account.TOTPSecretEncrypted, rawSecret)
 	}
 
@@ -744,6 +759,36 @@ func (s *TOTPService) decryptSecret(encrypted, accountID string) (secret string,
 		}
 	}
 	return "", false, err
+}
+
+// claimStepAcrossRewrite claims the step against the ciphertext the caller
+// read. The claim is guarded on that ciphertext, so a concurrent request that
+// re-encrypted the same secret under the current key makes it lose without the
+// code being a replay. On a lost claim it re-reads the account and, when the
+// ciphertext moved and opens to the same secret, claims once more against the
+// new ciphertext. claimedOn is the ciphertext the claim landed on.
+func (s *TOTPService) claimStepAcrossRewrite(ctx context.Context, accountID, ciphertext, secret string, step int64) (claimed bool, claimedOn string, err error) {
+	claimed, err = s.store.ClaimTOTPStep(ctx, accountID, ciphertext, step)
+	if err != nil || claimed {
+		return claimed, ciphertext, err
+	}
+	current, readErr := s.store.FindAccountByID(ctx, accountID)
+	if readErr != nil || !s.sameSecretAfterRewrite(current, ciphertext, accountID, secret) {
+		return false, ciphertext, nil
+	}
+	claimed, err = s.store.ClaimTOTPStep(ctx, accountID, current.TOTPSecretEncrypted, step)
+	return claimed, current.TOTPSecretEncrypted, err
+}
+
+// sameSecretAfterRewrite reports whether the account's TOTP ciphertext moved
+// off the one read and opens to the same secret: a re-encryption under the
+// current key, not a disable or a re-enrollment.
+func (s *TOTPService) sameSecretAfterRewrite(current models.Account, readCiphertext, accountID, secret string) bool {
+	if !current.TOTPEnabled || current.TOTPSecretEncrypted == "" || current.TOTPSecretEncrypted == readCiphertext {
+		return false
+	}
+	currentSecret, _, err := s.decryptSecret(current.TOTPSecretEncrypted, accountID)
+	return err == nil && subtle.ConstantTimeCompare([]byte(currentSecret), []byte(secret)) == 1
 }
 
 // reencryptSecret rewrites a secret that decrypted under a previous key as a

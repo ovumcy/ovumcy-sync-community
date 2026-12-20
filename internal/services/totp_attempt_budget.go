@@ -11,7 +11,7 @@ import (
 // check draws one attempt from a client bucket and an account bucket of its
 // purpose, and is refused while either holds maxTOTPAttempts in the window.
 // 5 per 15 minutes holds one budget to 480 guesses a day, ~0.14 % against the
-// 3 codes the skew window accepts.
+// 2 codes the window accepts.
 const (
 	TOTPAttemptWindow = 15 * time.Minute
 	maxTOTPAttempts   = 5

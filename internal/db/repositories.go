@@ -1403,7 +1403,7 @@ func (s *Store) TouchSession(ctx context.Context, sessionID string, lastSeenAt t
 // must not reject the new secret's first verify) or the secret is gone (no
 // code can verify against it). The enable transition does NOT go through here;
 // it uses EnableTOTPAndRotateRecoveryCode, which preserves the step claimed by the verifying
-// code so that same code cannot be replayed inside its skew window.
+// code so that same code cannot be replayed inside its two-step window.
 func (s *Store) UpdateTOTPSecretAndEnabled(
 	ctx context.Context,
 	accountID string,
