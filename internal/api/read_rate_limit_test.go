@@ -80,7 +80,7 @@ func TestSyncReadEndpointsAreRateLimitedPerAccount(t *testing.T) {
 // they answer from state the caller's session already entitles it to, and each
 // costs one indexed query, so they share the higher per-account read budget
 // rather than the auth budget.
-var sessionStateReadPaths = []string{"/auth/session", "/sync/capabilities", "/sync/devices"}
+var sessionStateReadPaths = []string{"/auth/session", "/sync/capabilities", "/sync/devices", "/account/pending-reset"}
 
 // registerAccountFrom registers one account from an explicit client address, so
 // a test that needs two accounts is not stopped by the per-IP register budget.

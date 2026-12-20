@@ -350,7 +350,7 @@ func (s *Store) CancelPendingPasswordReset(
 		_ = tx.Rollback()
 	}()
 
-	if err := requireLiveSession(ctx, tx, s.liveWindow(),accountID, sessionTokenHash); err != nil {
+	if err := requireLiveSession(ctx, tx, s.liveWindow(), accountID, sessionTokenHash); err != nil {
 		return err
 	}
 
@@ -399,9 +399,6 @@ func (s *Store) CancelPendingPasswordReset(
 	if !stands {
 		// A void hold is cleared but nothing was rotated: the caller must not
 		// be handed a recovery code the account does not hold.
-		return ErrNotFound
-	}
-	if !stands {
 		return ErrNotFound
 	}
 	return nil

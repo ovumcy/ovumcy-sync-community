@@ -30,6 +30,13 @@ type enrolledForReset struct {
 func enrollForReset(t *testing.T) enrolledForReset {
 	t.Helper()
 	auth, totp, now := fixedTOTPClock(t)
+	return enrollForResetOn(t, auth, totp, now)
+}
+
+// enrollForResetOn is enrollForReset over services the caller built, so a
+// fault-injection test can hand it a file-backed store.
+func enrollForResetOn(t *testing.T, auth *AuthService, totp *TOTPService, now time.Time) enrolledForReset {
+	t.Helper()
 	ctx := context.Background()
 	registered, err := auth.Register(ctx, pendingResetLogin, pendingResetOldPassword)
 	if err != nil {

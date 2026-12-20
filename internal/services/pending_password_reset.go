@@ -68,9 +68,11 @@ func (s *AuthService) CancelPendingPasswordReset(ctx context.Context, accountID 
 	// RegenerateRecoveryCode: a bearer token alone must not mint one.
 	account, err := s.store.FindAccountByID(ctx, accountID)
 	if err != nil {
+		// codecov:ignore:start -- the held reset cascades with its account, so this needs an erase between two reads.
 		if errors.Is(err, db.ErrNotFound) {
-			return "", ErrUnauthorized // codecov:ignore -- the held reset cascades with its account, so this needs an erase between two reads.
+			return "", ErrUnauthorized
 		}
+		// codecov:ignore:end
 		return "", err
 	}
 	if err := compareCurrentPassword(account.PasswordHash, stepUp.CurrentPassword); err != nil {
