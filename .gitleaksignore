@@ -1,3 +1,6 @@
 # Triaged fixtures only: <commit>:<path>:<rule>:<line>.
 # b16fb43 (PR 335): a throwaway FIELD_ENCRYPTION_KEY hex in a _FILE secret test.
 b16fb4381a75316ca4988204bfefb6583754806a:internal/config/transport_secrets_test.go:generic-api-key:71
+# ac2b213 (PR 340): a canary password a log test asserts never reaches the log output.
+ac2b213fd6d58ce5273e47fe34d536918ea03c63:internal/api/auditlog_test.go:generic-api-key:50
+ac2b213fd6d58ce5273e47fe34d536918ea03c63:internal/api/auditlog_test.go:generic-api-key:86
