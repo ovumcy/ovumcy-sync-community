@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`PUT /sync/blob` requires `expected_generation`.** A body without it (or with `null`) now answers `400 invalid_blob` and writes nothing; before, the write replaced whatever was stored. Clients must always send it: the generation they last read or wrote, or `0` when they saw no blob (`0` writes only while none is stored). A stale value still answers `409 stale_generation`. `PUT /sync/rekey` already required it.
 - **A recovery-code reset no longer removes TOTP at once.** On a TOTP-enrolled account, `POST /auth/reset-password` without a current TOTP `code` now answers `200` with `reset_state: "pending"` and `effective_at`: the reset token is spent, but the password, recovery code, TOTP and sessions stay as they are for `PASSWORD_RESET_TOTP_DELAY` (default 48h, 24h to 720h). The held reset completes at the first sign-in or forgot-password after that time: it applies the new password and recovery code, clears TOTP and revokes every session. Any credential change in the meantime voids it. Clients that treated every `200` as an immediate reset must read `reset_state`. With a valid `code` the reset is immediate and keeps TOTP; a wrong or replayed code answers `401 totp_invalid_code` / `totp_replayed` and leaves the token unspent, and wrong codes draw on a reset-only TOTP budget. Accounts without TOTP reset at once as before (`reset_state: "completed"`).
-- **Migration 0017** adds `pending_password_resets`. Rolling back the image leaves the table in place, unused.
+- **Migration 0018** adds `pending_password_resets`. Rolling back the image leaves the table in place, unused.
 
 ### Added
 
