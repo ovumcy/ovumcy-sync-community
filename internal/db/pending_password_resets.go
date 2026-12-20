@@ -98,6 +98,35 @@ func rebindPendingResetToUpgradedHash(ctx context.Context, tx *sql.Tx, accountID
 	return nil
 }
 
+// rebindPendingResetToRewrittenSecret is rebindPendingResetToUpgradedHash for
+// a TOTP secret re-encrypted under the current field key: the caller's
+// transaction has just replaced only the ciphertext, previousEncrypted.
+func rebindPendingResetToRewrittenSecret(ctx context.Context, tx *sql.Tx, accountID string, previousEncrypted string) error {
+	var passwordHash, recoveryHash string
+	var enabled bool
+	if err := tx.QueryRowContext(
+		ctx,
+		`SELECT password_hash, recovery_code_hash, totp_enabled FROM accounts WHERE id = ?`,
+		accountID,
+	).Scan(&passwordHash, &recoveryHash, &enabled); err != nil {
+		return fmt.Errorf("read posture for secret rewrite: %w", err) // codecov:ignore -- the caller's UPDATE of this row succeeded in the same transaction, so the row exists.
+	}
+	current, _, err := readAccountPosture(ctx, tx, accountID)
+	if err != nil {
+		return err // codecov:ignore -- same row, same transaction as the read above.
+	}
+	if _, err := tx.ExecContext(
+		ctx,
+		`UPDATE pending_password_resets SET posture_digest = ? WHERE account_id = ? AND posture_digest = ?`,
+		current,
+		accountID,
+		postureDigest(passwordHash, recoveryHash, previousEncrypted, enabled),
+	); err != nil {
+		return fmt.Errorf("rebind pending password reset: %w", err)
+	}
+	return nil
+}
+
 // ResetTokenAccountID returns the account of a reset token that is currently
 // unconsumed and unexpired (the predicate of consumeResetTokenSQL), read-only.
 // It lets the reset choose its branch from the account's TOTP state; the claim

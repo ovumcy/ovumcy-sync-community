@@ -1777,7 +1777,15 @@ func (s *Store) ReplaceTOTPSecretCiphertext(
 	oldEncrypted string,
 	newEncrypted string,
 ) (bool, error) {
-	result, err := s.db.ExecContext(
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin replace totp secret ciphertext: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	result, err := tx.ExecContext(
 		ctx,
 		`UPDATE accounts SET totp_secret_encrypted = ?
 		 WHERE id = ? AND totp_secret_encrypted = ? AND totp_secret_encrypted <> ''`,
@@ -1792,7 +1800,18 @@ func (s *Store) ReplaceTOTPSecretCiphertext(
 	if err != nil {
 		return false, fmt.Errorf("replace totp secret ciphertext rows: %w", err) // codecov:ignore -- modernc sqlite's Result.RowsAffected cannot fail once Exec succeeded; needs a fake driver, the same deviation documented for ClaimTOTPStep.
 	}
-	return affected == 1, nil
+	if affected != 1 {
+		return false, nil
+	}
+	// The same secret under another key is not a credential change: a held
+	// reset bound to the old ciphertext follows it, as on a hash upgrade.
+	if err := rebindPendingResetToRewrittenSecret(ctx, tx, accountID, oldEncrypted); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit replace totp secret ciphertext: %w", err) // codecov:ignore -- COMMIT on a transaction whose statements all succeeded needs a fake driver, the same deviation documented for DeleteManagedAccount's COMMIT branch in fault_injection_test.go.
+	}
+	return true, nil
 }
 
 func (s *Store) FindTOTPChallengeByHash(
