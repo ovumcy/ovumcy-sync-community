@@ -30,6 +30,7 @@ services:
       SESSION_IDLE_TTL: "${SESSION_IDLE_TTL:-}"
       MAX_DEVICES: "${MAX_DEVICES:-5}"
       REGISTRATION_ENABLED: "${REGISTRATION_ENABLED:-}"
+      MAX_ACCOUNTS: "${MAX_ACCOUNTS:-}"
       MAX_BLOB_BYTES: "${MAX_BLOB_BYTES:-16777216}"
       AUTH_RATE_LIMIT_COUNT: "${AUTH_RATE_LIMIT_COUNT:-5}"
       AUTH_RATE_LIMIT_WINDOW: "${AUTH_RATE_LIMIT_WINDOW:-15m}"
@@ -74,6 +75,15 @@ services:
       - /tmp:size=64m
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    # Container-level ceilings, so a runaway or abused process cannot take the
+    # whole host. 1g covers the roughly 450 MiB of blob work the default
+    # MAX_BLOB_BYTES allows (28x it, see docs/self-hosting.md) with headroom
+    # for the process itself; raise SYNC_MEM_LIMIT together with MAX_BLOB_BYTES.
+    # The /tmp tmpfs above counts against the memory limit. Override each from
+    # the shell or the `.env` file next to this file.
+    mem_limit: "${SYNC_MEM_LIMIT:-1g}"
+    cpus: "${SYNC_CPUS:-2}"
+    pids_limit: ${SYNC_PIDS_LIMIT:-256}
     # Longer than the server's 10 s request drain plus the sweep loops' stop,
     # so SIGKILL never lands mid-shutdown (Docker's default grace is 10 s).
     stop_grace_period: 30s

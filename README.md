@@ -110,6 +110,7 @@ go run ./cmd/ovumcy-sync-community serve
 | `SESSION_IDLE_TTL` | `336h` (or `SESSION_TTL` when shorter) | A session with no authenticated request for this long ends before `SESSION_TTL`; `0` disables it; otherwise at least `1m` and at most `SESSION_TTL` |
 | `MAX_DEVICES` | `5` | Devices attachable per account |
 | `REGISTRATION_ENABLED` | `true` | Whether `POST /auth/register` creates accounts; set `false` after creating your account, and registration answers `403 registration_disabled` |
+| `MAX_ACCOUNTS` | unset (`0`, no limit) | Most self-hosted accounts registration may create; past it `POST /auth/register` answers `403 account_limit_reached`. Existing accounts and the managed bridge are unaffected |
 | `MAX_BLOB_BYTES` | `16777216` | Ciphertext size cap (16 MiB) |
 | `AUTH_RATE_LIMIT_COUNT` | `5` | Requests per window, per route, on the credential routes: anonymous auth routes count per client IP, authenticated credential routes (password change, recovery-code regeneration, TOTP, account deletion, and the shared step-up bucket) per account, and `POST /auth/login` also per login identifier across all IPs |
 | `AUTH_RATE_LIMIT_WINDOW` | `15m` | Credential rate-limit window |

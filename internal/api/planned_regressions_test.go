@@ -188,8 +188,8 @@ func TestLoginNeverReturnsSessionTokenAlongsideTOTPChallenge(t *testing.T) {
 
 // TestAuthEndpointJSONBodyCeilingIsEnforced pins the documented 4 KiB auth
 // body cap from both sides (formerly a planned regression in SECURITY.md):
-// an oversized body is rejected as invalid_json, while a body under the cap
-// reaches the credential check.
+// an oversized body is rejected as 413 payload_too_large, while a body under
+// the cap reaches the credential check.
 func TestAuthEndpointJSONBodyCeilingIsEnforced(t *testing.T) {
 	handler := newTestServer(t)
 
@@ -204,12 +204,12 @@ func TestAuthEndpointJSONBodyCeilingIsEnforced(t *testing.T) {
 		"/auth/login",
 		oversized,
 		"",
-		http.StatusBadRequest,
+		http.StatusRequestEntityTooLarge,
 	)
 	var payload map[string]string
 	decodeResponse(t, response.Body.Bytes(), &payload)
-	if payload["error"] != "invalid_json" {
-		t.Fatalf("expected invalid_json for an oversized body, got %#v", payload)
+	if payload["error"] != "payload_too_large" {
+		t.Fatalf("expected payload_too_large for an oversized body, got %#v", payload)
 	}
 
 	// Under the cap the same request parses and fails on credentials instead
@@ -231,7 +231,7 @@ func TestAuthEndpointJSONBodyCeilingIsEnforced(t *testing.T) {
 
 // TestAuthEndpointJSONBodyCeilingIsExactlyFourKiB pins the boundary itself:
 // a login body of exactly 4096 bytes parses (and fails on credentials), one
-// of 4097 bytes is invalid_json.
+// of 4097 bytes is 413 payload_too_large.
 func TestAuthEndpointJSONBodyCeilingIsExactlyFourKiB(t *testing.T) {
 	handler := newTestServer(t)
 
@@ -248,11 +248,11 @@ func TestAuthEndpointJSONBodyCeilingIsExactlyFourKiB(t *testing.T) {
 
 	performRawRequest(t, handler, http.MethodPost, "/auth/login", bodyOfSize(4096), "", http.StatusUnauthorized)
 
-	response := performRawRequest(t, handler, http.MethodPost, "/auth/login", bodyOfSize(4097), "", http.StatusBadRequest)
+	response := performRawRequest(t, handler, http.MethodPost, "/auth/login", bodyOfSize(4097), "", http.StatusRequestEntityTooLarge)
 	var payload map[string]string
 	decodeResponse(t, response.Body.Bytes(), &payload)
-	if payload["error"] != "invalid_json" {
-		t.Fatalf("expected invalid_json for 4097 bytes, got %#v", payload)
+	if payload["error"] != "payload_too_large" {
+		t.Fatalf("expected payload_too_large for 4097 bytes, got %#v", payload)
 	}
 }
 

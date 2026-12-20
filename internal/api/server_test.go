@@ -608,12 +608,12 @@ func TestServerRejectsOversizedAuthJSON(t *testing.T) {
 		"/auth/register",
 		[]byte(`{"login":"owner@example.com","password":"`+strings.Repeat("a", 5000)+`"}`),
 		"",
-		http.StatusBadRequest,
+		http.StatusRequestEntityTooLarge,
 	)
 
 	var payload map[string]string
 	decodeResponse(t, response.Body.Bytes(), &payload)
-	if payload["error"] != "invalid_json" {
+	if payload["error"] != "payload_too_large" {
 		t.Fatalf("unexpected oversized auth payload response: %#v", payload)
 	}
 }
@@ -1736,6 +1736,8 @@ type serverTestOptions struct {
 	disableManaged      bool
 	enableTOTP          bool
 	disableRegistration bool
+	// maxAccounts is MAX_ACCOUNTS; zero leaves registration unlimited.
+	maxAccounts int
 	// store, when non-nil, is used instead of opening a private in-memory
 	// database. The caller owns its lifecycle (open, migrations, close). This
 	// lets a test share one database between two server instances or keep the
@@ -1846,6 +1848,7 @@ func newTestServerWithOptions(t *testing.T, options serverTestOptions) http.Hand
 	if options.maxSessions != 0 {
 		authService.SetMaxSessionsPerAccount(options.maxSessions)
 	}
+	authService.SetMaxAccounts(options.maxAccounts)
 	syncService := services.NewSyncService(store, services.SyncOptions{
 		MaxDevices:   maxDevices,
 		MaxBlobBytes: maxBlobBytes,

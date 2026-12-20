@@ -44,6 +44,28 @@ func TestLoadRefusesAnExplicitZeroSweepDeleteCap(t *testing.T) {
 	}
 }
 
+// MAX_ACCOUNTS is opt-in: unset or 0 keeps registration unlimited, a positive
+// value is the cap, and a negative or non-numeric one stops startup naming
+// the variable.
+func TestLoadReadsMaxAccounts(t *testing.T) {
+	for _, unset := range []string{"", "0"} {
+		cfg, err := loadWith(t, map[string]string{"MAX_ACCOUNTS": unset})
+		if err != nil || cfg.MaxAccounts != 0 {
+			t.Fatalf("MAX_ACCOUNTS=%q must stay unlimited, got %d, %v", unset, cfg.MaxAccounts, err)
+		}
+	}
+
+	cfg, err := loadWith(t, map[string]string{"MAX_ACCOUNTS": "25"})
+	if err != nil || cfg.MaxAccounts != 25 {
+		t.Fatalf("MAX_ACCOUNTS=25 must load as 25, got %d, %v", cfg.MaxAccounts, err)
+	}
+
+	for _, bad := range []string{"-1", "many", "1.5"} {
+		_, err := loadWith(t, map[string]string{"MAX_ACCOUNTS": bad})
+		requireRefusal(t, err, "MAX_ACCOUNTS", bad)
+	}
+}
+
 func TestLoadRefusesRateLimitWindowsPastTheCeiling(t *testing.T) {
 	for _, name := range []string{"AUTH_RATE_LIMIT_WINDOW", "SYNC_RATE_LIMIT_WINDOW"} {
 		_, err := loadWith(t, map[string]string{name: (MaxRateLimitWindow + time.Second).String()})

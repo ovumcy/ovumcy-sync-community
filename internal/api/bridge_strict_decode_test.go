@@ -187,7 +187,7 @@ func TestManagedRevokeBodyCapKeepsTheEarlierStamp(t *testing.T) {
 	token := mintManagedAt(t, handler, accountID, first.Add(time.Second), http.StatusOK)
 	overCap := padded(second, 4097)
 	recorder = sendBridgeRaw(handler, http.MethodPost, sessionsRevokePath(accountID), overCap, "application/json", bridgeToken)
-	requireErrorKey(t, recorder, http.StatusBadRequest, "invalid_json", "revoke over the cap")
+	requireErrorKey(t, recorder, http.StatusRequestEntityTooLarge, "payload_too_large", "revoke over the cap")
 	performJSONRequest(t, handler, http.MethodGet, "/auth/session", nil, token, http.StatusUnauthorized)
 	// The over-cap stamp was dropped: an authorization between the two mints.
 	mintManagedAt(t, handler, accountID, first.Add(2*time.Second), http.StatusOK)

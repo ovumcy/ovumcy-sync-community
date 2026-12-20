@@ -601,6 +601,8 @@ func (s *Server) handleRegister(writer http.ResponseWriter, request *http.Reques
 		case errors.Is(err, services.ErrRegistrationFailed):
 			keepFailureSlot = true
 			writeError(writer, http.StatusBadRequest, "registration_failed")
+		case errors.Is(err, services.ErrAccountLimitReached):
+			writeError(writer, http.StatusForbidden, "account_limit_reached")
 		default:
 			internalError(writer, err)
 		}
@@ -1194,14 +1196,15 @@ func (s *Server) handleManagedAccountPurge(writer http.ResponseWriter, request *
 func (s *Server) handleManagedAccountSessionsRevoke(writer http.ResponseWriter, request *http.Request) {
 	noteAuditManagedAccount(writer, request.PathValue("account_id"))
 	var payload managedSessionsRevokeRequest
-	decoded := readBridgeJSONBody(writer, request, &payload, 4<<10, true)
+	bodyErr := readBridgeJSONBody(writer, request, &payload, 4<<10, true)
+	decoded := bodyErr == nil
 	asOf := payload.AsOf.timePtr()
 	if !decoded {
 		asOf = nil
 	}
 	err := s.managedBridge.RevokeManagedAccountSessionsAsOf(request.Context(), request.PathValue("account_id"), asOf)
 	if !decoded && (err == nil || errors.Is(err, services.ErrInvalidManagedInstant)) {
-		writeError(writer, http.StatusBadRequest, "invalid_json")
+		writeBodyError(writer, bodyErr)
 		return
 	}
 	if err != nil {
@@ -1903,48 +1906,77 @@ func bearerTokenFromRequest(request *http.Request) string {
 }
 
 func decodeJSON(writer http.ResponseWriter, request *http.Request, target any, maxBytes int64) bool {
-	if !readJSONBody(writer, request, target, maxBytes) {
-		writeError(writer, http.StatusBadRequest, "invalid_json")
+	if err := readJSONBody(writer, request, target, maxBytes); err != nil {
+		writeBodyError(writer, err)
 		return false
 	}
 	return true
 }
 
-// readJSONBody is decodeJSON without the error answer. On false, target may be
-// partly filled and must not be used.
-func readJSONBody(writer http.ResponseWriter, request *http.Request, target any, maxBytes int64) bool {
+// errInvalidJSONBody marks a body the route cannot accept as JSON (malformed,
+// an unknown field, trailing data, an unreadable stream); an oversize body
+// is the *http.MaxBytesError itself.
+var errInvalidJSONBody = errors.New("invalid_json")
+
+// bodyReadError keeps an oversize-body error as it is and folds every other
+// read or decode failure into errInvalidJSONBody.
+func bodyReadError(err error) error {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		return err
+	}
+	return errInvalidJSONBody
+}
+
+// writeBodyError answers a body refusal: 413 payload_too_large for a body
+// over the route's cap, 400 invalid_json for any other.
+func writeBodyError(writer http.ResponseWriter, err error) {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		writeError(writer, http.StatusRequestEntityTooLarge, "payload_too_large")
+		return
+	}
+	writeError(writer, http.StatusBadRequest, "invalid_json")
+}
+
+// readJSONBody is decodeJSON without the error answer. On a non-nil error,
+// target may be partly filled and must not be used.
+func readJSONBody(writer http.ResponseWriter, request *http.Request, target any, maxBytes int64) error {
 	defer func() { _ = request.Body.Close() }()
 	request.Body = http.MaxBytesReader(writer, request.Body, maxBytes)
 	decoder := json.NewDecoder(request.Body)
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
-		return false
+		return bodyReadError(err)
 	}
 	// Anything after the first value — even a well-formed `{}` or `null` —
 	// is a malformed body, not padding to ignore.
-	return errors.Is(decoder.Decode(&json.RawMessage{}), io.EOF)
+	if err := decoder.Decode(&json.RawMessage{}); !errors.Is(err, io.EOF) {
+		return bodyReadError(err)
+	}
+	return nil
 }
 
 // decodeOptionalJSON is decodeJSON for a route whose body may be absent: an
 // empty (or all-whitespace) body leaves target at its zero value.
 func decodeOptionalJSON(writer http.ResponseWriter, request *http.Request, target any, maxBytes int64) bool {
-	if !readOptionalJSONBody(writer, request, target, maxBytes) {
-		writeError(writer, http.StatusBadRequest, "invalid_json")
+	if err := readOptionalJSONBody(writer, request, target, maxBytes); err != nil {
+		writeBodyError(writer, err)
 		return false
 	}
 	return true
 }
 
-// readOptionalJSONBody is decodeOptionalJSON without the error answer; on
-// false, target must not be used.
-func readOptionalJSONBody(writer http.ResponseWriter, request *http.Request, target any, maxBytes int64) bool {
+// readOptionalJSONBody is decodeOptionalJSON without the error answer; on a
+// non-nil error, target must not be used.
+func readOptionalJSONBody(writer http.ResponseWriter, request *http.Request, target any, maxBytes int64) error {
 	raw, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, maxBytes))
 	_ = request.Body.Close()
 	if err != nil {
-		return false
+		return bodyReadError(err)
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
-		return true
+		return nil
 	}
 	request.Body = io.NopCloser(bytes.NewReader(raw))
 	return readJSONBody(writer, request, target, maxBytes)

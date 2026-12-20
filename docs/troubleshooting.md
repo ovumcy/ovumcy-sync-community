@@ -110,7 +110,8 @@ front has its own limits too.
 - Make the proxy body-size limit larger than the encoded request (the examples use 32 MiB) and
   its read/send timeouts at least as long as the app's, or the proxy cuts the request first
   (nginx `413`, `408`, `504`).
-- A body over the app's limit is rejected as `400 invalid_json`, not as a size error.
+- A body over the app's limit is rejected as `413 payload_too_large`; a malformed body inside
+  the limit stays `400 invalid_json`.
 
 ## `schema is ahead of this binary`
 
