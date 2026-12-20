@@ -277,7 +277,7 @@ func TestChangePasswordInvalidatesPendingTOTPChallenge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode secret: %v", err)
 	}
-	enrollStep := time.Now().UTC().Unix() / security.TOTPStepSeconds
+	enrollStep := enrollmentTOTPStep()
 	if _, err := totpService.CompleteEnrollment(
 		ctx,
 		registered.AccountID,

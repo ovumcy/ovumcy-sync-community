@@ -197,6 +197,7 @@ func runServe(cfg config.Config) error {
 			cfg.FieldEncryptionKey,
 			cfg.TOTPIssuer,
 		)
+		totpService.SetPreviousSecretKeys(cfg.FieldEncryptionKeyPrevious)
 		authService.AttachTOTPChallengeIssuer(totpService)
 		syncService.AttachTOTPCodeVerifier(totpService) // codecov:ignore -- process wiring with FIELD_ENCRYPTION_KEY set, reached only by a full serve; the same wiring is exercised by newTestServerWithOptions(enableTOTP) in internal/api.
 	}

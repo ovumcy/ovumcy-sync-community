@@ -3,7 +3,6 @@ package api
 import (
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/security"
 )
@@ -29,7 +28,7 @@ func TestRegenerateRecoveryCodeEndpointRequiresTOTPCodeWhenEnrolled(t *testing.T
 	if err != nil {
 		t.Fatalf("decode secret: %v", err)
 	}
-	enrollStep := time.Now().Unix() / security.TOTPStepSeconds
+	enrollStep := enrollmentTOTPStep()
 	performJSONRequest(
 		t,
 		handler,

@@ -26,7 +26,7 @@ func enrollTOTPForLogin(t *testing.T, handler http.Handler, login string, remote
 	if err != nil {
 		t.Fatalf("decode secret: %v", err)
 	}
-	step := time.Now().Unix() / security.TOTPStepSeconds
+	step := enrollmentTOTPStep()
 	performJSONRequest(t, handler, http.MethodPost, "/auth/totp/verify",
 		map[string]string{"code": security.GenerateTOTPCode(secret, step)}, token, http.StatusOK)
 	return secret, step

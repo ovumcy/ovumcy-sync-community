@@ -75,12 +75,12 @@ func TestGenerateTOTPCodeClampsNegativeStepToZero(t *testing.T) {
 	}
 }
 
-func TestVerifyTOTPCodeAcceptsCurrentAndAdjacentSteps(t *testing.T) {
+func TestVerifyTOTPCodeAcceptsCurrentAndPreviousSteps(t *testing.T) {
 	secret := []byte("12345678901234567890")
 	now := int64(1234567890)
 	step := now / TOTPStepSeconds
 
-	for _, delta := range []int64{-1, 0, 1} {
+	for _, delta := range []int64{-1, 0} {
 		code := GenerateTOTPCode(secret, step+delta)
 		matchedStep, ok := VerifyTOTPCode(secret, code, now)
 		if !ok {
@@ -88,6 +88,25 @@ func TestVerifyTOTPCodeAcceptsCurrentAndAdjacentSteps(t *testing.T) {
 		}
 		if matchedStep != step+delta {
 			t.Fatalf("expected matched step %d at delta %d, got %d", step+delta, delta, matchedStep)
+		}
+	}
+}
+
+// The window is two steps wide: the step before the previous one and any
+// future step are refused, and no refused step reports a match.
+func TestVerifyTOTPCodeRefusesTwoStepsBackAndTheNextStep(t *testing.T) {
+	secret := []byte("12345678901234567890")
+	now := int64(1234567890)
+	step := now / TOTPStepSeconds
+
+	for _, delta := range []int64{-2, 1} {
+		code := GenerateTOTPCode(secret, step+delta)
+		// Skip the rare 6-digit collision with an accepted step's code.
+		if code == GenerateTOTPCode(secret, step) || code == GenerateTOTPCode(secret, step-1) {
+			continue
+		}
+		if matched, ok := VerifyTOTPCode(secret, code, now); ok {
+			t.Fatalf("delta %d verified at step %d", delta, matched)
 		}
 	}
 }

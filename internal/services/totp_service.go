@@ -52,7 +52,7 @@ const maxPendingEnrollmentAttempts = 10
 const TOTPChallengeTTL = 5 * time.Minute
 
 // maxTOTPChallengeFailedAttempts is the per-challenge brute-force ceiling.
-// A 6-digit TOTP code has 1e6 possibilities (and 3e6 across the ±1 skew
+// A 6-digit TOTP code has 1e6 possibilities (and 2e6 across the two-step
 // window). Allowing 5 guesses keeps a wrong-fingered owner happy while
 // making a 5-minute online brute force essentially impossible. Past the
 // ceiling the challenge id is burnt and the caller must restart from
@@ -76,11 +76,14 @@ type TOTPService struct {
 	store     *db.Store
 	auth      *AuthService
 	secretKey []byte
-	issuer    string
-	now       func() time.Time
-	newSecret func() ([]byte, error)
-	metrics   TOTPMetricsObserver
-	attempts  *totpAttemptLimiter
+	// previousKeys are earlier field-encryption keys, read-only (see
+	// SetPreviousSecretKeys).
+	previousKeys [][]byte
+	issuer       string
+	now          func() time.Time
+	newSecret    func() ([]byte, error)
+	metrics      TOTPMetricsObserver
+	attempts     *totpAttemptLimiter
 }
 
 func NewTOTPService(
@@ -257,11 +260,7 @@ func (s *TOTPService) CompleteEnrollment(
 		return "", ErrTOTPEnrollmentNotStarted
 	}
 
-	rawSecret, err := security.DecryptField(
-		account.TOTPSecretEncrypted,
-		s.secretKey,
-		aadForTOTPSecret(accountID),
-	)
+	rawSecret, _, err := s.decryptSecret(account.TOTPSecretEncrypted, accountID)
 	if err != nil {
 		s.observeEnrollmentCompletion("secret_failed")
 		return "", fmt.Errorf("%w: %v", ErrTOTPSecretDecrypt, err)
@@ -326,7 +325,7 @@ func (s *TOTPService) CompleteEnrollment(
 
 	// The enable flip keeps totp_last_used_step: the step just claimed above
 	// must stay consumed, or this same enrollment code would be accepted again
-	// by the login-challenge and disable paths within its ±1-step skew window.
+	// by the login-challenge and disable paths within its two-step window.
 	// Other sessions are revoked in the same transaction; the caller's stays
 	// valid via currentSessionTokenHash.
 	if err := s.store.EnableTOTPAndRotateRecoveryCode(
@@ -498,11 +497,7 @@ func (s *TOTPService) verifyAccountCodeReserved(ctx context.Context, account mod
 		return totpReservation{}, ErrTOTPInvalidCode
 	}
 
-	rawSecret, err := security.DecryptField(
-		account.TOTPSecretEncrypted,
-		s.secretKey,
-		aadForTOTPSecret(account.ID),
-	)
+	rawSecret, underPrevious, err := s.decryptSecret(account.TOTPSecretEncrypted, account.ID)
 	if err != nil {
 		return totpReservation{}, fmt.Errorf("%w: %v", ErrTOTPSecretDecrypt, err)
 	}
@@ -527,6 +522,9 @@ func (s *TOTPService) verifyAccountCodeReserved(ctx context.Context, account mod
 	}
 	if !claimed {
 		return reservation, ErrTOTPReplayed
+	}
+	if underPrevious {
+		s.reencryptSecret(ctx, account.ID, account.TOTPSecretEncrypted, rawSecret)
 	}
 	budget.succeedInSession(reservation)
 	return totpReservation{}, nil
@@ -628,11 +626,7 @@ func (s *TOTPService) VerifyChallenge(
 		return AuthResult{}, ErrTOTPInvalidCode
 	}
 
-	rawSecret, err := security.DecryptField(
-		account.TOTPSecretEncrypted,
-		s.secretKey,
-		aadForTOTPSecret(account.ID),
-	)
+	rawSecret, underPrevious, err := s.decryptSecret(account.TOTPSecretEncrypted, account.ID)
 	if err != nil {
 		s.observeChallengeCompletion("secret_failed")
 		return AuthResult{}, fmt.Errorf("%w: %v", ErrTOTPSecretDecrypt, err)
@@ -684,6 +678,9 @@ func (s *TOTPService) VerifyChallenge(
 		return AuthResult{}, ErrTOTPReplayed
 	}
 	budget.succeedSignIn(reservation)
+	if underPrevious {
+		s.reencryptSecret(ctx, account.ID, account.TOTPSecretEncrypted, rawSecret)
+	}
 
 	result, err := s.auth.createSessionConsumingChallenge(ctx, account.ID, security.HashToken(challengeID))
 	if err != nil {
@@ -711,6 +708,46 @@ func (s *TOTPService) clearAccountBudgets(ctx context.Context, accountID string)
 // the stricter limit.
 func (s *TOTPService) clearCodeFailures(ctx context.Context, accountID string) {
 	_ = s.store.ResetTOTPFailures(ctx, accountID)
+}
+
+// SetPreviousSecretKeys installs the earlier field-encryption keys a stored
+// secret may still be encrypted under, newest first. They are read-only: every
+// new ciphertext is written under the current key.
+func (s *TOTPService) SetPreviousSecretKeys(keys [][]byte) {
+	s.previousKeys = keys
+}
+
+// decryptSecret opens a stored TOTP secret with the current key, then each
+// previous key in order; GCM authentication tells a wrong key from the right
+// one. underPrevious reports that a previous key opened it, so the caller can
+// re-encrypt it under the current key once a code has verified. When no key
+// opens it the error is the current key's, as before.
+func (s *TOTPService) decryptSecret(encrypted, accountID string) (secret string, underPrevious bool, err error) {
+	aad := aadForTOTPSecret(accountID)
+	secret, err = security.DecryptField(encrypted, s.secretKey, aad)
+	if err == nil {
+		return secret, false, nil
+	}
+	for _, key := range s.previousKeys {
+		if previousSecret, previousErr := security.DecryptField(encrypted, key, aad); previousErr == nil {
+			return previousSecret, true, nil
+		}
+	}
+	return "", false, err
+}
+
+// reencryptSecret rewrites a secret that decrypted under a previous key as a
+// ciphertext under the current key. It runs only after the code verified and
+// its step was claimed, and is best-effort: a failure leaves the old
+// ciphertext, which the previous key still opens, and never fails the verify.
+// The write is guarded on the ciphertext the caller read, so a disable or a
+// re-enrollment in between is not overwritten.
+func (s *TOTPService) reencryptSecret(ctx context.Context, accountID, oldEncrypted, secret string) {
+	fresh, err := security.EncryptField(secret, s.secretKey, aadForTOTPSecret(accountID))
+	if err != nil {
+		return // codecov:ignore -- EncryptField fails only on crypto primitives with a non-empty key and aad, which cannot occur in practice.
+	}
+	_, _ = s.store.ReplaceTOTPSecretCiphertext(ctx, accountID, oldEncrypted, fresh)
 }
 
 // aadForTOTPSecret returns the AEAD aad that binds an encrypted TOTP secret

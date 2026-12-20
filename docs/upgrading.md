@@ -28,7 +28,9 @@ symmetric — read "Rollback limits" before you start. Background:
 2. **Confirm `FIELD_ENCRYPTION_KEY`** (if set) is kept in a separate secret store, never in the
    database backup. It cannot be recovered from the database; losing it, or running with a
    different key, leaves 2FA-enrolled accounts unable to log in until they re-enroll
-   ([troubleshooting.md](troubleshooting.md)).
+   ([troubleshooting.md](troubleshooting.md)). To change the key on purpose, keep the old value in
+   `FIELD_ENCRYPTION_KEY_PREVIOUS` (see the rotation steps in [self-hosting.md](self-hosting.md));
+   do it as its own change, not within an upgrade.
 3. **Read the release notes** for the target version for new or changed environment variables.
 4. **Pin the image by digest.** Resolve the tag you intend to run to its `sha256:` digest and
    reference `ghcr.io/ovumcy/ovumcy-sync-community@sha256:<digest>` in your compose file, so what
