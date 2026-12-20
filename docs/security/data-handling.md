@@ -19,7 +19,7 @@ decrypted payloads.
 
 | Table | Columns | Class | Notes |
 | --- | --- | --- | --- |
-| `accounts` | `id`, `login`, `created_at`, `mode`, `premium_active`, `lapsed_at`, `entitlement_signal_as_of` | Identity, metadata | `login` is the only user-chosen identifier; `mode` is `self_hosted` or `managed`; `lapsed_at` and `entitlement_signal_as_of` (the ordering point of the newest bridge lapse/reactivation signal) are set only for managed accounts |
+| `accounts` | `id`, `login`, `created_at`, `mode`, `premium_active`, `lapsed_at`, `entitlement_signal_as_of`, `last_active_at` | Identity, metadata | `login` is the only user-chosen identifier; `mode` is `self_hosted` or `managed`; `lapsed_at` and `entitlement_signal_as_of` (the ordering point of the newest bridge lapse/reactivation signal) are set only for managed accounts; `last_active_at` is the newest sign-in or authenticated request, to the hour, read only by the optional inactive-account retention |
 | `accounts` | `password_hash`, `recovery_code_hash` | Credential | bcrypt, cost 12; an empty recovery hash means no recovery code |
 | `accounts` | `totp_secret_encrypted`, `totp_enabled`, `totp_last_used_step` | Credential | Secret is AES-256-GCM under `FIELD_ENCRYPTION_KEY`, AAD bound to the account; the last used step blocks replay |
 | `sessions` | `id`, `account_id`, `token_hash`, `created_at`, `last_seen_at`, `expires_at`, `device_id` | Credential (hash), metadata | Token stored as SHA-256 only; `device_id` is the device the session first attached (NULL until then) |
@@ -44,8 +44,13 @@ decrypted payloads.
 | A device record | The user removes the device, or the account is deleted |
 
 The sweeps are enabled by default in the server process. Rows with no expiry (`devices`,
-`encrypted_blobs`, `recovery_key_packages`) stay until the account is deleted, and self-hosted
-accounts have no automatic retention limit.
+`encrypted_blobs`, `recovery_key_packages`) stay until the account is deleted. Self-hosted
+accounts have no automatic retention limit unless the operator sets `INACTIVE_ACCOUNT_RETENTION`
+(off by default, at least `720h` when set): a self-hosted account then is erased, with every row
+it owns, once it has gone that long without a sign-in, an authenticated request, or a device,
+blob or recovery-key write. The server checks once a day, and re-checks each account inside its
+erase transaction, so an account used in the meantime is kept. Managed accounts are never
+affected by it.
 
 ## Backups outlive erasure
 
