@@ -39,7 +39,8 @@ func newHTTPServer(cfg config.Config, handler http.Handler) *http.Server {
 		// A non-nil empty map keeps the TLS listener on HTTP/1.1: the body
 		// limit and blob-slot handling are only exercised there.
 		TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){},
-		ErrorLog:     log.New(peerAddressStripper{log.Writer()}, "", log.LstdFlags),
+		// No flags: the JSON entry carries its own UTC time field.
+		ErrorLog: log.New(peerAddressStripper{log.Writer()}, "", 0),
 	}
 }
 
