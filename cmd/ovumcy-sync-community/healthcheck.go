@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
@@ -74,9 +75,12 @@ func runHealthcheckTLS(bindAddr string, timeout time.Duration, tlsConfig *tls.Co
 
 // healthcheckTLSConfig is the client side of the container probe when the
 // listener serves TLS; nil when it does not. The probe only ever dials the
-// server's own bound address, whose certificate names a public host rather
-// than that address, so the chain is not verified; when the listener demands
-// a client certificate the probe presents the server's own pair, which must
+// server's own bound address, so it trusts exactly the certificate the server
+// is serving (read through the same reloader) and verifies the handshake
+// against it: the expected name is the certificate's first DNS name, or the
+// dialed IP when it has none. An expired certificate, or one naming neither a
+// host nor the dialed address, fails the probe. When the listener demands a
+// client certificate the probe presents the server's own pair, which must
 // then be signed by the client CA and carry the clientAuth extended key usage
 // (a serverAuth-only certificate is refused; override the container
 // healthcheck then, see docs/self-hosting.md).
@@ -85,7 +89,20 @@ func healthcheckTLSConfig(cfg config.Config) (*tls.Config, error) {
 	if err != nil || serverTLS == nil {
 		return nil, err
 	}
-	probe := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true} //nolint:gosec // loopback probe of this process's own listener, see above
+	pair, err := serverTLS.GetCertificate(nil)
+	if err != nil {
+		return nil, err
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return nil, fmt.Errorf("healthcheck: parse the served certificate: %w", err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(leaf)
+	probe := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}
+	if len(leaf.DNSNames) > 0 {
+		probe.ServerName = leaf.DNSNames[0]
+	}
 	if cfg.TLSClientCAFile != "" {
 		probe.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
 			return serverTLS.GetCertificate(nil)
