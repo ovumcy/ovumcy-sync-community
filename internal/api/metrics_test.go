@@ -53,6 +53,25 @@ func TestTOTPMetricsObserversTolerateNilMetrics(t *testing.T) {
 	var metrics *Metrics
 	metrics.ObserveTOTPEnrollmentCompletion("ok")
 	metrics.ObserveTOTPChallengeCompletion("ok")
+	metrics.ObserveTOTPPreviousKey("read")
+}
+
+func TestTOTPPreviousKeyMetricCountsByResult(t *testing.T) {
+	metrics := NewMetrics()
+	metrics.ObserveTOTPPreviousKey("read")
+	metrics.ObserveTOTPPreviousKey("read")
+	metrics.ObserveTOTPPreviousKey("reencrypted")
+	recorder := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	body := recorder.Body.String()
+	for _, want := range []string{
+		`ovumcy_sync_community_totp_secret_previous_key_total{result="read"} 2`,
+		`ovumcy_sync_community_totp_secret_previous_key_total{result="reencrypted"} 1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("metrics output lacks %q", want)
+		}
+	}
 }
 
 // A panicking handler is counted: the recovery wrapper sits outside the
