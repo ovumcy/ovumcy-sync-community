@@ -874,7 +874,7 @@ func (s *Server) handleCancelPendingPasswordReset(
 	}
 	stepUpSlot, ok := reserveUnderLimiter(s.authLimiter, writer, stepUpFailureKey(sessionKey))
 	if !ok {
-		return
+		return // codecov:ignore -- the per-session route bucket above draws first, on the same limiter, never refunded, so this bucket cannot fill before it; kept as the step-up gate's own guard.
 	}
 	stepUp.CurrentPassword = payload.CurrentPassword
 	recoveryCode, err := s.auth.CancelPendingPasswordReset(
