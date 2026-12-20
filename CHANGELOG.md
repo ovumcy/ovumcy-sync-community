@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- **`PUT /sync/blob` requires `expected_generation`.** A body without it (or with `null`) now answers `400 invalid_blob` and writes nothing; before, the write replaced whatever was stored. Clients must always send it: the generation they last read or wrote, or `0` when they saw no blob (`0` writes only while none is stored). A stale value still answers `409 stale_generation`. `PUT /sync/rekey` already required it.
+
 ### Security
 
 - **Spending a login's failed-attempt budget no longer locks out the owner's attached devices.** `POST /auth/login` accepts an optional `device_id` (additive; clients that omit it behave as before). When the login's budget is spent, a request naming a device still proceeds on its own per-(login, device) budget and succeeds only with the right password from a device attached to the account; anything else answers like a wrong password. The device path also shares one per-account budget (the login ceiling, refunded on success), so listing and rotating devices adds no guesses, and the id is trimmed like at attach. A caller who knows an attached device id gets at most twice the login ceiling per window, one budget per path, and can spend the account-wide device budget so the owner's devices are refused until the window ends (the recovery code remains the way in). The per-login guess ceiling for other clients is unchanged. Registration refusals counted per address (24 hours) also apply to everyone behind a shared address. `GET /sync/capabilities` reports `login_device_id: true`.

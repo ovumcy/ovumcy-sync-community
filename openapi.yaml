@@ -1924,14 +1924,14 @@ paths:
         configured max-size ceiling; the server never decrypts it.
         `generation` must be strictly greater than the currently stored
         generation (a fresh account may write any positive generation).
-        Optional `expected_generation` adds a precondition: the write
+        `expected_generation` is required and adds a precondition: the write
         commits only while the stored generation still equals it, so a
         device writing from a stale baseline gets 409 instead of silently
         replacing another device's newer write. `0` means "no blob stored
         yet": the write commits only while the account has no blob, so two
         devices that both saw `404` cannot replace each other's first upload
-        (advertised as `blob_create_if_absent`). Omitted (or null), the
-        write behaves as before.
+        (advertised as `blob_create_if_absent`). Omitted or null, the
+        request is refused with `400 invalid_blob` and nothing is written.
 
         A generation more than 15 minutes ahead of server time is refused,
         with one exception for a generation stored above that bound before
@@ -1957,7 +1957,7 @@ paths:
                 $ref: "#/components/schemas/BlobResponse"
         "400":
           description: |
-            `invalid_blob`: non-positive schema_version/generation, negative expected_generation, a generation more than 15 minutes ahead of server time (other than `expected_generation` + 1 with `expected_generation` itself above that bound — when that is not the stored row the answer is 409 `stale_generation`, see above), empty ciphertext, ciphertext over `MAX_BLOB_BYTES`, malformed checksum_sha256, or a checksum that does not match the ciphertext. `invalid_ciphertext`: ciphertext_base64 is not valid base64. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`); an oversize request body (over base64(`MAX_BLOB_BYTES`) plus 8 KiB) answers `invalid_json`, while a body inside that cap whose decoded ciphertext is over `MAX_BLOB_BYTES` answers `invalid_blob`.
+            `invalid_blob`: non-positive schema_version/generation, absent, null or negative expected_generation, a generation more than 15 minutes ahead of server time (other than `expected_generation` + 1 with `expected_generation` itself above that bound — when that is not the stored row the answer is 409 `stale_generation`, see above), empty ciphertext, ciphertext over `MAX_BLOB_BYTES`, malformed checksum_sha256, or a checksum that does not match the ciphertext. `invalid_ciphertext`: ciphertext_base64 is not valid base64. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`); an oversize request body (over base64(`MAX_BLOB_BYTES`) plus 8 KiB) answers `invalid_json`, while a body inside that cap whose decoded ciphertext is over `MAX_BLOB_BYTES` answers `invalid_blob`.
           content:
             application/json:
               schema:
@@ -2658,10 +2658,10 @@ components:
           format: byte
           description: Opaque base64-encoded ciphertext. Server never decrypts or inspects contents; only size and checksum are validated.
         expected_generation:
-          type: [integer, "null"]
+          type: integer
           format: int64
-          description: Optional. The generation the client last read or wrote, or `0` when it saw no blob. When present it must not be negative, and the write commits only while the stored generation equals it (`0`, only while no blob is stored); otherwise 409 `stale_generation` and nothing is written. A server without `blob_create_if_absent` answers `0` with `400 invalid_blob`. A server older than this field rejects the body as `400 invalid_json` (unknown field).
-      required: [schema_version, generation, checksum_sha256, ciphertext_base64]
+          description: Required (an absent or null field answers `400 invalid_blob`). The generation the client last read or wrote, or `0` when it saw no blob. It must not be negative, and the write commits only while the stored generation equals it (`0`, only while no blob is stored); otherwise 409 `stale_generation` and nothing is written. A server without `blob_create_if_absent` answers `0` with `400 invalid_blob`; a server older than this field rejects the body as `400 invalid_json` (unknown field).
+      required: [schema_version, generation, checksum_sha256, ciphertext_base64, expected_generation]
       additionalProperties: false
 
     RekeyRecoveryKeyPackage:

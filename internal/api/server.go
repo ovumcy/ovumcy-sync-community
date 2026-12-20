@@ -1413,6 +1413,13 @@ func (s *Server) handlePutBlob(
 		return
 	}
 
+	// expected_generation is required (0 = no blob stored yet); an absent or
+	// null field is refused before anything is written.
+	if payload.ExpectedGeneration == nil {
+		writeError(writer, http.StatusBadRequest, "invalid_blob")
+		return
+	}
+
 	blob, err := s.sync.PutBlob(request.Context(), account.ID, security.HashToken(bearerTokenFromRequest(request)), services.PutBlobInput{
 		SchemaVersion:  payload.SchemaVersion,
 		Generation:     payload.Generation,
@@ -2315,7 +2322,7 @@ type totpChallengeRequest struct {
 // (optional) is the account's current recovery-phrase fingerprint as
 // ovumcy-managed last saw it; it binds the minted session's first package.
 type managedSessionRequest struct {
-	AccountID                    string     `json:"account_id"`
+	AccountID                    string         `json:"account_id"`
 	AuthorizedAt                 *bridgeInstant `json:"authorized_at"`
 	ExpectedPhraseFingerprintHex *string        `json:"expected_phrase_fingerprint_hex"`
 }
