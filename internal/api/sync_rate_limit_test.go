@@ -92,6 +92,7 @@ func TestEveryRouteIsOnItsIntendedLimiter(t *testing.T) {
 		{http.MethodPost, "/auth/totp/verify"},
 		{http.MethodPost, "/auth/totp/disable"},
 		{http.MethodDelete, "/account"},
+		{http.MethodDelete, "/account/pending-reset"},
 	}
 	for _, route := range credential {
 		first := send(route[0], route[1])

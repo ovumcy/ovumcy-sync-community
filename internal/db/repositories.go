@@ -313,6 +313,33 @@ func (s *Store) ResetAccountCredentials(
 	passwordHash string,
 	recoveryCodeHash string,
 ) (string, error) {
+	return s.resetAccountCredentials(ctx, tokenHash, now, passwordHash, recoveryCodeHash, true)
+}
+
+// ResetAccountCredentialsKeepingTOTP is ResetAccountCredentials for a reset
+// that proved a current TOTP code: it rotates both hashes and runs the same
+// deletes, but leaves TOTP enabled, and writes only while TOTP is still
+// enabled (ErrNotFound otherwise, nothing committed). A TOTP disable deletes
+// the account's reset tokens in its own transaction, so the claim already
+// refuses one that landed since the code was verified.
+func (s *Store) ResetAccountCredentialsKeepingTOTP(
+	ctx context.Context,
+	tokenHash string,
+	now time.Time,
+	passwordHash string,
+	recoveryCodeHash string,
+) (string, error) {
+	return s.resetAccountCredentials(ctx, tokenHash, now, passwordHash, recoveryCodeHash, false)
+}
+
+func (s *Store) resetAccountCredentials(
+	ctx context.Context,
+	tokenHash string,
+	now time.Time,
+	passwordHash string,
+	recoveryCodeHash string,
+	clearTOTP bool,
+) (string, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", fmt.Errorf("begin reset account credentials: %w", err)
@@ -338,12 +365,18 @@ func (s *Store) ResetAccountCredentials(
 		return "", fmt.Errorf("consume password reset token: %w", err)
 	}
 
-	result, err := tx.ExecContext(
-		ctx,
-		`UPDATE accounts
+	updateSQL := `UPDATE accounts
 		 SET password_hash = ?, recovery_code_hash = ?,
 		     totp_secret_encrypted = '', totp_enabled = 0, totp_last_used_step = 0
-		 WHERE id = ?`,
+		 WHERE id = ?`
+	if !clearTOTP {
+		updateSQL = `UPDATE accounts
+		 SET password_hash = ?, recovery_code_hash = ?
+		 WHERE id = ? AND totp_enabled = 1`
+	}
+	result, err := tx.ExecContext(
+		ctx,
+		updateSQL,
 		passwordHash,
 		recoveryCodeHash,
 		accountID,
@@ -359,7 +392,8 @@ func (s *Store) ResetAccountCredentials(
 		return "", ErrNotFound
 	}
 
-	for _, table := range []string{"totp_challenges", "sessions", "password_reset_tokens"} {
+	// A completed reset supersedes a held one.
+	for _, table := range []string{"totp_challenges", "sessions", "password_reset_tokens", "pending_password_resets"} {
 		if _, err := tx.ExecContext(
 			ctx,
 			`DELETE FROM `+table+` WHERE account_id = ?`, // #nosec G202 -- table ranges only over the fixed literal list above, never user input; account_id is bound as a placeholder
@@ -1957,20 +1991,14 @@ func (s *Store) ResetTokenUsable(
 	tokenHash string,
 	now time.Time,
 ) (bool, error) {
-	var one int
-	err := s.db.QueryRowContext(
-		ctx,
-		`SELECT 1 FROM password_reset_tokens
-		 WHERE token_hash = ? AND consumed_at IS NULL
-		   AND julianday(expires_at) > julianday(?)`,
-		tokenHash,
-		now.UTC().Format(time.RFC3339Nano),
-	).Scan(&one)
-	if errors.Is(err, sql.ErrNoRows) {
+	// The same read ResetPassword uses (ResetTokenAccountID), so the claim
+	// predicate test pins both.
+	_, err := s.ResetTokenAccountID(ctx, tokenHash, now)
+	if errors.Is(err, ErrNotFound) {
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("check password reset token: %w", err)
+		return false, err
 	}
 	return true, nil
 }

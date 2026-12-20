@@ -43,6 +43,9 @@ const PasswordResetTokenTTL = 30 * time.Minute
 type TOTPChallengeIssuer interface {
 	IssueChallengeForVerifiedPassword(ctx context.Context, accountID string, verifiedPasswordHash string) (challengeID string, expiresAt time.Time, err error)
 	VerifyAccountCode(ctx context.Context, account models.Account, code string) error
+	// VerifyAccountCodeForReset is the same check on the reset path's own
+	// budget, separate from the sign-in and step-up budgets.
+	VerifyAccountCodeForReset(ctx context.Context, account models.Account, code string) error
 }
 
 // DefaultMaxSessionsPerAccount is the per-account live-session ceiling
@@ -71,6 +74,10 @@ type AuthService struct {
 	// deviceLoginGate is the account-wide budget of the device login path (nil
 	// = unmetered): see SetDeviceLoginGate.
 	deviceLoginGate func(accountID string) (refund func(), ok bool)
+	// resetTOTPDelay is how long a code-less recovery-code reset of a
+	// TOTP-enrolled account is held; zero reads as
+	// DefaultPasswordResetTOTPDelay.
+	resetTOTPDelay time.Duration
 }
 
 // SetDeviceLoginGate installs the account-wide budget a login past the
@@ -148,7 +155,20 @@ type PasswordResetResult struct {
 	RecoveryCode string `json:"recovery_code"`
 	// AccountID names the reset account for the security event; never sent.
 	AccountID string `json:"-"`
+	// ResetState is PasswordResetStateCompleted when the reset took effect
+	// now, PasswordResetStatePending when a TOTP-enrolled account's reset is
+	// held for its delay. When pending, RecoveryCode is the code the account
+	// holds once the reset completes, EffectiveAt is when it may, and the old
+	// password and recovery code stand until then.
+	ResetState  string     `json:"reset_state"`
+	EffectiveAt *time.Time `json:"effective_at,omitempty"`
 }
+
+// Reset states reported by ResetPasswordWithTOTP.
+const (
+	PasswordResetStateCompleted = "completed"
+	PasswordResetStatePending   = "pending"
+)
 
 // ForgotPasswordResult is returned from a successful ForgotPassword call.
 // The plaintext reset token must be carried to the new-password screen by
@@ -158,6 +178,11 @@ type ForgotPasswordResult struct {
 	ResetTokenExpiresAt time.Time `json:"reset_token_expires_at"`
 	// AccountID names the account for the security event; never sent.
 	AccountID string `json:"-"`
+	// TOTPRequiredForImmediateReset is true when the account has TOTP
+	// enabled: the reset then takes effect at once only with a current TOTP
+	// code, and is otherwise held for its delay. Reported only after the
+	// recovery code verified.
+	TOTPRequiredForImmediateReset bool `json:"totp_required_for_immediate_reset"`
 }
 
 func NewAuthService(store *db.Store, sessionTTL time.Duration) *AuthService {
@@ -321,6 +346,14 @@ func (s *AuthService) login(ctx context.Context, login string, password string, 
 		return AuthResult{}, ErrInvalidCredentials
 	}
 
+	// A held reset whose delay has passed is completed before the password is
+	// checked, so this attempt is judged against the credentials the account
+	// holds from that moment.
+	account, err = s.completeDuePendingReset(ctx, account)
+	if err != nil {
+		return AuthResult{}, err
+	}
+
 	// Over the session-issue budget: answer every attempt, right password or
 	// wrong, exactly as a wrong password (same error, one equalization),
 	// before comparing. An unknown login gets the same answer, so an existing
@@ -395,8 +428,8 @@ func (s *AuthService) login(ctx context.Context, login string, password string, 
 			// be issued or verified. Refuse the login instead of silently
 			// downgrading an enrolled account to password-only auth. A
 			// locked-out owner recovers through the recovery-code password
-			// reset, which clears TOTP (see ResetPassword), or the operator
-			// restores the key.
+			// reset, which clears TOTP once its delay has passed (see
+			// ResetPasswordWithTOTP), or the operator restores the key.
 			return AuthResult{}, ErrTOTPNotConfigured
 		}
 		challengeID, expiresAt, issueErr := s.totpChallenges.IssueChallengeForVerifiedPassword(ctx, account.ID, verifiedHash)
@@ -609,6 +642,13 @@ func (s *AuthService) ForgotPassword(
 		return ForgotPasswordResult{}, err
 	}
 
+	// A held reset whose delay has passed is completed first, so the code is
+	// judged against the one the account holds from that moment.
+	account, err = s.completeDuePendingReset(ctx, account)
+	if err != nil {
+		return ForgotPasswordResult{}, err
+	}
+
 	if account.RecoveryCodeHash == "" {
 		// Pre-migration accounts have no recovery code set. Burn the same
 		// bcrypt cost so the surface stays indistinguishable from "wrong
@@ -645,20 +685,41 @@ func (s *AuthService) ForgotPassword(
 	}
 
 	return ForgotPasswordResult{
-		ResetToken:          plainToken,
-		ResetTokenExpiresAt: expiresAt,
-		AccountID:           account.ID,
+		ResetToken:                    plainToken,
+		ResetTokenExpiresAt:           expiresAt,
+		AccountID:                     account.ID,
+		TOTPRequiredForImmediateReset: account.TOTPEnabled,
 	}, nil
 }
 
-// ResetPassword consumes a reset token and rotates both password and recovery
-// code. On success: token is deleted, every existing session of the account is
-// revoked, TOTP is cleared, and a freshly generated recovery code is returned
-// in plaintext — all in one transaction, so a failure changes nothing.
+// ResetPassword is ResetPasswordWithTOTP without a TOTP code.
 func (s *AuthService) ResetPassword(
 	ctx context.Context,
 	resetToken string,
 	newPassword string,
+) (PasswordResetResult, error) {
+	return s.ResetPasswordWithTOTP(ctx, resetToken, newPassword, "")
+}
+
+// ResetPasswordWithTOTP consumes a reset token and rotates both password and
+// recovery code; the new recovery code is returned in plaintext.
+//
+// An account without TOTP resets at once: the token is claimed, every session,
+// TOTP challenge and reset token of the account is deleted, all in one
+// transaction, so a failure changes nothing. A TOTP-enrolled account that
+// presents a current code also resets at once and keeps TOTP enabled; a wrong
+// or replayed code is refused with the token unspent (reset budget,
+// totpPurposeReset), and no TOTP verifier fails closed. A TOTP-enrolled account
+// that presents no code is not changed now: the recovery code alone must not
+// remove the second factor, so the token is claimed and the new credentials
+// are held (Store.HoldPasswordReset) until the configured delay has passed.
+// The owner can cancel from any signed-in device meanwhile, any credential
+// change voids it, and completion clears TOTP and revokes every session.
+func (s *AuthService) ResetPasswordWithTOTP(
+	ctx context.Context,
+	resetToken string,
+	newPassword string,
+	totpCode string,
 ) (PasswordResetResult, error) {
 	if strings.TrimSpace(resetToken) == "" {
 		return PasswordResetResult{}, ErrInvalidResetToken
@@ -673,13 +734,34 @@ func (s *AuthService) ResetPassword(
 	// Read-only precheck: a token that is already unknown, consumed or
 	// expired costs no bcrypt. The input is the bearer token alone, never a
 	// login, so the early answer reveals nothing about which logins exist;
-	// the claim in ResetAccountCredentials still decides.
-	usable, err := s.store.ResetTokenUsable(ctx, security.HashToken(resetToken), s.now().UTC())
+	// the claim in the reset write still decides. Its account picks the
+	// branch: every TOTP enable or disable deletes the account's reset tokens
+	// in its own transaction, so a branch taken on a TOTP state that has since
+	// changed meets a dead token at the claim.
+	tokenHash := security.HashToken(resetToken)
+	accountID, err := s.store.ResetTokenAccountID(ctx, tokenHash, s.now().UTC())
 	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return PasswordResetResult{}, ErrInvalidResetToken
+		}
 		return PasswordResetResult{}, err
 	}
-	if !usable {
-		return PasswordResetResult{}, ErrInvalidResetToken
+	account, err := s.store.FindAccountByID(ctx, accountID)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return PasswordResetResult{}, ErrInvalidResetToken // codecov:ignore -- the token row cascades with its account, so this needs an erase between two reads.
+		}
+		return PasswordResetResult{}, err
+	}
+
+	holdForDelay := account.TOTPEnabled && strings.TrimSpace(totpCode) == ""
+	if account.TOTPEnabled && !holdForDelay {
+		if s.totpChallenges == nil {
+			return PasswordResetResult{}, ErrTOTPNotConfigured
+		}
+		if err := s.totpChallenges.VerifyAccountCodeForReset(ctx, account, totpCode); err != nil {
+			return PasswordResetResult{}, err
+		}
 	}
 
 	// Hashed before the transaction so no write lock is held across bcrypt.
@@ -693,18 +775,28 @@ func (s *AuthService) ResetPassword(
 		return PasswordResetResult{}, err // codecov:ignore -- crypto-primitive error that cannot occur in practice (see internal/security/password.go's own codecov:ignore annotation on NewRecoveryCode's internal rand.Read).
 	}
 
-	// Recovery-code-driven reset is also the documented fallback for a lost
-	// authenticator app, so the store clears TOTP with the credentials: whoever
-	// proves possession of the recovery code already has full account control,
-	// and keeping TOTP past reset would turn a recoverable situation into a
-	// lock-out.
-	accountID, err := s.store.ResetAccountCredentials(
-		ctx,
-		security.HashToken(resetToken),
-		s.now().UTC(),
-		newPasswordHash,
-		recoveryHash,
-	)
+	now := s.now().UTC()
+	if holdForDelay {
+		effectiveAt := now.Add(s.passwordResetTOTPDelay())
+		if err := s.store.HoldPasswordReset(ctx, tokenHash, now, account.ID, newPasswordHash, recoveryHash, effectiveAt); err != nil {
+			if errors.Is(err, db.ErrNotFound) || errors.Is(err, db.ErrConflict) {
+				return PasswordResetResult{}, ErrInvalidResetToken
+			}
+			return PasswordResetResult{}, err
+		}
+		return PasswordResetResult{
+			RecoveryCode: plainRecovery,
+			ResetState:   PasswordResetStatePending,
+			EffectiveAt:  &effectiveAt,
+		}, nil
+	}
+
+	reset := s.store.ResetAccountCredentials
+	if account.TOTPEnabled {
+		// The code proved the second factor, so nothing is removed.
+		reset = s.store.ResetAccountCredentialsKeepingTOTP
+	}
+	resetAccountID, err := reset(ctx, tokenHash, now, newPasswordHash, recoveryHash)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			return PasswordResetResult{}, ErrInvalidResetToken
@@ -712,7 +804,11 @@ func (s *AuthService) ResetPassword(
 		return PasswordResetResult{}, err
 	}
 
-	return PasswordResetResult{RecoveryCode: plainRecovery, AccountID: accountID}, nil
+	return PasswordResetResult{
+		RecoveryCode: plainRecovery,
+		ResetState:   PasswordResetStateCompleted,
+		AccountID:    resetAccountID,
+	}, nil
 }
 
 // RegenerateRecoveryCode rotates the account-level recovery code. The owner
