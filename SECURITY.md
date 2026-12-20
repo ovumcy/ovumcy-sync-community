@@ -130,7 +130,12 @@ snapshot.
   also draws on one account-wide device-path bucket at the same budget
   (`AUTH_RATE_LIMIT_COUNT` per window, refunded when a session is issued): all
   attached devices together get no more guesses per window than the per-login
-  ceiling, and an id that is not attached never reaches it. The id is trimmed
+  ceiling, and an id that is not attached never reaches it. Accepted residual:
+  that bucket is separate from the login-identifier bucket, so a caller who
+  knows an attached device id (a current or former session holder; ids survive
+  a password reset) gets up to twice the per-login ceiling per window, one
+  budget on each path. Folding the two together would let anyone who knows the
+  login lock the owner's devices out again. The id is trimmed
   of surrounding whitespace, as at attach. Pinned by
   `TestRotatingAttachedDevicesCannotExceedOneBudgetPerWindow`,
   `TestUnknownDeviceIDsDoNotSpendTheAccountDeviceBudget` and
