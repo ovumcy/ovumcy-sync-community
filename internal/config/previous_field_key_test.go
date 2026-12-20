@@ -95,3 +95,15 @@ func TestLoadRefusesPreviousFieldKeysWithoutACurrentKey(t *testing.T) {
 	_, err := loadWith(t, map[string]string{"FIELD_ENCRYPTION_KEY_PREVIOUS": previousFieldKeyHex})
 	requireRefusal(t, err, "FIELD_ENCRYPTION_KEY_PREVIOUS", previousFieldKeyHex)
 }
+
+// Both forms set at once is the same refusal every *_FILE secret gets.
+func TestLoadRefusesPreviousFieldKeysSetTwice(t *testing.T) {
+	_, err := loadWith(t, map[string]string{
+		"FIELD_ENCRYPTION_KEY":               currentFieldKeyHex,
+		"FIELD_ENCRYPTION_KEY_PREVIOUS":      previousFieldKeyHex,
+		"FIELD_ENCRYPTION_KEY_PREVIOUS_FILE": t.TempDir() + "/previous",
+	})
+	if err == nil || !strings.Contains(err.Error(), "both set") {
+		t.Fatalf("err = %v, want the both-set refusal", err)
+	}
+}
