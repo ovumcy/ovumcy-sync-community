@@ -25,3 +25,18 @@ useDefault = true
 #   ]
 #   regexes = [
 #   ]
+
+# Exact-value entries for triaged test fixtures. Commit-pinned .gitleaksignore
+# lines do not survive a rebase (update-branch or the REBASE merge queue), so
+# these are keyed on the value and limited to the one test file each.
+[[allowlists]]
+  description = "throwaway FIELD_ENCRYPTION_KEY hex in the _FILE secret test"
+  condition = "AND"
+  paths = ['''^internal/config/transport_secrets_test\.go$''']
+  regexes = ['''^9f3c1e7a52b84d06a1c9e35f7b20d84c6e91a3f5072bd8c4e1695a3b7f02d8e4$''']
+
+[[allowlists]]
+  description = "canary password the security-event log test asserts never reaches the log"
+  condition = "AND"
+  paths = ['''^internal/api/auditlog_test\.go$''']
+  regexes = ['''^Sup3r-secret-pw-91827$''']
