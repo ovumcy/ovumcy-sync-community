@@ -430,11 +430,26 @@ paths:
       operationId: resetPassword
       summary: Complete a password reset
       description: |
-        Consumes the reset token from `POST /auth/forgot-password`. On
-        success: password and recovery code both rotate (the new recovery
-        code is returned in plaintext), TOTP is disabled and its pending
-        challenges are cleared, and every existing session for the account is
-        revoked.
+        Consumes the reset token from `POST /auth/forgot-password`.
+
+        An account without TOTP resets at once (`reset_state: completed`):
+        password and recovery code both rotate (the new recovery code is
+        returned in plaintext), and every session for the account is revoked.
+        A TOTP-enrolled account that sends a current TOTP `code` also resets
+        at once and keeps TOTP enabled. A wrong or replayed code answers 401
+        `totp_invalid_code` / `totp_replayed` and leaves the token unspent.
+        Wrong codes draw on a reset-only TOTP budget (429 when it is spent), and
+        a server without a TOTP verifier answers 503 `totp_not_configured`.
+
+        Breaking: a TOTP-enrolled account that sends no code is not changed
+        now. The token is consumed and the reset is held (`reset_state:
+        pending`, `effective_at`) for `PASSWORD_RESET_TOTP_DELAY` (default 48
+        hours, 24 h to 720 h). The first sign-in or forgot-password after
+        `effective_at` completes it: the new password and the returned
+        recovery code replace the old ones, TOTP and its pending challenges are
+        cleared, and every session is revoked. A credential change in the
+        meantime voids it, and any signed-in session can cancel it
+        (`DELETE /account/pending-reset`).
       security: []
       requestBody:
         required: true
@@ -469,8 +484,83 @@ paths:
               examples:
                 invalidResetToken:
                   value: { error: invalid_reset_token }
+                totpInvalidCode:
+                  value: { error: totp_invalid_code }
+                totpReplayed:
+                  value: { error: totp_replayed }
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          description: A code was sent for a TOTP account, but this server has no TOTP verifier configured.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                totpNotConfigured:
+                  value: { error: totp_not_configured }
+
+  /account/pending-reset:
+    get:
+      tags: [auth]
+      operationId: getPendingPasswordReset
+      summary: Report the signed-in account's held recovery-code reset
+      responses:
+        "200":
+          description: "`pending: false`, or the times of the held reset."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PendingPasswordResetState"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    delete:
+      tags: [auth]
+      operationId: cancelPendingPasswordReset
+      summary: Cancel the held recovery-code reset
+      description: |
+        Any signed-in session of the account may cancel without
+        re-authentication, since cancelling is protective. The held reset
+        exists because the recovery code was presented, so the cancel also
+        rotates the recovery code and revokes every session of the account,
+        the caller's included, plus its pending reset tokens and TOTP
+        challenges. The new code is returned once; the password and TOTP stay
+        as they are, and the caller signs in again.
+      responses:
+        "200":
+          description: Cancelled; the recovery code is rotated.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    enum: [pending_reset_cancelled]
+                  recovery_code:
+                    type: string
+                    description: The new plaintext recovery code, shown once.
+                required: [status, recovery_code]
+                additionalProperties: false
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: Nothing is held.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                none:
+                  value: { error: no_pending_password_reset }
         "429":
           $ref: "#/components/responses/RateLimited"
         "500":
@@ -2338,6 +2428,9 @@ components:
         new_password:
           type: string
           format: password
+        code:
+          type: string
+          description: A current TOTP code, optional. A TOTP-enrolled account that sends one resets at once and keeps TOTP; without it the reset is held (see the route).
       required: [reset_token, new_password]
       additionalProperties: false
 
@@ -2505,7 +2598,10 @@ components:
         reset_token_expires_at:
           type: string
           format: date-time
-      required: [reset_token, reset_token_expires_at]
+        totp_required_for_immediate_reset:
+          type: boolean
+          description: True when the account has TOTP enabled, so the reset is immediate only with a current TOTP `code` and is otherwise held. Reported only after the recovery code verified.
+      required: [reset_token, reset_token_expires_at, totp_required_for_immediate_reset]
       additionalProperties: false
 
     PasswordResetResult:
@@ -2513,8 +2609,30 @@ components:
       properties:
         recovery_code:
           type: string
-          description: Freshly rotated plaintext recovery code, shown once.
-      required: [recovery_code]
+          description: Freshly rotated plaintext recovery code, shown once. When `reset_state` is `pending` it is the code the account holds once the reset completes; the previous code stands until then.
+        reset_state:
+          type: string
+          enum: [completed, pending]
+        effective_at:
+          type: string
+          format: date-time
+          description: Present only when `reset_state` is `pending`, the earliest time the held reset can complete.
+      required: [recovery_code, reset_state]
+      additionalProperties: false
+
+    PendingPasswordResetState:
+      type: object
+      description: The signed-in account's held recovery-code reset, if any.
+      properties:
+        pending:
+          type: boolean
+        requested_at:
+          type: string
+          format: date-time
+        effective_at:
+          type: string
+          format: date-time
+      required: [pending]
       additionalProperties: false
 
     AccountSessionView:
@@ -2527,6 +2645,10 @@ components:
           type: string
         totp_enabled:
           type: boolean
+        pending_password_reset_effective_at:
+          type: string
+          format: date-time
+          description: Present only while a recovery-code reset is held for the account; see `GET /account/pending-reset`.
       required: [account_id, login, totp_enabled]
       additionalProperties: false
 
