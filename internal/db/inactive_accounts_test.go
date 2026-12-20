@@ -317,3 +317,21 @@ func TestInactiveSweepSurfacesStoreErrors(t *testing.T) {
 		t.Fatalf("delete on a closed store = %v, want a begin error", err)
 	}
 }
+
+// TestTouchAccountActivitySurfacesExecError covers the sign-in activity
+// write's error branch: an execer that cannot run the update (a closed store)
+// is reported as a touch account activity error, not swallowed.
+func TestTouchAccountActivitySurfacesExecError(t *testing.T) {
+	store, _ := newFileBackedTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	seedRetentionAccount(t, store, "acct", "self_hosted", now.Add(-2*time.Hour))
+	if err := store.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+
+	err := touchAccountActivity(ctx, store.db, "acct", now)
+	if err == nil || !strings.Contains(err.Error(), "touch account activity") {
+		t.Fatalf("touch on a closed store = %v, want a touch account activity error", err)
+	}
+}
