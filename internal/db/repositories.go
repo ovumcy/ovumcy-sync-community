@@ -1050,6 +1050,11 @@ func (s *Store) mintCappedSession(
 	if err := insert(tx); err != nil {
 		return err
 	}
+	// A sign-in is activity: record it on the account, which outlives the
+	// session (the inactive-account retention sweep reads it).
+	if err := touchAccountActivity(ctx, tx, session.AccountID, session.CreatedAt); err != nil {
+		return err // codecov:ignore -- the update targets the accounts row the insert just referenced in the same transaction; failing it after a successful insert needs a fake driver, the same deviation as the trim below.
+	}
 	if _, err := tx.ExecContext(ctx, trimAccountSessionsSQL, session.AccountID, session.ID, maxSessions-1, session.CreatedAt.UTC().Format(time.RFC3339Nano), s.sessionIdleTTL.Seconds()); err != nil {
 		return fmt.Errorf("trim account sessions: %w", err) // codecov:ignore -- the trim deletes from the table the insert just wrote in the same transaction; failing it after a successful insert needs a fake driver, the same deviation as the COMMIT branch below.
 	}
@@ -1330,6 +1335,13 @@ func (s *Store) TouchSession(ctx context.Context, sessionID string, lastSeenAt t
 	}
 	if affected == 0 {
 		return ErrNotFound
+	}
+
+	// The session row is deleted once it expires; the account keeps the
+	// instant for the inactive-account retention sweep.
+	if _, err := s.db.ExecContext(ctx, touchAccountActivityBySessionSQL,
+		lastSeenAt.UTC().Format(time.RFC3339Nano), sessionID); err != nil {
+		return fmt.Errorf("touch account activity: %w", err)
 	}
 
 	return nil

@@ -39,6 +39,14 @@ var accountErases = []accountErase{
 			return store.DeleteLapsedManagedAccount(ctx, accountID, time.Now().UTC().Add(-time.Hour))
 		},
 	},
+	{
+		name: "inactive-account sweep",
+		mode: "self_hosted",
+		erase: func(ctx context.Context, store *Store, accountID string) error {
+			// A cutoff past every seeded instant makes the account inactive.
+			return store.DeleteInactiveSelfHostedAccount(ctx, accountID, time.Now().UTC().Add(time.Hour))
+		},
+	},
 }
 
 func countAccountRows(t *testing.T, store *Store, table string, accountID string) int {
