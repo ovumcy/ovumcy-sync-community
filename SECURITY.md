@@ -20,6 +20,9 @@ Please report security issues privately.
 - Include: impact, reproduction steps, affected endpoints/files, and suggested fix if available
 
 We will acknowledge receipt within 72 hours and provide a remediation plan after triage.
+A vulnerable dependency is patched on the schedule in
+[docs/security/threat-model.md](docs/security/threat-model.md#dependency-remediation)
+(critical 7 days, high 30 days, otherwise the next release).
 
 Do not open public GitHub issues for unpatched security vulnerabilities.
 

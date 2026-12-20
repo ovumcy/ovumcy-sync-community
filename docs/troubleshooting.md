@@ -91,7 +91,8 @@ instead of a password-only session when the server has no key (fail closed). Wit
 key set, the stored TOTP secret cannot be decrypted, so that account's second factor cannot be
 verified.
 
-**Fix.** Restore the original `FIELD_ENCRYPTION_KEY` (keep it backed up with the database). The
+**Fix.** Restore the original `FIELD_ENCRYPTION_KEY` from the separate secret store it is kept in
+(never from the database backup, which must not hold it). The
 key is not rotatable in place: changing it invalidates every stored TOTP secret and forces every
 2FA-enabled owner to re-enroll. See the key-handling notes in [self-hosting.md](self-hosting.md).
 
