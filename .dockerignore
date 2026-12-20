@@ -30,5 +30,9 @@
 # one.
 !internal/db/migrations/*.sql
 
+# The common-password list, embedded by internal/security (`//go:embed
+# common_passwords.txt`) -- same build-failure rule as the migrations.
+!internal/security/common_passwords.txt
+
 # .clusterfuzzlite/Dockerfile copies its own build script out of the context.
 !.clusterfuzzlite/**
