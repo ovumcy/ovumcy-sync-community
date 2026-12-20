@@ -121,3 +121,50 @@ func TestHoldPasswordResetRecordsAccountActivity(t *testing.T) {
 		t.Fatalf("last_active_at = %s, want the hold instant %s", lastActive, now.Format(time.RFC3339Nano))
 	}
 }
+
+// A TOTP secret re-wrapped under the current field key is the same second
+// factor: the held reset follows the new ciphertext instead of going void.
+func TestHeldResetSurvivesTOTPSecretRewrap(t *testing.T) {
+	store := openTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	account := seedHoldCandidate(t, store, "account-hold-rewrap", "tok-rewrap", now)
+	if _, err := store.db.ExecContext(ctx, `UPDATE accounts SET totp_secret_encrypted = 'old-wrap' WHERE id = ?`, account.ID); err != nil {
+		t.Fatalf("seed ciphertext: %v", err)
+	}
+	if err := store.HoldPasswordReset(ctx, "tok-rewrap", now, account.ID, "p", "r", now.Add(48*time.Hour)); err != nil {
+		t.Fatalf("hold: %v", err)
+	}
+
+	replaced, err := store.ReplaceTOTPSecretCiphertext(ctx, account.ID, "old-wrap", "new-wrap")
+	if err != nil || !replaced {
+		t.Fatalf("rewrap: replaced=%v err=%v", replaced, err)
+	}
+	if _, err := store.FindPendingPasswordReset(ctx, account.ID); err != nil {
+		t.Fatalf("held reset after rewrap: %v", err)
+	}
+	if outcome, err := store.ApplyDuePendingPasswordReset(ctx, account.ID, now.Add(49*time.Hour)); err != nil || outcome != PendingPasswordResetApplied {
+		t.Fatalf("apply after rewrap: outcome=%v err=%v", outcome, err)
+	}
+}
+
+// A ciphertext that moved first replaces nothing and leaves the hold as it is.
+func TestTOTPSecretRewrapOnAMovedCiphertextLeavesTheHold(t *testing.T) {
+	store := openTestStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	account := seedHoldCandidate(t, store, "account-hold-rewrap-moved", "tok-rewrap-moved", now)
+	if _, err := store.db.ExecContext(ctx, `UPDATE accounts SET totp_secret_encrypted = 'stored-wrap' WHERE id = ?`, account.ID); err != nil {
+		t.Fatalf("seed ciphertext: %v", err)
+	}
+	if err := store.HoldPasswordReset(ctx, "tok-rewrap-moved", now, account.ID, "p", "r", now.Add(48*time.Hour)); err != nil {
+		t.Fatalf("hold: %v", err)
+	}
+	replaced, err := store.ReplaceTOTPSecretCiphertext(ctx, account.ID, "not-the-stored-wrap", "new-wrap")
+	if err != nil || replaced {
+		t.Fatalf("rewrap of a moved ciphertext: replaced=%v err=%v", replaced, err)
+	}
+	if _, err := store.FindPendingPasswordReset(ctx, account.ID); err != nil {
+		t.Fatalf("held reset: %v", err)
+	}
+}

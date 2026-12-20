@@ -117,6 +117,41 @@ func TestUpgradeAccountPasswordHashSurfacesRebindFailures(t *testing.T) {
 	})
 }
 
+func TestReplaceTOTPSecretCiphertextSurfacesRebindFailures(t *testing.T) {
+	t.Run("update failure inside the transaction", func(t *testing.T) {
+		store, dbPath := newFileBackedTestStore(t)
+		account := seedFaultInjectionAccount(t, store, "account-rewrap-fail")
+		execRawSQL(t, dbPath, `UPDATE accounts SET totp_secret_encrypted = 'old-wrap' WHERE id = 'account-rewrap-fail'`)
+		execRawSQL(t, dbPath, `CREATE TRIGGER fail_rewrap BEFORE UPDATE OF totp_secret_encrypted ON accounts BEGIN SELECT RAISE(ABORT, 'injected'); END`)
+		ok, err := store.ReplaceTOTPSecretCiphertext(context.Background(), account.ID, "old-wrap", "new")
+		if ok {
+			t.Fatal("a failed update must not report a replacement")
+		}
+		requireErrorContaining(t, err, "replace totp secret ciphertext")
+	})
+
+	t.Run("dropped pending table fails the rebind and keeps the old ciphertext", func(t *testing.T) {
+		store, dbPath := newFileBackedTestStore(t)
+		account := seedFaultInjectionAccount(t, store, "account-rewrap-rebind")
+		execRawSQL(t, dbPath, `UPDATE accounts SET totp_secret_encrypted = 'old-wrap' WHERE id = 'account-rewrap-rebind'`)
+		dropTable(t, dbPath, "pending_password_resets")
+
+		ok, err := store.ReplaceTOTPSecretCiphertext(context.Background(), account.ID, "old-wrap", "new-wrap")
+		if ok {
+			t.Fatal("a failed rebind must not report a replacement")
+		}
+		requireErrorContaining(t, err, "rebind pending password reset")
+
+		after, findErr := store.FindAccountByID(context.Background(), account.ID)
+		if findErr != nil {
+			t.Fatalf("find: %v", findErr)
+		}
+		if after.TOTPSecretEncrypted != "old-wrap" {
+			t.Fatal("a failed rebind must roll the rewrap back")
+		}
+	})
+}
+
 func TestHoldPasswordResetSurfacesStoreFailures(t *testing.T) {
 	now := time.Now().UTC()
 	effective := now.Add(48 * time.Hour)
