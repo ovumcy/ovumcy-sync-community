@@ -40,6 +40,12 @@ services:
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]
     security_opt: ["no-new-privileges:true"]
+    # Container-level ceilings like the server's in the base file; the /tmp
+    # tmpfs counts against the memory limit, and swap adds nothing to it.
+    mem_limit: "${SYNC_PROXY_MEM_LIMIT:-256m}"
+    memswap_limit: "${SYNC_PROXY_MEM_LIMIT:-256m}"
+    cpus: "${SYNC_PROXY_CPUS:-1}"
+    pids_limit: ${SYNC_PROXY_PIDS_LIMIT:-256}
     networks:
       edge:
         ipv4_address: "${SYNC_PROXY_IP:-172.30.98.10}"

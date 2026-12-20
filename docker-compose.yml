@@ -87,7 +87,9 @@ services:
     # cpus defaults to 1, a value every host accepts (Docker refuses a cpus
     # above the host's CPU count); raise SYNC_CPUS on a larger host. Override
     # each from the shell or the `.env` file next to this file.
+    # memswap_limit equals mem_limit, so swap adds nothing to the memory cap.
     mem_limit: "${SYNC_MEM_LIMIT:-2560m}"
+    memswap_limit: "${SYNC_MEM_LIMIT:-2560m}"
     cpus: "${SYNC_CPUS:-1}"
     pids_limit: ${SYNC_PIDS_LIMIT:-256}
     # Longer than the server's 10 s request drain plus the sweep loops' stop,
