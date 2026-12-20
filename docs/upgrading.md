@@ -136,6 +136,7 @@ the variable and never its value. Check them before pulling the new image:
   snippet): generate one with `openssl rand -hex 32`. Changing the key makes already-enrolled TOTP
   secrets unreadable, so an account that enrolled under such a key must disable 2FA first, or
   re-enroll after the key is replaced.
+- `PASSWORD_RESET_TOTP_DELAY` outside `24h` to `720h`.
 - `MANAGED_BRIDGE_TOKEN` / `METRICS_BEARER_TOKEN` with fewer than 8 distinct characters or a
   placeholder word (`changeme`, `example`, `placeholder`, `replace-me`).
 
@@ -154,6 +155,18 @@ that never set `MANAGED_BRIDGE_TOKEN` see no behaviour change.
 `POST /managed/accounts/{account_id}/sessions/revoke` now reads an optional JSON body
 (`{"as_of": …}`) and refuses unknown fields: a body v0.4.0 ignored, such as `{"reason":"x"}`,
 answers `400 invalid_json` and revokes nothing. No body, or an empty one, behaves as before.
+
+## Upgrading to the delayed password reset (migration 0019)
+
+Breaking for clients: `POST /auth/reset-password` on a TOTP-enrolled account without a current TOTP
+`code` no longer resets at once. It answers `200` with `reset_state: "pending"` and `effective_at`,
+and the account stays as it is until `PASSWORD_RESET_TOTP_DELAY` (default `48h`, allowed `24h` to
+`720h`; a value outside that range stops startup) has passed. With a valid `code` the reset is
+immediate and keeps TOTP. Clients read `reset_state` instead of treating every `200` as done, and
+use the new `GET /account/pending-reset` and `DELETE /account/pending-reset` to show or cancel a
+held reset. Migration 0019 adds `pending_password_resets`; rolling back the image leaves the table
+unused, but a database already migrated is refused by older builds, so restore the pre-upgrade
+backup as described below.
 
 ## Rollback limits
 

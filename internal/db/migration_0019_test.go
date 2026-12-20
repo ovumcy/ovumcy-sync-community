@@ -6,9 +6,9 @@ import (
 	"testing"
 )
 
-// Migration 0018 creates pending_password_resets with the columns the delayed
+// Migration 0019 creates pending_password_resets with the columns the delayed
 // reset reads, keyed by account and cascading with the account row.
-func TestMigration0018CreatesPendingPasswordResets(t *testing.T) {
+func TestMigration0019CreatesPendingPasswordResets(t *testing.T) {
 	store := openTestStore(t)
 	ctx := context.Background()
 
