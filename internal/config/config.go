@@ -294,8 +294,14 @@ func Load() (Config, error) {
 	}
 
 	// The default never exceeds a shortened SESSION_TTL, so an existing
-	// deployment that only lowered SESSION_TTL keeps starting.
-	sessionIdleTTL, err := durationFromEnv("SESSION_IDLE_TTL", min(DefaultSessionIdleTTL, sessionTTL))
+	// deployment that only lowered SESSION_TTL keeps starting; under
+	// MinSessionIdleTTL the absolute expiry already ends sessions sooner, so
+	// the default bound is off rather than invalid.
+	defaultIdle := min(DefaultSessionIdleTTL, sessionTTL)
+	if defaultIdle < MinSessionIdleTTL {
+		defaultIdle = 0
+	}
+	sessionIdleTTL, err := durationFromEnv("SESSION_IDLE_TTL", defaultIdle)
 	if err != nil {
 		return Config{}, err
 	}

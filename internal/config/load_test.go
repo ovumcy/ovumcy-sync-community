@@ -614,6 +614,7 @@ func TestLoadSessionIdleTTL(t *testing.T) {
 		{name: "explicit", idleTTL: "24h", want: 24 * time.Hour},
 		{name: "equal to session ttl", sessionTTL: "72h", idleTTL: "72h", want: 72 * time.Hour},
 		{name: "zero disables", idleTTL: "0", want: 0},
+		{name: "default off under a session ttl below the minimum", sessionTTL: "30s", want: 0},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

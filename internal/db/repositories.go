@@ -1307,11 +1307,14 @@ func (s *Store) FindSessionByTokenHash(ctx context.Context, tokenHash string) (m
 // TouchSession records lastSeenAt as the session's last authenticated use.
 // A session already idle past the store's idle bound at lastSeenAt is not
 // revived: the update matches nothing and reports ErrNotFound, as for a
-// revoked session.
+// revoked session. last_seen_at only moves forward, so a racing request with
+// an older instant cannot shorten the idle window.
 func (s *Store) TouchSession(ctx context.Context, sessionID string, lastSeenAt time.Time) error {
 	result, err := s.db.ExecContext(
 		ctx,
-		`UPDATE sessions SET last_seen_at = ?1 WHERE id = ?2
+		`UPDATE sessions SET last_seen_at = CASE
+		     WHEN julianday(last_seen_at) < julianday(?1) THEN ?1 ELSE last_seen_at END
+		 WHERE id = ?2
 		   AND (?3 <= 0 OR julianday(last_seen_at) + ?3 / 86400.0 > julianday(?1))`,
 		lastSeenAt.UTC().Format(time.RFC3339Nano),
 		sessionID,
@@ -2971,8 +2974,32 @@ func (s *Store) DeleteExpiredSessions(ctx context.Context, cutoff time.Time, lim
 	if err != nil {
 		return 0, fmt.Errorf("delete expired sessions rows affected: %w", err) // codecov:ignore -- modernc's driver always reports RowsAffected for a DELETE; failing this seam needs a fake driver, the same deviation documented for ListLapsedManagedAccountIDs' rows.Err() branch.
 	}
-	return deleted, nil
+	if s.sessionIdleTTL <= 0 || deleted >= int64(limit) {
+		return deleted, nil
+	}
+	// Idle is as final as expiry: TouchSession never revives a row idle past
+	// the bound, so a row idle at cutoff can never authenticate again.
+	result, err = s.db.ExecContext(
+		ctx,
+		deleteIdleSessionsSQL,
+		cutoff.UTC().Format(time.RFC3339Nano),
+		s.sessionIdleTTL.Seconds(),
+		int64(limit)-deleted,
+	)
+	if err != nil {
+		return deleted, fmt.Errorf("delete idle sessions: %w", err) // codecov:ignore -- the expiry DELETE on the same table just succeeded on the same connection; failing only this one needs a fake driver.
+	}
+	idle, err := result.RowsAffected()
+	if err != nil {
+		return deleted, fmt.Errorf("delete idle sessions rows affected: %w", err) // codecov:ignore -- same fake-driver-only seam as the expiry delete above.
+	}
+	return deleted + idle, nil
 }
+
+// deleteIdleSessionsSQL removes sessions idle past the ?2-second bound at ?1.
+// It is a separate statement so deleteExpiredSessionsSQL keeps the indexed
+// predicate; the sessions table is bounded by MAX_SESSIONS_PER_ACCOUNT.
+const deleteIdleSessionsSQL = `DELETE FROM sessions WHERE rowid IN (SELECT rowid FROM sessions WHERE julianday(last_seen_at) + ?2 / 86400.0 <= julianday(?1) LIMIT ?3)`
 
 // DeleteExpiredPasswordResetTokens is DeleteExpiredSessions for
 // password_reset_tokens: expired tokens stopped matching
