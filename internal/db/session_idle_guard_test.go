@@ -163,3 +163,57 @@ func TestSessionCapEvictsAnIdleSessionBeforeALiveOne(t *testing.T) {
 		}
 	}
 }
+
+// A touch with an instant older than the stored last_seen_at (a racing
+// request) leaves it in place: the idle window only moves forward.
+func TestTouchSessionNeverMovesLastSeenBackwards(t *testing.T) {
+	store := openTestStore(t)
+	ctx := context.Background()
+	store.SetSessionIdleTTL(time.Hour)
+	account := seedFaultInjectionAccount(t, store, "account-idle-touch-order")
+	start := time.Now().UTC()
+	seedIdleSession(t, store, account.ID, "order-session", start, start)
+
+	if err := store.TouchSession(ctx, "order-session-id", start.Add(30*time.Minute)); err != nil {
+		t.Fatalf("newer touch: %v", err)
+	}
+	if err := store.TouchSession(ctx, "order-session-id", start.Add(10*time.Minute)); err != nil {
+		t.Fatalf("older touch on a live session: %v", err)
+	}
+	session, err := store.FindSessionByTokenHash(ctx, "order-session")
+	if err != nil {
+		t.Fatalf("find session: %v", err)
+	}
+	if !session.LastSeenAt.Equal(start.Add(30 * time.Minute)) {
+		t.Fatalf("last_seen_at moved backwards to %s", session.LastSeenAt)
+	}
+}
+
+// The expired-rows sweep also removes sessions idle past the bound, keeps a
+// live one, and leaves idle rows alone when the bound is off.
+func TestDeleteExpiredSessionsRemovesIdleSessions(t *testing.T) {
+	store := openTestStore(t)
+	ctx := context.Background()
+	account := seedFaultInjectionAccount(t, store, "account-idle-sweep")
+	now := time.Now().UTC()
+	seedIdleSession(t, store, account.ID, "sweep-idle", now.Add(-3*time.Hour), now.Add(-2*time.Hour))
+	seedIdleSession(t, store, account.ID, "sweep-live", now.Add(-3*time.Hour), now.Add(-10*time.Minute))
+
+	store.SetSessionIdleTTL(0)
+	deleted, err := store.DeleteExpiredSessions(ctx, now, 0)
+	if err != nil || deleted != 0 {
+		t.Fatalf("bound off: deleted=%d err=%v, want 0", deleted, err)
+	}
+
+	store.SetSessionIdleTTL(time.Hour)
+	deleted, err = store.DeleteExpiredSessions(ctx, now, 0)
+	if err != nil || deleted != 1 {
+		t.Fatalf("bound on: deleted=%d err=%v, want 1", deleted, err)
+	}
+	if _, err := store.FindSessionByTokenHash(ctx, "sweep-idle"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("idle session survived the sweep: %v", err)
+	}
+	if _, err := store.FindSessionByTokenHash(ctx, "sweep-live"); err != nil {
+		t.Fatalf("live session swept: %v", err)
+	}
+}
