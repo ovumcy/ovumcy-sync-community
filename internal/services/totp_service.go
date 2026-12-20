@@ -482,7 +482,7 @@ func (s *TOTPService) disableConflict(
 func (s *TOTPService) openedSecret(account models.Account) string {
 	secret, _, err := s.decryptSecret(account.TOTPSecretEncrypted, account.ID)
 	if err != nil {
-		return ""
+		return "" // codecov:ignore -- its one caller passes the ciphertext the verify already opened under the same keys, so it opens again.
 	}
 	return secret
 }
