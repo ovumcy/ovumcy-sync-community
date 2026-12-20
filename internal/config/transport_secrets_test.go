@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/hex"
 	"encoding/pem"
+	"log"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -302,5 +303,47 @@ func TestLoadRefusesAHalfTLSPairFromTheEnvironment(t *testing.T) {
 	t.Setenv("TLS_CERT_FILE", "/run/secrets/cert.pem")
 	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "TLS_CERT_FILE and TLS_KEY_FILE must be set together") {
 		t.Fatalf("Load() error = %v, want the pairing refusal", err)
+	}
+}
+
+func TestLoadRefusesUnparseableTransportKnobs(t *testing.T) {
+	for name, value := range map[string]string{"TLS_TERMINATED_UPSTREAM": "maybe", "HSTS_MAX_AGE": "a-year"} {
+		t.Run(name, func(t *testing.T) {
+			clearLoadEnv(t)
+			t.Setenv(name, value)
+			if _, err := Load(); err == nil || !strings.Contains(err.Error(), name) {
+				t.Fatalf("Load() error = %v, want a %s parse refusal", err, name)
+			}
+		})
+	}
+}
+
+func TestTLSCertificateReloadFailureIsLoggedOncePerRenewal(t *testing.T) {
+	dir := t.TempDir()
+	certPath, keyPath := writeTestCertPair(t, dir)
+	pair, err := tls.LoadX509KeyPair(certPath, keyPath)
+	if err != nil {
+		t.Fatalf("load pair: %v", err)
+	}
+	var logged strings.Builder
+	previous := log.Writer()
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(previous) })
+
+	if err := os.WriteFile(certPath, []byte("not a certificate"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	reloader := &certReloader{certFile: certPath, keyFile: keyPath, current: &pair, stamp: "stale"}
+	for range 2 {
+		reloader.checked = time.Time{}
+		if got, _ := reloader.get(nil); got != &pair {
+			t.Fatal("a broken renewal replaced the served certificate")
+		}
+	}
+	if n := strings.Count(logged.String(), "cannot be loaded"); n != 1 {
+		t.Fatalf("reload failure logged %d times, want once: %q", n, logged.String())
+	}
+	if strings.Contains(logged.String(), dir) {
+		t.Fatal("the log line carries the file path")
 	}
 }

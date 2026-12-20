@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"net/netip"
 	"net/url"
 	"os"
@@ -203,6 +204,7 @@ type certReloader struct {
 	mu                sync.Mutex
 	current           *tls.Certificate
 	stamp             string
+	failedStamp       string
 	checked           time.Time
 }
 
@@ -227,6 +229,11 @@ func (r *certReloader) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 		if stamp := certFilesStamp(r.certFile, r.keyFile); stamp != r.stamp {
 			if pair, err := tls.LoadX509KeyPair(r.certFile, r.keyFile); err == nil {
 				r.current, r.stamp = &pair, stamp
+			} else if stamp != r.failedStamp {
+				// Once per changed file set, so a broken renewal is seen
+				// before the served certificate expires.
+				r.failedStamp = stamp
+				log.Printf("tls: the changed TLS_CERT_FILE / TLS_KEY_FILE pair cannot be loaded; still serving the previous certificate")
 			}
 		}
 	}

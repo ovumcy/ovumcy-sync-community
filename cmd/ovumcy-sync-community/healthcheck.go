@@ -90,12 +90,12 @@ func healthcheckTLSConfig(cfg config.Config) (*tls.Config, error) {
 		return nil, err
 	}
 	pair, err := serverTLS.GetCertificate(nil)
-	if err != nil {
-		return nil, err
+	if err != nil { // codecov:ignore -- the reloader never returns an error; TLSConfig already loaded a pair.
+		return nil, err // codecov:ignore -- see above.
 	}
 	leaf, err := x509.ParseCertificate(pair.Certificate[0])
-	if err != nil {
-		return nil, fmt.Errorf("healthcheck: parse the served certificate: %w", err)
+	if err != nil { // codecov:ignore -- LoadX509KeyPair already parsed this leaf.
+		return nil, fmt.Errorf("healthcheck: parse the served certificate: %w", err) // codecov:ignore -- see above.
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(leaf)
