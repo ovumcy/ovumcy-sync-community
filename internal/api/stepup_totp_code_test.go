@@ -153,9 +153,13 @@ func TestRemoveDeviceRejectsAMalformedBody(t *testing.T) {
 	for _, body := range []any{
 		map[string]string{"unknown": "x"},
 		"not an object",
-		map[string]string{"code": strings.Repeat("1", 5<<10)},
 	} {
 		resp := performJSONRequest(t, handler, http.MethodDelete, "/sync/devices/device-plain111", body, token, http.StatusBadRequest)
 		expectErrorKey(t, resp.Body.Bytes(), "invalid_json")
 	}
+
+	// A body over the route's 4 KiB cap is refused as too large, not as malformed.
+	resp := performJSONRequest(t, handler, http.MethodDelete, "/sync/devices/device-plain111",
+		map[string]string{"code": strings.Repeat("1", 5<<10)}, token, http.StatusRequestEntityTooLarge)
+	expectErrorKey(t, resp.Body.Bytes(), "payload_too_large")
 }
