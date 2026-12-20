@@ -31,7 +31,8 @@ var ErrStaleEntitlementSignal = errors.New("stale_entitlement_signal")
 var ErrManagedAccountNotFound = errors.New("managed_account_not_found")
 
 // ErrRecoveryKeyConflict: a bridge re-key whose expected fingerprint is not
-// the stored package's (or no package is stored); nothing was written.
+// the stored package's, whose stored package changed between the service's
+// read and the write, or with no package stored; nothing was written.
 var ErrRecoveryKeyConflict = errors.New("recovery_key_conflict")
 
 // ErrManagedAuthorizationRevoked: the mint's authorized_at is not later than
@@ -273,9 +274,11 @@ func (s *ManagedBridgeService) RevokeManagedAccountSessionsAsOf(
 // Exactly one precondition is required; there is no unconditional replace.
 // A non-nil expectedFingerprint (normalized and checked like the package's
 // phrase_fingerprint_hex, else ErrInvalidRecoveryPackage) makes the replace
-// conditional on the stored package carrying that fingerprint: otherwise
+// conditional on the stored package carrying that fingerprint and being, in
+// every content column, the package read just before the write: otherwise
 // ErrRecoveryKeyConflict and nothing is written, unless the stored package
-// already equals the new one.
+// already equals the new one. A package stored between that read and the
+// write also answers ErrRecoveryKeyConflict; a retry reads it afresh.
 //
 // expectAbsent makes the write a first put instead: it commits only while no
 // package is stored, else ErrRecoveryKeyConflict, unless the stored package

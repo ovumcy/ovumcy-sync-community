@@ -36,11 +36,11 @@ var ErrGenerationOutOfRange = errors.New("generation_out_of_range")
 var ErrManagedAuthorizationRevoked = errors.New("managed_authorization_revoked")
 
 // ErrRecoveryKeyConflict is returned by ReplaceManagedRecoveryKeyPackageExpecting
-// when the stored package's fingerprint is not the expected one (or no package
-// is stored), and by InsertManagedRecoveryKeyPackageIfAbsent when a package is
-// stored. The check lives in the writing statement (the UPDATE's WHERE, the
-// INSERT's ON CONFLICT DO NOTHING); never pre-check via GetRecoveryKeyPackage
-// (TOCTOU).
+// when the stored package is not the expected one in every content column (or
+// no package is stored), and by InsertManagedRecoveryKeyPackageIfAbsent when a
+// package is stored. The decision lives in the writing statement (the UPDATE's
+// WHERE, the INSERT's ON CONFLICT DO NOTHING); a caller's earlier read only
+// supplies the expected value and never decides on its own (TOCTOU).
 var ErrRecoveryKeyConflict = errors.New("recovery_key_conflict")
 
 // ErrDeviceLimitReached is returned by UpsertDevice when the account is already
@@ -2728,6 +2728,9 @@ func replaceRecoveryKeyPackageAtFingerprint(
 	recoveryKeyPackage models.RecoveryKeyPackage,
 	expected models.RecoveryKeyPackage,
 ) error {
+	if expected.AccountID != recoveryKeyPackage.AccountID {
+		return fmt.Errorf("replace managed recovery key package: expected package belongs to another account")
+	}
 	args := recoveryKeyPackageArgs(recoveryKeyPackage)
 	var identical int
 	err := tx.QueryRowContext(ctx,
