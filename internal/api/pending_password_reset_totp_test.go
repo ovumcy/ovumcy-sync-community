@@ -28,7 +28,9 @@ func enrollOwnerWithRecoveryCode(t *testing.T, handler http.Handler) (token stri
 	if err != nil {
 		t.Fatalf("decode secret: %v", err)
 	}
-	step := time.Now().Unix() / security.TOTPStepSeconds
+	// The previous step, so the next unspent step is the current one: the
+	// window accepts no future step.
+	step := enrollmentTOTPStep()
 	verifyResp := performJSONRequest(t, handler, http.MethodPost, "/auth/totp/verify",
 		map[string]string{"code": security.GenerateTOTPCode(secret, step)}, token, http.StatusOK)
 	var verifyBody struct {
