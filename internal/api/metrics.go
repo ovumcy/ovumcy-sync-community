@@ -156,6 +156,11 @@ type statusCapturingResponseWriter struct {
 	wroteHeader bool
 }
 
+// Unwrap lets the audit note helpers reach the writer underneath.
+func (w *statusCapturingResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
 func (w *statusCapturingResponseWriter) WriteHeader(status int) {
 	if !w.wroteHeader {
 		w.status = status

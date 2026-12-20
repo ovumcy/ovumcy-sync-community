@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -1750,6 +1751,10 @@ type serverTestOptions struct {
 	maxSessions int
 	// hstsMaxAge, when positive, turns Strict-Transport-Security on.
 	hstsMaxAge int
+	// logger receives the security events; nil keeps the process default.
+	logger *slog.Logger
+	// logClientIP turns the client address on in the security events.
+	logClientIP bool
 }
 
 // newTestStore opens a migrated store and registers its cleanup. Tests pass
@@ -1887,6 +1892,8 @@ func newTestServerWithOptions(t *testing.T, options serverTestOptions) http.Hand
 			RegistrationDisabled: options.disableRegistration,
 			BlobSlotWait:         options.blobSlotWait,
 			HSTSMaxAge:           options.hstsMaxAge,
+			Logger:               options.logger,
+			LogClientIP:          options.logClientIP,
 		},
 	)
 }

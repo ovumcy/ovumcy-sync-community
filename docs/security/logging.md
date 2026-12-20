@@ -1,9 +1,63 @@
 # Logging
 
-The server logs with the standard library `log` package to stderr. There are no request or access
-logs and no structured logging. Every log call is in `cmd/ovumcy-sync-community/main.go`,
-`internal/api/server.go`, `internal/db/repositories.go` or `internal/services/auth_service.go`. Related: [threat-model.md](threat-model.md),
-[data-handling.md](data-handling.md).
+The server logs to stderr as JSON, one object per line, through `log/slog`; the process default
+logger is set at startup, so the standard library `log` calls in `cmd/ovumcy-sync-community/main.go`,
+`internal/db/repositories.go` and `internal/services/auth_service.go` are written in the same shape
+(the text is the `msg` field). Each entry's `time` is RFC 3339 in UTC with an explicit zone (`Z`), and a
+JSON encoder escapes line breaks, so no value can split an entry. There are no request or access
+logs; the security events below are the only per-request entries. Related:
+[threat-model.md](threat-model.md), [data-handling.md](data-handling.md).
+
+## Security events
+
+Every authentication outcome and every refused gate writes one entry with `msg` `security_event`
+(`internal/api/auditlog.go`), after the response is complete. Fields:
+
+| Field | Content |
+| --- | --- |
+| `event` | The event type (below) |
+| `route` | The registered route pattern, for example `POST /auth/login` (`unrouted` when no route matched); never the request path, which can hold ids |
+| `result` | `success`, `failure`, `refused`, `rate_limited`, `error`, or `totp_challenge_issued` for a password check that stops at a second factor |
+| `status` | The HTTP status |
+| `error_code` | The stable error key the response carried, when it was an error |
+| `account_id` | The random account id, when the request resolved one (login, challenge, register, password-reset-request and password-reset successes, every authenticated route, and every managed-bridge route once its account id passes the bridge's own format check, lowercased as stored) |
+| `client_ip` | Only with `LOG_CLIENT_IP=true`: the address the rate limiter keys on (the socket peer, or the forwarded client behind `TRUSTED_PROXY_CIDRS`; an IPv6 client as its /64) |
+| `limiter_class` | On a 429 only: `auth`, `sync`, `session_read`, `session_issue` or `totp_budget`; the class of the limiter, never its key |
+| `error_class` | On a 500 only: the Go type of the innermost error (or `panic:<type>`), never its text |
+
+Events: `register`, `login`, `totp_challenge`, `totp_enroll_start`, `totp_enable`, `totp_disable`,
+`password_change`, `password_reset_request`, `password_reset`, `recovery_code_regenerate`,
+`account_delete`, `session_revoke` (client logout and the bridge revoke), `managed_session`,
+`managed_account_purge`, `managed_recovery_key`, `managed_premium` (each of these on success, failure
+and error); and, on any route, `step_up_failure` (a wrong current password or TOTP code on a step-up
+route), `bearer_invalid` (a 401 the session check wrote: an unknown, expired or revoked bearer),
+`bridge_token_invalid`, `metrics_token_invalid`, `rate_limited`, `host_not_allowed`,
+`origin_not_allowed`, `unauthorized` (a 401 no token check wrote, on a route not listed above: the
+account or session went away between authentication and the work) and `internal_error` (a 500 on a
+route not listed above). A token event comes from the check that refused, never from the status
+alone, so a wrong password, an invalid reset token or a wrong TOTP code is its route's own failure.
+A TOTP code is a step-up only where it confirms a sensitive change (disable, account delete, device
+removal); a wrong or replayed code at sign-in is a `totp_challenge` failure and one completing
+enrollment a `totp_enable` failure, `error_code` naming which. Successes log at INFO, refusals and failures
+at WARN, 500s at ERROR. The route table is `auditRouteEvents`; a test checks every key against the
+registered routes.
+
+The login string is never logged, with or without `LOG_CLIENT_IP`. The client address is off by
+default: it is personal data, and the account id and limiter class already say who and what. Turn it
+on when you need to tie a burst of failures to a source; the address is the limiter's bucket key, so
+it is the same value a lockout was charged to.
+
+A recovered handler panic is its own entry (`recovered_panic`) and also shows as an `internal_error`
+or route event with `error_class` `panic:<type>`.
+
+### Destination, time and access
+
+- The destination is stderr; the process does not write files or ship logs. Your container runtime or
+  service manager owns the stream.
+- Timestamps are the server's clock in UTC. Keep the host clock synchronized (NTP or the platform's
+  time service): without it, entries cannot be ordered against a reverse proxy's log or another host's.
+- These entries show who tried what and when, by account id and route. Restrict read access to the
+  log stream to the operator, and apply the retention below.
 
 ## What is logged
 
@@ -17,15 +71,17 @@ logs and no structured logging. Every log call is in `cmd/ovumcy-sync-community/
 | Shutdown | A notice when in-flight requests were not drained in time, with the error | `main.go` |
 | WAL checkpoint after account erase | The error's type, or a notice that a concurrent connection blocked the checkpoint | `Store.CheckpointAfterErase`, `internal/db/repositories.go` |
 | Session touch failure | The error's type, never its text | `internal/services/auth_service.go` |
-| Recovered handler panic | Method, path, panic type and length, stack trace | `serveWithPanicRecovery`, `internal/api/server.go` |
+| Security event | See [Security events](#security-events) | `logSecurityEvent`, `internal/api/auditlog.go` |
+| Background sweep pass that panicked | The sweep name, the panic's type, the stack; the loop runs its next pass | `recoverSweepPanic`, `main.go` |
+| Recovered handler panic | Method, route pattern (never the path), panic type and length, stack trace (a field of one JSON entry) | `serveWithPanicRecovery`, `internal/api/server.go` |
 
 Account ids are random identifiers, not logins. Sweep entries report counts and ids, never row
 contents.
 
 ## Request-value sanitizer
 
-The only request-derived values that reach a log call are the HTTP method and URL path in the panic
-line, and both pass through `sanitizeLogValue` (`internal/api/server.go`). It removes:
+The only request-derived value that reaches a log call is the HTTP method in the panic entry (the
+entry names the route pattern, never the URL path), and it passes through `sanitizeLogValue` (`internal/api/server.go`). It removes:
 
 - C0 control characters below 0x20, which includes CR and LF, and DEL (0x7F);
 - the C1 range 0x80-0x9F, because a percent-decoded path can carry U+009B, a single-character CSI
@@ -44,8 +100,7 @@ A handler panic is converted to a 500 `internal_error` response when the respons
 (`recoveryWriter`), and one entry is logged:
 
 ```
-recovered panic serving <METHOD> <PATH>: panic_type=<Go type> panic_len=<n>
-<stack trace>
+{"time":"...Z","level":"ERROR","msg":"recovered_panic","method":"<METHOD>","route":"<route pattern>","panic_type":"<Go type>","panic_len":<n>,"stack":"<stack trace>"}
 ```
 
 The panic value itself is never rendered, only its dynamic type and the length of its rendering,
@@ -62,7 +117,10 @@ are never included.
 - TOTP secrets, TOTP codes and challenge ids;
 - `FIELD_ENCRYPTION_KEY`, `MANAGED_BRIDGE_TOKEN`, `METRICS_BEARER_TOKEN`;
 - blob contents or recovery-key package fields;
-- client IP addresses, user agents, request bodies and query strings.
+- client IP addresses, unless `LOG_CLIENT_IP=true` adds one to a security event; user agents,
+  request bodies and query strings, always;
+- rate-limit keys (they embed addresses and logins): a 429 logs the limiter's class only;
+- error text on a 500: only the error's Go type.
 
 Errors from services are logged only in the sweep paths; they wrap store and driver errors, which
 carry SQL or driver text but not request fields. Treat that as a property to re-check when adding a

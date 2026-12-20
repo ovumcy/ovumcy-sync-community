@@ -65,7 +65,7 @@ func TestInstrumentCountsAPanickingHandlerAs500(t *testing.T) {
 	})))
 
 	recorder := httptest.NewRecorder()
-	serveWithPanicRecovery(recorder, httptest.NewRequest(http.MethodGet, "/boom", nil), mux)
+	serveWithPanicRecovery(discardLogger(), recorder, httptest.NewRequest(http.MethodGet, "/boom", nil), mux)
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("expected the recovery 500, got %d", recorder.Code)
 	}

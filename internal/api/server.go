@@ -11,7 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"math"
 	"mime"
 	"net"
@@ -56,6 +56,8 @@ type Server struct {
 	blobBusyRetryAfter  int64
 	readinessCheck      func(context.Context) error
 	hstsValue           string
+	logger              *slog.Logger
+	logClientIP         bool
 	mux                 *http.ServeMux
 }
 
@@ -83,6 +85,12 @@ type ServerOptions struct {
 	// HSTSMaxAge, in seconds, adds Strict-Transport-Security to every response;
 	// zero sends none. Config refuses it unless TLS is served or stated upstream.
 	HSTSMaxAge int
+	// Logger receives the security event entries and the recovered-panic
+	// entry; nil means the process default logger.
+	Logger *slog.Logger
+	// LogClientIP adds the client address, as the rate limiter resolves it, to
+	// each security event entry. Off by default.
+	LogClientIP bool
 }
 
 func NewServer(
@@ -136,6 +144,8 @@ func NewServer(
 		blobSlotWait:        cmp.Or(options.BlobSlotWait, defaultBlobSlotWait),
 		blobBusyRetryAfter:  blobTransferBusyRetryAfter(syncCount, syncWindow),
 		readinessCheck:      options.ReadinessCheck,
+		logger:              cmp.Or(options.Logger, slog.Default()),
+		logClientIP:         options.LogClientIP,
 		mux:                 http.NewServeMux(),
 	}
 	// Wire the domain-level TOTP metrics observer onto the service. The
@@ -223,7 +233,13 @@ func (s *Server) handleRoute(pattern string, metricsRoute string, handler http.H
 	s.mux.Handle(pattern, handler)
 }
 
-func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+func (s *Server) ServeHTTP(rawWriter http.ResponseWriter, request *http.Request) {
+	audit := &auditWriter{ResponseWriter: rawWriter}
+	var writer http.ResponseWriter = audit
+	// request is reassigned below; the entry reads the final value, which
+	// carries the matched route pattern.
+	defer func() { s.logSecurityEvent(audit, request) }()
+
 	writer.Header().Set("Cache-Control", "no-store")
 	writer.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 	writer.Header().Set("Permissions-Policy", "accelerometer=(), camera=(), geolocation=(), microphone=(), payment=(), usb=()")
@@ -283,7 +299,7 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	request = request.WithContext(services.WithClientKey(request.Context(), s.clientIPForRateLimit(request)))
-	serveWithPanicRecovery(writer, request, s.mux)
+	serveWithPanicRecovery(s.logger, writer, request, s.mux)
 }
 
 // hostAllowed reports a Host the server answers for. With no allowlist every
@@ -402,26 +418,38 @@ func (w *recoveryWriter) Write(b []byte) (int, error) {
 	return w.ResponseWriter.Write(b)
 }
 
+// Unwrap lets the audit note helpers reach the writer underneath.
+func (w *recoveryWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
 // serveWithPanicRecovery runs next and converts a handler panic into a clean
 // 500 instead of net/http's default (which drops the connection and logs an
 // unbounded stack trace to stderr). The recovery log line is deliberately
-// secret-free — method, path, the panic value's shape, and the stack, never
-// the body, headers, query, or the panic value itself — so it stays inside
+// secret-free — method, route pattern, the panic value's shape, and the
+// stack, never the path, body, headers, query, or the panic value itself — so
+// it stays inside
 // the zero-knowledge no-secret-in-logs contract.
-func serveWithPanicRecovery(writer http.ResponseWriter, request *http.Request, next http.Handler) {
+func serveWithPanicRecovery(logger *slog.Logger, writer http.ResponseWriter, request *http.Request, next http.Handler) {
 	rw := &recoveryWriter{ResponseWriter: writer}
 	defer func() {
 		if rec := recover(); rec != nil {
-			// The stack is the multi-line tail of the entry on purpose: it is
-			// built from the binary's own symbol table and argument words, so
-			// it carries no request-derived text and needs no sanitizing.
-			log.Printf(
-				"recovered panic serving %s %s: %s\n%s",
-				sanitizeLogValue(request.Method),
-				sanitizeLogValue(request.URL.Path),
-				panicValueSummary(rec),
-				debug.Stack(),
+			// One JSON entry: the stack is a field, its line breaks escaped.
+			// It is built from the binary's own symbol table and argument
+			// words, so it carries no request-derived text and needs no
+			// sanitizing.
+			logger.LogAttrs(request.Context(), slog.LevelError, "recovered_panic",
+				slog.String("method", sanitizeLogValue(request.Method)),
+				// The registered route pattern, never the request path: a path
+				// is caller-chosen text and can hold account or device ids.
+				slog.String("route", routeKey(request.Pattern)),
+				slog.String("panic_type", fmt.Sprintf("%T", rec)),
+				slog.Int("panic_len", len(fmt.Sprintf("%v", rec))),
+				slog.String("stack", string(debug.Stack())),
 			)
+			if audit := auditOf(rw); audit != nil {
+				audit.state.errorClass = fmt.Sprintf("panic:%T", rec)
+			}
 			if !rw.wrote {
 				writeError(rw, http.StatusInternalServerError, "internal_error")
 			}
@@ -520,6 +548,7 @@ func (s *Server) handleMetrics(writer http.ResponseWriter, request *http.Request
 		presented := sha256.Sum256([]byte(token))
 		configured := sha256.Sum256([]byte(s.metricsBearerToken))
 		if token == "" || subtle.ConstantTimeCompare(presented[:], configured[:]) != 1 {
+			noteAuditGateRefused(writer, auditGateMetrics)
 			writeError(writer, http.StatusUnauthorized, "unauthorized")
 			return
 		}
@@ -573,11 +602,12 @@ func (s *Server) handleRegister(writer http.ResponseWriter, request *http.Reques
 			keepFailureSlot = true
 			writeError(writer, http.StatusBadRequest, "registration_failed")
 		default:
-			writeError(writer, http.StatusInternalServerError, "internal_error")
+			internalError(writer, err)
 		}
 		return
 	}
 
+	noteAuditAccount(writer, result.AccountID)
 	writeJSON(writer, http.StatusCreated, result)
 }
 
@@ -656,11 +686,15 @@ func (s *Server) handleLogin(writer http.ResponseWriter, request *http.Request) 
 			// password-only session. Mirrors the 503 the TOTP endpoints return.
 			writeError(writer, http.StatusServiceUnavailable, "totp_not_configured")
 		default:
-			writeError(writer, http.StatusInternalServerError, "internal_error")
+			internalError(writer, err)
 		}
 		return
 	}
 
+	noteAuditAccount(writer, result.AccountID)
+	if result.TOTPChallenge != nil {
+		noteAuditOutcome(writer, "totp_challenge_issued")
+	}
 	writeJSON(writer, http.StatusOK, result)
 }
 
@@ -724,7 +758,7 @@ func (s *Server) handleForgotPassword(writer http.ResponseWriter, request *http.
 		case errors.Is(err, services.ErrInvalidRecoveryCredentials):
 			writeError(writer, http.StatusUnauthorized, "invalid_recovery_credentials")
 		default:
-			writeError(writer, http.StatusInternalServerError, "internal_error")
+			internalError(writer, err)
 		}
 		return
 	}
@@ -732,6 +766,7 @@ func (s *Server) handleForgotPassword(writer http.ResponseWriter, request *http.
 	// proves it is the owner: the login lockout an attacker built up against
 	// this identifier no longer stands between them and the reset login.
 	s.clearLoginIdentifier(payload.Login)
+	noteAuditAccount(writer, result.AccountID)
 
 	writeJSON(writer, http.StatusOK, result)
 }
@@ -754,10 +789,11 @@ func (s *Server) handleResetPassword(writer http.ResponseWriter, request *http.R
 		case errors.Is(err, services.ErrWeakNewPassword):
 			writeError(writer, http.StatusBadRequest, "weak_new_password")
 		default:
-			writeError(writer, http.StatusInternalServerError, "internal_error")
+			internalError(writer, err)
 		}
 		return
 	}
+	noteAuditAccount(writer, result.AccountID)
 
 	writeJSON(writer, http.StatusOK, result)
 }
@@ -924,6 +960,7 @@ func (s *Server) handleTOTPChallenge(writer http.ResponseWriter, request *http.R
 	}
 	s.authLimiter.Refund(ipSlot)
 
+	noteAuditAccount(writer, result.AccountID)
 	writeJSON(writer, http.StatusOK, result)
 }
 
@@ -935,6 +972,7 @@ func mapTOTPError(writer http.ResponseWriter, err error) {
 		// end of the spent TOTP budget's window.
 		seconds := max(int64(math.Ceil(locked.RetryAfter.Seconds())), 1)
 		writer.Header().Set("Retry-After", fmt.Sprint(seconds))
+		noteAuditLimiterClass(writer, limiterClassTOTPBudget)
 		writeError(writer, http.StatusTooManyRequests, "rate_limited")
 	case errors.Is(err, services.ErrTOTPNotConfigured):
 		writeError(writer, http.StatusServiceUnavailable, "totp_not_configured")
@@ -972,7 +1010,7 @@ func mapTOTPError(writer http.ResponseWriter, err error) {
 	case errors.Is(err, services.ErrUnauthorized):
 		writeError(writer, http.StatusUnauthorized, "unauthorized")
 	default:
-		writeError(writer, http.StatusInternalServerError, "internal_error")
+		internalError(writer, err)
 	}
 }
 
@@ -991,6 +1029,7 @@ func (s *Server) handleLogout(writer http.ResponseWriter, request *http.Request)
 
 	if err := s.auth.RevokeSession(request.Context(), bearerTokenFromRequest(request)); err != nil {
 		if errors.Is(err, services.ErrUnauthorized) {
+			noteAuditGateRefused(writer, auditGateBearer)
 			writeError(writer, http.StatusUnauthorized, "unauthorized")
 			return
 		}
@@ -998,7 +1037,7 @@ func (s *Server) handleLogout(writer http.ResponseWriter, request *http.Request)
 		// would drop the token while the session stays live server-side. Nor
 		// is it the caller's attempt to charge.
 		s.authLimiter.Refund(slot)
-		writeError(writer, http.StatusInternalServerError, "internal_error")
+		internalError(writer, err)
 		return
 	}
 	// Only a token with no session stays charged: at the credential budget a
@@ -1093,6 +1132,7 @@ func (s *Server) handleManagedSession(writer http.ResponseWriter, request *http.
 	if !decodeBridgeJSON(writer, request, &payload, 4<<10) {
 		return
 	}
+	noteAuditManagedAccount(writer, payload.AccountID)
 
 	result, err := s.managedBridge.CreateManagedSessionExpecting(request.Context(), payload.AccountID, payload.AuthorizedAt.timePtr(), payload.ExpectedPhraseFingerprintHex)
 	if err != nil {
@@ -1108,7 +1148,7 @@ func (s *Server) handleManagedSession(writer http.ResponseWriter, request *http.
 		case errors.Is(err, services.ErrManagedAuthorizationRevoked):
 			writeError(writer, http.StatusConflict, "managed_authorization_revoked")
 		default:
-			writeError(writer, http.StatusInternalServerError, "internal_error")
+			internalError(writer, err)
 		}
 		return
 	}
@@ -1124,13 +1164,14 @@ func (s *Server) handleManagedSession(writer http.ResponseWriter, request *http.
 // an already-erased account reports success, so the managed caller can retry
 // after a dropped response.
 func (s *Server) handleManagedAccountPurge(writer http.ResponseWriter, request *http.Request) {
+	noteAuditManagedAccount(writer, request.PathValue("account_id"))
 	err := s.managedBridge.PurgeManagedAccount(request.Context(), request.PathValue("account_id"))
 	if err != nil {
 		switch {
 		case errors.Is(err, services.ErrInvalidManagedAccount):
 			writeError(writer, http.StatusBadRequest, "invalid_managed_account")
 		default:
-			writeError(writer, http.StatusInternalServerError, "internal_error")
+			internalError(writer, err)
 		}
 		return
 	}
@@ -1151,6 +1192,7 @@ func (s *Server) handleManagedAccountPurge(writer http.ResponseWriter, request *
 // the same success, so a repeat is safe and nothing about a self-hosted
 // account leaks.
 func (s *Server) handleManagedAccountSessionsRevoke(writer http.ResponseWriter, request *http.Request) {
+	noteAuditManagedAccount(writer, request.PathValue("account_id"))
 	var payload managedSessionsRevokeRequest
 	decoded := readBridgeJSONBody(writer, request, &payload, 4<<10, true)
 	asOf := payload.AsOf.timePtr()
@@ -1169,7 +1211,7 @@ func (s *Server) handleManagedAccountSessionsRevoke(writer http.ResponseWriter, 
 		case errors.Is(err, services.ErrInvalidManagedInstant):
 			writeError(writer, http.StatusBadRequest, "invalid_managed_instant")
 		default:
-			writeError(writer, http.StatusInternalServerError, "internal_error")
+			internalError(writer, err)
 		}
 		return
 	}
@@ -1187,6 +1229,7 @@ func (s *Server) handleManagedAccountSessionsRevoke(writer http.ResponseWriter, 
 // (expected_phrase_fingerprint_hex or expect_absent). The answer carries a
 // status only: the package is ciphertext the caller already holds.
 func (s *Server) handleManagedAccountRecoveryKey(writer http.ResponseWriter, request *http.Request) {
+	noteAuditManagedAccount(writer, request.PathValue("account_id"))
 	var payload managedRecoveryKeyPackageRequest
 	if !decodeBridgeJSON(writer, request, &payload, 8<<10) {
 		return
@@ -1211,7 +1254,7 @@ func (s *Server) handleManagedAccountRecoveryKey(writer http.ResponseWriter, req
 		case errors.Is(err, services.ErrRecoveryKeyConflict):
 			writeError(writer, http.StatusConflict, "recovery_key_conflict")
 		default:
-			writeError(writer, http.StatusInternalServerError, "internal_error")
+			internalError(writer, err)
 		}
 		return
 	}
@@ -1233,6 +1276,7 @@ func (s *Server) handleManagedAccountRecoveryKey(writer http.ResponseWriter, req
 // boolean flag and its timestamp, so no health-adjacent content ever crosses
 // the bridge.
 func (s *Server) handleManagedAccountPremium(writer http.ResponseWriter, request *http.Request) {
+	noteAuditManagedAccount(writer, request.PathValue("account_id"))
 	var payload managedAccountPremiumRequest
 	if !decodeBridgeJSON(writer, request, &payload, 4<<10) {
 		return
@@ -1253,7 +1297,7 @@ func (s *Server) handleManagedAccountPremium(writer http.ResponseWriter, request
 		case errors.Is(err, services.ErrStaleEntitlementSignal):
 			writeError(writer, http.StatusConflict, "stale_entitlement_signal")
 		default:
-			writeError(writer, http.StatusInternalServerError, "internal_error")
+			internalError(writer, err)
 		}
 		return
 	}
@@ -1331,7 +1375,7 @@ func (s *Server) handleAttachDevice(
 		case errors.Is(err, services.ErrUnauthorized):
 			writeError(writer, http.StatusUnauthorized, "unauthorized")
 		default:
-			writeError(writer, http.StatusInternalServerError, "internal_error")
+			internalError(writer, err)
 		}
 		return
 	}
@@ -1346,7 +1390,7 @@ func (s *Server) handleListDevices(
 ) {
 	devices, err := s.sync.ListDevices(request.Context(), account.ID)
 	if err != nil {
-		writeError(writer, http.StatusInternalServerError, "internal_error")
+		internalError(writer, err)
 		return
 	}
 
@@ -1448,7 +1492,7 @@ func (s *Server) handlePutBlob(
 		case errors.Is(err, services.ErrUnauthorized):
 			writeError(writer, http.StatusUnauthorized, "unauthorized")
 		default:
-			writeError(writer, http.StatusInternalServerError, "internal_error")
+			internalError(writer, err)
 		}
 		return
 	}
@@ -1477,7 +1521,7 @@ func (s *Server) handlePutRecoveryKey(
 	// on a refusal, so a spent bucket must not stall sync.
 	unchanged, isUnchanged, err := s.sync.UnchangedRecoveryKeyPackage(request.Context(), account.ID, input)
 	if err != nil {
-		writeError(writer, http.StatusInternalServerError, "internal_error")
+		internalError(writer, err)
 		return
 	}
 	if isUnchanged {
@@ -1561,7 +1605,7 @@ func (s *Server) handlePutRekey(
 
 	_, isUnchanged, err := s.sync.UnchangedRecoveryKeyPackage(request.Context(), account.ID, input.RecoveryKey)
 	if err != nil {
-		writeError(writer, http.StatusInternalServerError, "internal_error")
+		internalError(writer, err)
 		return
 	}
 	input.KeepStoredPackage = isUnchanged
@@ -1621,7 +1665,7 @@ func (s *Server) handleGetBlob(
 		case errors.Is(err, services.ErrBlobNotFound):
 			writeError(writer, http.StatusNotFound, "blob_not_found")
 		default:
-			writeError(writer, http.StatusInternalServerError, "internal_error")
+			internalError(writer, err)
 		}
 		return
 	}
@@ -1640,7 +1684,7 @@ func (s *Server) handleGetRecoveryKey(
 		case errors.Is(err, services.ErrRecoveryPackageNotFound):
 			writeError(writer, http.StatusNotFound, "recovery_package_not_found")
 		default:
-			writeError(writer, http.StatusInternalServerError, "internal_error")
+			internalError(writer, err)
 		}
 		return
 	}
@@ -1664,15 +1708,17 @@ func (s *Server) withAuth(next func(http.ResponseWriter, *http.Request, models.A
 		account, err := s.auth.Authenticate(request.Context(), bearerTokenFromRequest(request))
 		if err != nil {
 			if errors.Is(err, services.ErrUnauthorized) {
+				noteAuditGateRefused(writer, auditGateBearer)
 				writeError(writer, http.StatusUnauthorized, "unauthorized")
 				return
 			}
 			// A store failure is not the caller's failed attempt.
 			s.sessionReadLimiter.Refund(slot)
-			writeError(writer, http.StatusInternalServerError, "internal_error")
+			internalError(writer, err)
 			return
 		}
 		s.sessionReadLimiter.Refund(slot)
+		noteAuditAccount(writer, account.ID)
 
 		status := &statusRecorder{ResponseWriter: writer}
 		next(status, request, account)
@@ -1836,6 +1882,7 @@ func (s *Server) withManagedBridge(next http.HandlerFunc) http.HandlerFunc {
 		presented := sha256.Sum256([]byte(token))
 		configured := sha256.Sum256([]byte(s.managedBridgeToken))
 		if subtle.ConstantTimeCompare(presented[:], configured[:]) != 1 || token == "" {
+			noteAuditGateRefused(writer, auditGateBridge)
 			writeError(writer, http.StatusUnauthorized, "unauthorized")
 			return
 		}
@@ -2082,6 +2129,7 @@ func reserveUnderLimiter(limiter *security.RateLimiter, writer http.ResponseWrit
 	if ok {
 		return slot, true
 	}
+	noteAuditLimiter(writer, limiter)
 
 	writeRateLimited(limiter, writer, slot)
 	return slot, false

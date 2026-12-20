@@ -116,6 +116,7 @@ go run ./cmd/ovumcy-sync-community serve
 | `SYNC_RATE_LIMIT_COUNT` | `10` | Requests per window, per route and account, on `/sync/devices`, `/sync/recovery-key`, `/sync/blob` and `/sync/rekey`. `GET /auth/session`, `GET /sync/capabilities`, and `GET /sync/devices` get 30× this, per account |
 | `SYNC_RATE_LIMIT_WINDOW` | `1m` | Sync rate-limit window |
 | `METRICS_ENABLED` | `false` | Enables `GET /metrics` |
+| `LOG_CLIENT_IP` | `false` | Adds the client address (as the rate limiter resolves it) to each security event log entry; the login is never logged |
 | `METRICS_BEARER_TOKEN` | _(unset)_ | Bearer token for `/metrics` (at least 32 bytes); required when `METRICS_ENABLED=true`, rejected otherwise |
 | `MANAGED_BRIDGE_TOKEN` | _(unset)_ | Enables the managed-bridge endpoints (leave unset for community use) |
 | `ALLOWED_ORIGINS` | _(empty)_ | Explicit CORS allowlist for browser clients; each entry exactly `scheme://host[:port]` as a browser sends it, or startup stops |

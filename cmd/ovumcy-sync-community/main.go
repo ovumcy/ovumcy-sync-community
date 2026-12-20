@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"regexp"
+	"runtime/debug"
 	"sync"
 	"syscall"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/ovumcy/ovumcy-sync-community/internal/api"
 	"github.com/ovumcy/ovumcy-sync-community/internal/config"
 	"github.com/ovumcy/ovumcy-sync-community/internal/db"
+	"github.com/ovumcy/ovumcy-sync-community/internal/logging"
 	"github.com/ovumcy/ovumcy-sync-community/internal/services"
 )
 
@@ -57,6 +60,9 @@ func (w peerAddressStripper) Write(line []byte) (int, error) {
 }
 
 func main() {
+	// One JSON entry per line with a UTC timestamp, for every log call in the
+	// process, the standard-library log package's included.
+	slog.SetDefault(logging.NewJSONLogger(os.Stderr))
 	if err := run(os.Args[1:]); err != nil {
 		log.Fatalf("%v", err)
 	}
@@ -198,6 +204,7 @@ func runServe(cfg config.Config) error {
 		totpService,
 		api.ServerOptions{
 			ManagedBridgeToken:   cfg.ManagedBridgeToken,
+			LogClientIP:          cfg.LogClientIP,
 			MetricsEnabled:       cfg.MetricsEnabled,
 			MetricsBearerToken:   cfg.MetricsBearerToken,
 			AllowedOrigins:       cfg.AllowedOrigins,
@@ -341,7 +348,11 @@ func runLapsedAccountSweepLoop(
 		case <-ctx.Done():
 			return
 		case <-next.C:
-			result, err := sweeper.Run(ctx, limit, false)
+			var result services.LapsedAccountSweepResult
+			var err error
+			recoverSweepPanic("lapsed-account sweep", func() {
+				result, err = sweeper.Run(ctx, limit, false)
+			})
 			// A run can both delete and fail partway, so report the counts
 			// before the error rather than instead of it. Account ids only —
 			// never any other field (see SECURITY.md).
@@ -366,6 +377,23 @@ func runLapsedAccountSweepLoop(
 			next.Reset(interval)
 		}
 	}
+}
+
+// recoverSweepPanic runs one sweep pass and turns a panic into a log entry, so
+// a fault in a pass cannot end the background goroutine and leave the server
+// running with retention silently stopped. The entry carries the panic's type
+// only, never its value, and the loop schedules its next pass as usual.
+func recoverSweepPanic(name string, run func()) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			slog.Error("sweep pass panicked; the loop continues",
+				"sweep", name,
+				"panic_type", fmt.Sprintf("%T", rec),
+				"stack", string(debug.Stack()),
+			)
+		}
+	}()
+	run()
 }
 
 // maxFirstSweepDelay caps how long a sweep loop waits after boot. Waiting a
@@ -419,7 +447,11 @@ func runExpiredRowsSweepLoop(
 		case <-ctx.Done():
 			return
 		case <-next.C:
-			result, err := sweeper.Run(ctx, limit)
+			var result services.ExpiredRowsSweepResult
+			var err error
+			recoverSweepPanic("expired-rows sweep", func() {
+				result, err = sweeper.Run(ctx, limit)
+			})
 			// A run can both delete and fail partway, so report the counts
 			// before the error rather than instead of it. Counts only —
 			// never row contents (see SECURITY.md).

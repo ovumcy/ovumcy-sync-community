@@ -61,6 +61,7 @@ type Config struct {
 	SyncRateLimitWindow   time.Duration
 	ManagedBridgeToken    string
 	MetricsEnabled        bool
+	LogClientIP           bool
 	MetricsBearerToken    string
 	AllowedOrigins        []string
 	AllowedHosts          []string
@@ -322,6 +323,11 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	logClientIP, err := boolFromEnv("LOG_CLIENT_IP", false)
+	if err != nil {
+		return Config{}, err
+	}
+
 	registrationEnabled, err := boolFromEnv("REGISTRATION_ENABLED", true)
 	if err != nil {
 		return Config{}, err
@@ -427,6 +433,7 @@ func Load() (Config, error) {
 		ManagedBridgeToken:         managedBridgeToken,
 		MetricsEnabled:             metricsEnabled,
 		MetricsBearerToken:         metricsBearerToken,
+		LogClientIP:                logClientIP,
 		AllowedOrigins:             csvListFromEnv("ALLOWED_ORIGINS"),
 		AllowedHosts:               allowedHosts,
 		TrustedProxyCIDRs:          csvListFromEnv("TRUSTED_PROXY_CIDRS"),

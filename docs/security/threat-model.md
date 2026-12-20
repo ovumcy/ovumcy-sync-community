@@ -123,9 +123,13 @@ the strength of the phrase and the client KDF, which are client concerns and out
   Default is no trusted proxy.
 - Residual: a client inside a trusted range can still prepend its own `X-Forwarded-For` value and
   choose its key, so trust only the proxy's address, not a network shared with clients.
-- Residual: a proxy in the trusted set can claim any client address, which defeats per-IP limiting;
-  nothing else depends on the address, since the application does not log it. A compromised
-  proxy sees all traffic, including credentials and bearer tokens, in the clear.
+- Residual: a proxy in the trusted set can claim any client address, which defeats per-IP limiting.
+  A compromised proxy sees all traffic, including credentials and bearer tokens, in the clear.
+- Residual: with `LOG_CLIENT_IP=true` the security log's `client_ip` is the same resolved address,
+  so any host inside an over-broad `TRUSTED_PROXY_CIDRS` can forge it by sending its own
+  `X-Forwarded-For`, and pin its failures on another client's address. Treat `client_ip` as
+  evidence only as far as the trusted set is limited to the proxy itself; the account id and the
+  limiter class do not depend on it.
 
 ### Managed-bridge impersonation
 
