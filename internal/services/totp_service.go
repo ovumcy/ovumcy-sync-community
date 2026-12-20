@@ -21,12 +21,12 @@ var (
 	// is spent and the secret discarded; only a new enrollment start helps.
 	ErrTOTPEnrollmentDiscarded = errors.New("totp_enrollment_discarded")
 	ErrTOTPAlreadyEnabled      = errors.New("totp_already_enabled")
-	ErrTOTPSecretEncrypt        = errors.New("totp_secret_encrypt")
-	ErrTOTPSecretDecrypt        = errors.New("totp_secret_decrypt")
-	ErrTOTPInvalidCode          = errors.New("totp_invalid_code")
-	ErrTOTPReplayed             = errors.New("totp_replayed")
-	ErrTOTPChallengeInvalid     = errors.New("totp_challenge_invalid")
-	ErrTOTPLocked               = errors.New("totp_locked")
+	ErrTOTPSecretEncrypt       = errors.New("totp_secret_encrypt")
+	ErrTOTPSecretDecrypt       = errors.New("totp_secret_decrypt")
+	ErrTOTPInvalidCode         = errors.New("totp_invalid_code")
+	ErrTOTPReplayed            = errors.New("totp_replayed")
+	ErrTOTPChallengeInvalid    = errors.New("totp_challenge_invalid")
+	ErrTOTPLocked              = errors.New("totp_locked")
 )
 
 // TOTPLockedError reports a spent TOTP budget and when it opens again.

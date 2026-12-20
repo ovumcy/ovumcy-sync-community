@@ -1323,3 +1323,21 @@ func TestDeleteManagedAccountFailsAtBeginTransactionOnClosedStore(t *testing.T) 
 		t.Fatalf("expected the begin-transaction error to surface, got %v", err)
 	}
 }
+
+// TestReplaceTOTPSecretCiphertextSurfacesExecError covers the Exec error
+// branch: a closed store fails the update, and the caller gets the wrapped
+// error with false rather than a silent success.
+func TestReplaceTOTPSecretCiphertextSurfacesExecError(t *testing.T) {
+	store, _ := newFileBackedTestStore(t)
+	if err := store.Close(); err != nil {
+		t.Fatalf("close store: %v", err)
+	}
+
+	ok, err := store.ReplaceTOTPSecretCiphertext(context.Background(), "acct-closed", "old", "new")
+	if err == nil || ok {
+		t.Fatalf("expected an exec error on a closed store, got ok=%v err=%v", ok, err)
+	}
+	if !strings.Contains(err.Error(), "replace totp secret ciphertext") {
+		t.Fatalf("expected the exec error to surface, got %v", err)
+	}
+}
