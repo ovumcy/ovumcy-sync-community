@@ -34,7 +34,10 @@ third-party surface here is exactly this repo's Go dependency graph.
 
    `go-licenses` only walks the non-test build graph, so it does not see the test-only
    `pgregory.net/rapid` dependency, and it failed to auto-classify `modernc.org/mathutil`'s
-   license text (see below) — both were confirmed manually.
+   license text (see below) — both were confirmed manually. CI's `module-hygiene` job runs
+   `go-licenses check` against an allowlist (Apache-2.0, BSD-3-Clause, MIT) on every Go change,
+   alongside `go mod tidy -diff` and `go mod verify`, so a dependency whose licence leaves that
+   list fails the build; a new licence is added here and to the allowlist together.
 3. For every module, open `LICENSE`/`LICENSE.txt`/`NOTICE` etc. directly in the local module
    cache (`go env GOMODCACHE`) and read the actual text rather than trusting a package's
    `go.mod` metadata or an SPDX guess. Regenerate by re-running step 1 against a current
