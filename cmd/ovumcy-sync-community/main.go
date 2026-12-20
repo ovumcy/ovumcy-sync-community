@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"log"
 	"net/http"
@@ -30,6 +31,9 @@ func newHTTPServer(cfg config.Config, handler http.Handler) *http.Server {
 		WriteTimeout:      cfg.HTTPWriteTimeout,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    maxHeaderBytes,
+		// A non-nil empty map keeps the TLS listener on HTTP/1.1: the body
+		// limit and blob-slot handling are only exercised there.
+		TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){},
 	}
 }
 

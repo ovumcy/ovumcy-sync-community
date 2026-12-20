@@ -123,6 +123,57 @@ func TestTLSListenerServesHTTPSAndRefusesTLS11AndPlainHTTP(t *testing.T) {
 	}
 }
 
+// dialNoSNI handshakes with the address as an IP literal, so no server name is
+// sent, and returns the leaf certificate and negotiated protocol.
+func dialNoSNI(t *testing.T, addr string, protos []string) (leaf []byte, negotiated string) {
+	t.Helper()
+	conn, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true, NextProtos: protos, MinVersion: tls.VersionTLS12}) //nolint:gosec // reads the served certificate, no trust decision
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	state := conn.ConnectionState()
+	return state.PeerCertificates[0].Raw, state.NegotiatedProtocol
+}
+
+func TestTLSListenerServesTheRenewedCertificateToAClientWithoutSNI(t *testing.T) {
+	certPath, keyPath := writeListenerCert(t)
+	addr := serveTLSForTest(t, config.Config{TLSCertFile: certPath, TLSKeyFile: keyPath})
+
+	// Renew on disk after startup: a new pair under the same paths, later mtime.
+	newCert, newKey := writeListenerCert(t)
+	later := time.Now().Add(time.Hour)
+	for from, to := range map[string]string{newCert: certPath, newKey: keyPath} {
+		data, err := os.ReadFile(from)
+		if err != nil {
+			t.Fatalf("read renewed file: %v", err)
+		}
+		if err := os.WriteFile(to, data, 0o600); err != nil {
+			t.Fatalf("write renewed file: %v", err)
+		}
+		if err := os.Chtimes(to, later, later); err != nil {
+			t.Fatalf("chtimes: %v", err)
+		}
+	}
+	want, err := tls.LoadX509KeyPair(newCert, newKey)
+	if err != nil {
+		t.Fatalf("load renewed pair: %v", err)
+	}
+	got, _ := dialNoSNI(t, addr, nil)
+	if string(got) != string(want.Certificate[0]) {
+		t.Fatal("a client sending no SNI was served the startup certificate after a renewal")
+	}
+}
+
+func TestTLSListenerDoesNotNegotiateHTTP2(t *testing.T) {
+	certPath, keyPath := writeListenerCert(t)
+	addr := serveTLSForTest(t, config.Config{TLSCertFile: certPath, TLSKeyFile: keyPath})
+	_, proto := dialNoSNI(t, addr, []string{"h2", "http/1.1"})
+	if proto != "http/1.1" {
+		t.Fatalf("negotiated protocol = %q, want http/1.1", proto)
+	}
+}
+
 func TestTLSListenerWithAClientCARequiresAClientCertificate(t *testing.T) {
 	certPath, keyPath := writeListenerCert(t)
 	cfg := config.Config{TLSCertFile: certPath, TLSKeyFile: keyPath, TLSClientCAFile: certPath}

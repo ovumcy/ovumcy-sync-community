@@ -110,7 +110,7 @@ func TestLoadReadsSecretsFromFilesAndTrimsTheTrailingNewline(t *testing.T) {
 	t.Setenv("MANAGED_BRIDGE_TOKEN_FILE", writeSecretFile(t, bridgeTokenFixture+"\n"))
 	t.Setenv("METRICS_ENABLED", "true")
 	t.Setenv("METRICS_BEARER_TOKEN_FILE", writeSecretFile(t, metricsTokenFixture+"\r\n"))
-	keyHex := "9f3c1e7a52b84d06a1c9e35f7b20d84c6e91a3f5072bd8c4e1695a3b7f02d8e4"
+	keyHex := strings.Repeat("9f3c1e7a", 8)
 	t.Setenv("FIELD_ENCRYPTION_KEY_FILE", writeSecretFile(t, keyHex+"\n"))
 
 	cfg, err := Load()
@@ -211,7 +211,7 @@ func TestTLSConfigLoadsAPairAndRequiresAClientCertWithAClientCA(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TLSConfig() error: %v", err)
 	}
-	if tlsCfg.MinVersion != tls.VersionTLS12 || len(tlsCfg.Certificates) != 1 || tlsCfg.ClientAuth != tls.NoClientCert {
+	if tlsCfg.MinVersion != tls.VersionTLS12 || len(tlsCfg.Certificates) != 0 || tlsCfg.GetCertificate == nil || tlsCfg.ClientAuth != tls.NoClientCert {
 		t.Fatalf("TLSConfig() = min %x certs %d clientAuth %v", tlsCfg.MinVersion, len(tlsCfg.Certificates), tlsCfg.ClientAuth)
 	}
 

@@ -246,7 +246,9 @@ func (c Config) TLSConfig() (*tls.Config, error) {
 		return nil, fmt.Errorf("TLS_CERT_FILE / TLS_KEY_FILE cannot be loaded as a certificate and key pair")
 	}
 	reloader := &certReloader{certFile: c.TLSCertFile, keyFile: c.TLSKeyFile, current: &pair, stamp: certFilesStamp(c.TLSCertFile, c.TLSKeyFile)}
-	cfg := &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}, GetCertificate: reloader.get}
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: reloader.get}
+	// Certificates stays empty on purpose: with a static pair set, a handshake
+	// without SNI would keep serving the startup certificate after a renewal.
 	if c.TLSClientCAFile != "" {
 		pem, err := os.ReadFile(c.TLSClientCAFile)
 		if err != nil {
