@@ -1590,7 +1590,7 @@ func (s *Store) DiscardPendingTOTPSecret(
 // totp_secret_encrypted and totp_last_used_step stay untouched: the verifying
 // code has already been consumed via ClaimTOTPStep, so the claimed step MUST
 // survive this write or the just-used enrollment code would be replayable
-// against the login challenge and disable paths within its ±1-step skew
+// against the login challenge and disable paths within its two-step
 // window (RFC 6238 §5.2).
 //
 // Sessions other than keepSessionTokenHash are deleted in the same
@@ -1711,6 +1711,35 @@ func (s *Store) ClaimTOTPStep(
 	affected, err := result.RowsAffected()
 	if err != nil {
 		return false, fmt.Errorf("claim totp step rows: %w", err) // codecov:ignore -- modernc sqlite's Result.RowsAffected cannot fail once Exec succeeded (value captured at exec time); needs a fake driver, the same deviation documented for UpsertEncryptedBlob's RowsAffected branch in fault_injection_test.go.
+	}
+	return affected == 1, nil
+}
+
+// ReplaceTOTPSecretCiphertext swaps the stored TOTP secret ciphertext for
+// newEncrypted, which must encrypt the same secret under another key, iff the
+// row still holds oldEncrypted. Only the ciphertext column changes: the claimed
+// step and the enabled state stay as they are. Returns false when the row moved
+// on (a disable, a re-enrollment or a concurrent re-encryption).
+func (s *Store) ReplaceTOTPSecretCiphertext(
+	ctx context.Context,
+	accountID string,
+	oldEncrypted string,
+	newEncrypted string,
+) (bool, error) {
+	result, err := s.db.ExecContext(
+		ctx,
+		`UPDATE accounts SET totp_secret_encrypted = ?
+		 WHERE id = ? AND totp_secret_encrypted = ? AND totp_secret_encrypted <> ''`,
+		newEncrypted,
+		accountID,
+		oldEncrypted,
+	)
+	if err != nil {
+		return false, fmt.Errorf("replace totp secret ciphertext: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("replace totp secret ciphertext rows: %w", err) // codecov:ignore -- modernc sqlite's Result.RowsAffected cannot fail once Exec succeeded; needs a fake driver, the same deviation documented for ClaimTOTPStep.
 	}
 	return affected == 1, nil
 }

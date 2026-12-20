@@ -92,9 +92,10 @@ key set, the stored TOTP secret cannot be decrypted, so that account's second fa
 verified.
 
 **Fix.** Restore the original `FIELD_ENCRYPTION_KEY` from the separate secret store it is kept in
-(never from the database backup, which must not hold it). The
-key is not rotatable in place: changing it invalidates every stored TOTP secret and forces every
-2FA-enabled owner to re-enroll. See the key-handling notes in [self-hosting.md](self-hosting.md).
+(never from the database backup, which must not hold it). To replace the key on purpose, keep the
+old value in `FIELD_ENCRYPTION_KEY_PREVIOUS` while stored secrets are re-encrypted; without it the
+change forces every 2FA-enabled owner to re-enroll. See the rotation steps in
+[self-hosting.md](self-hosting.md).
 
 ## Uploads time out or fail on slow links
 

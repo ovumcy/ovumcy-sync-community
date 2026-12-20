@@ -25,7 +25,7 @@ func enrollOwnerOverHTTP(t *testing.T, handler http.Handler) (token string, secr
 	if err != nil {
 		t.Fatalf("decode secret: %v", err)
 	}
-	step := time.Now().Unix() / security.TOTPStepSeconds
+	step := enrollmentTOTPStep()
 	performJSONRequest(t, handler, http.MethodPost, "/auth/totp/verify",
 		map[string]string{"code": security.GenerateTOTPCode(secret, step)}, token, http.StatusOK)
 	return token, secret, step + 1

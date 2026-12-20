@@ -125,6 +125,7 @@ go run ./cmd/ovumcy-sync-community serve
 | `ALLOWED_HOSTS` | _(empty: any host)_ | Host names the server answers for; any other `Host` gets 403 (DNS-rebinding guard). IP literals and `localhost` always pass. An entry that is not a bare host name (scheme, port, path, wildcard, empty label, non-ASCII) stops startup |
 | `TRUSTED_PROXY_CIDRS` | _(unset)_ | Reverse-proxy CIDRs whose forwarded client IP is trusted for rate limiting; a public range wider than an IPv4 /12 or an IPv6 /32 fails startup (private, loopback, CGNAT and link-local ranges may be as wide as the range itself) |
 | `FIELD_ENCRYPTION_KEY` | _(unset)_ | Hex key (≥32 bytes / 64 hex chars, not all zero) that enables the optional TOTP surface |
+| `FIELD_ENCRYPTION_KEY_PREVIOUS` | _(unset)_ | Comma-separated earlier keys, newest first, kept while `FIELD_ENCRYPTION_KEY` is rotated; each follows the same rules, and it needs `FIELD_ENCRYPTION_KEY` |
 | `TOTP_ISSUER` | `ovumcy-sync-community` | Issuer label embedded in `otpauth://` provisioning URIs |
 | `LAPSED_ACCOUNT_GRACE_PERIOD` | `1440h` (60d) | Retention window for a managed account after the bridge signals an entitlement lapse, before it is erased; at least `24h` |
 | `LAPSED_ACCOUNT_SWEEP_INTERVAL` | `24h` | How often the server itself purges accounts past that window. `0` disables the in-process sweep and leaves `purge-lapsed-accounts` as the only trigger |

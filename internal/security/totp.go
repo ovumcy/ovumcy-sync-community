@@ -70,7 +70,7 @@ func BuildTOTPProvisioningURI(secret []byte, issuer, accountName string) string 
 
 // GenerateTOTPCode computes the 6-digit RFC 6238 code for the given step
 // (counter value). Used by tests and the verifier; production verification
-// uses VerifyTOTPCode which walks ±1 step of clock skew.
+// uses VerifyTOTPCode which accepts the current and the previous step.
 func GenerateTOTPCode(secret []byte, step int64) string {
 	if step < 0 {
 		step = 0
@@ -92,7 +92,13 @@ func GenerateTOTPCode(secret []byte, step int64) string {
 }
 
 // VerifyTOTPCode checks whether code matches the secret at the current step
-// or ±1 step of clock skew. Returns the matching step and true on success;
+// or the previous one. The previous step covers an authenticator whose clock
+// runs slightly behind and a code typed as a step rolls over, so a code stays
+// valid for at most about 60 seconds. A future step is never accepted: that
+// keeps the window two steps wide instead of the three (about 90 seconds) a
+// symmetric skew gives. The trade-off is that a device clock running ahead of
+// the server's by more than a few seconds is refused until it is resynced.
+// Returns the matching step and true on success;
 // 0 and false on mismatch or malformed input. Each per-step comparison is
 // constant-time, so a wrong digit position leaks nothing. The loop returns at
 // the first matching step, so which step matched can show as a difference of
@@ -111,7 +117,7 @@ func VerifyTOTPCode(secret []byte, code string, nowUnixSeconds int64) (int64, bo
 	}
 
 	currentStep := nowUnixSeconds / TOTPStepSeconds
-	for _, delta := range []int64{0, -1, +1} {
+	for _, delta := range []int64{0, -1} {
 		step := currentStep + delta
 		candidate := GenerateTOTPCode(secret, step)
 		if subtle.ConstantTimeCompare([]byte(candidate), []byte(code)) == 1 {

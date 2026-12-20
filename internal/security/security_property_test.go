@@ -80,8 +80,8 @@ func TestTOTPGenerateVerifyProperty(t *testing.T) {
 	})
 }
 
-// TestTOTPSkewWindowProperty: the ±1 step skew window accepts the previous
-// step's code, and a code two steps away does not verify (barring a rare
+// TestTOTPSkewWindowProperty: the window accepts the previous step's code, and
+// a code two steps back or one step ahead does not verify (barring a rare
 // 6-digit collision with an in-window code).
 func TestTOTPSkewWindowProperty(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
@@ -94,15 +94,16 @@ func TestTOTPSkewWindowProperty(t *testing.T) {
 		if _, ok := VerifyTOTPCode(secret, GenerateTOTPCode(secret, current-1), now); !ok {
 			t.Fatalf("VerifyTOTPCode rejected a code from the previous step (skew window)")
 		}
-		far := GenerateTOTPCode(secret, current-2)
 		inWindow := map[string]bool{
 			GenerateTOTPCode(secret, current-1): true,
 			GenerateTOTPCode(secret, current):   true,
-			GenerateTOTPCode(secret, current+1): true,
 		}
-		if !inWindow[far] {
-			if _, ok := VerifyTOTPCode(secret, far, now); ok {
-				t.Fatalf("VerifyTOTPCode accepted a code two steps away")
+		for _, outside := range []int64{current - 2, current + 1} {
+			code := GenerateTOTPCode(secret, outside)
+			if !inWindow[code] {
+				if _, ok := VerifyTOTPCode(secret, code, now); ok {
+					t.Fatalf("VerifyTOTPCode accepted a code outside the window (step %d, current %d)", outside, current)
+				}
 			}
 		}
 	})

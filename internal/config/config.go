@@ -103,6 +103,12 @@ type Config struct {
 	// FIELD_ENCRYPTION_KEY must carry a hex string of at least 32 bytes
 	// (>= 64 hex chars); a key of all zero bytes stops startup.
 	FieldEncryptionKey []byte
+	// FieldEncryptionKeyPrevious lists earlier field-encryption keys, newest
+	// first, that a stored value may still be encrypted under. FIELD_ENCRYPTION_KEY_PREVIOUS
+	// carries them comma-separated, each held to the same rules as the current
+	// key. A value read under one of them is re-encrypted under the current key
+	// on the next successful TOTP verify. It needs FIELD_ENCRYPTION_KEY set.
+	FieldEncryptionKeyPrevious [][]byte
 	// TOTPIssuer is the issuer label embedded in TOTP otpauth:// provisioning
 	// URIs. It controls how authenticator apps label the account in the user's
 	// vault. Defaults to "ovumcy-sync-community" but operators with custom
@@ -409,6 +415,11 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	previousFieldKeys, err := previousFieldEncryptionKeysFromEnv("FIELD_ENCRYPTION_KEY_PREVIOUS")
+	if err != nil {
+		return Config{}, err
+	}
+
 	lapsedAccountGracePeriod, err := durationFromEnv("LAPSED_ACCOUNT_GRACE_PERIOD", 60*24*time.Hour)
 	if err != nil {
 		return Config{}, err
@@ -494,6 +505,7 @@ func Load() (Config, error) {
 		RegistrationEnabled:        registrationEnabled,
 		MaxAccounts:                maxAccounts,
 		FieldEncryptionKey:         fieldKey,
+		FieldEncryptionKeyPrevious: previousFieldKeys,
 		TOTPIssuer:                 stringFromEnv("TOTP_ISSUER", "ovumcy-sync-community"),
 		LapsedAccountGracePeriod:   lapsedAccountGracePeriod,
 		LapsedAccountSweepInterval: lapsedAccountSweepInterval,
@@ -529,7 +541,11 @@ func fieldEncryptionKeyFromEnv(name string) ([]byte, error) {
 	if raw == "" {
 		return nil, nil
 	}
-	decoded, err := hex.DecodeString(raw)
+	return decodeFieldEncryptionKey(name, raw)
+}
+
+func decodeFieldEncryptionKey(name, raw string) ([]byte, error) {
+	decoded, err := hex.DecodeString(strings.TrimSpace(raw))
 	if err != nil {
 		// The decoder's error quotes the offending character, which is a
 		// character of the key: report the shape of the problem only.
@@ -543,6 +559,32 @@ func fieldEncryptionKeyFromEnv(name string) ([]byte, error) {
 		)
 	}
 	return decoded, nil
+}
+
+// previousFieldEncryptionKeysFromEnv parses the comma-separated list of earlier
+// field-encryption keys. An empty entry (a stray comma) is refused rather than
+// skipped, so a truncated list does not silently drop a key.
+func previousFieldEncryptionKeysFromEnv(name string) ([][]byte, error) {
+	fromEnv, err := secretFromEnv(name)
+	if err != nil {
+		return nil, err
+	}
+	raw := strings.TrimSpace(fromEnv)
+	if raw == "" {
+		return nil, nil
+	}
+	var keys [][]byte
+	for _, part := range strings.Split(raw, ",") {
+		if strings.TrimSpace(part) == "" {
+			return nil, fmt.Errorf("%s must not contain an empty entry", name)
+		}
+		decoded, err := decodeFieldEncryptionKey(name, part)
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, decoded)
+	}
+	return keys, nil
 }
 
 func (c Config) Validate() error {
@@ -677,6 +719,17 @@ func (c Config) Validate() error {
 	// carries, "abab…") passes every length check and is public knowledge.
 	if len(c.FieldEncryptionKey) > 0 && hasShortPeriod(c.FieldEncryptionKey) {
 		return fmt.Errorf("FIELD_ENCRYPTION_KEY must not be a repeating pattern (an example or placeholder value); generate one with `openssl rand -hex 32`")
+	}
+	if len(c.FieldEncryptionKeyPrevious) > 0 && len(c.FieldEncryptionKey) == 0 {
+		return fmt.Errorf("FIELD_ENCRYPTION_KEY_PREVIOUS requires FIELD_ENCRYPTION_KEY to be set")
+	}
+	for _, previous := range c.FieldEncryptionKeyPrevious {
+		if allZeroBytes(previous) {
+			return fmt.Errorf("FIELD_ENCRYPTION_KEY_PREVIOUS must not contain an all-zero key")
+		}
+		if hasShortPeriod(previous) {
+			return fmt.Errorf("FIELD_ENCRYPTION_KEY_PREVIOUS must not contain a repeating pattern (an example or placeholder value)")
+		}
 	}
 
 	return nil
