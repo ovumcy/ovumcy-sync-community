@@ -87,7 +87,9 @@ func healthcheckTLSConfig(cfg config.Config) (*tls.Config, error) {
 	}
 	probe := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: true} //nolint:gosec // loopback probe of this process's own listener, see above
 	if cfg.TLSClientCAFile != "" {
-		probe.Certificates = serverTLS.Certificates
+		probe.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			return serverTLS.GetCertificate(nil)
+		}
 	}
 	return probe, nil
 }
