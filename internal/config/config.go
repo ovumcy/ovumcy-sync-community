@@ -32,6 +32,12 @@ const MinMetricsBearerTokenBytes = 32
 // the account within one sweep of the lapse signal.
 const MinLapsedAccountGracePeriod = 24 * time.Hour
 
+// MinInactiveAccountRetention is the shortest non-zero
+// INACTIVE_ACCOUNT_RETENTION accepted. The setting erases a self-hosted
+// owner's data after a quiet spell, and with no day unit in Go durations a
+// "90m" typed for "90 days" would erase every account idle for two hours.
+const MinInactiveAccountRetention = 30 * 24 * time.Hour
+
 // MaxBlobBytesCeiling is the largest MAX_BLOB_BYTES accepted (64 MiB). A
 // blob transfer peaks near 7x its size in heap and four run at once, so the
 // ceiling holds blob work near 1.75 GiB; the PUT body cap (base64 of
@@ -133,6 +139,12 @@ type Config struct {
 	// one run; a cap spreads that over runs and leaves time to react. The
 	// purge-lapsed-accounts -max-deletes flag overrides it for one CLI run.
 	LapsedAccountSweepMaxDeletes int
+	// InactiveAccountRetention, from INACTIVE_ACCOUNT_RETENTION (default 0 =
+	// off), erases a self-hosted account and every row it owns once it has
+	// not been used for this long: no sign-in, no authenticated request, no
+	// device, blob or recovery-key write. Managed accounts are never
+	// affected. When set it must be at least MinInactiveAccountRetention.
+	InactiveAccountRetention time.Duration
 	// ExpiredRowsSweepInterval, from EXPIRED_ROWS_SWEEP_INTERVAL (default
 	// 24h), paces the in-process deletion of rows whose expiry has passed —
 	// sessions, password-reset tokens, and TOTP challenges. Every read path
@@ -416,6 +428,11 @@ func Load() (Config, error) {
 		}
 	}
 
+	inactiveAccountRetention, err := durationFromEnv("INACTIVE_ACCOUNT_RETENTION", 0)
+	if err != nil {
+		return Config{}, err
+	}
+
 	expiredRowsSweepInterval, err := durationFromEnv("EXPIRED_ROWS_SWEEP_INTERVAL", 24*time.Hour)
 	if err != nil {
 		return Config{}, err
@@ -476,6 +493,7 @@ func Load() (Config, error) {
 		HTTPWriteTimeout:           httpWriteTimeout,
 
 		LapsedAccountSweepMaxDeletes: lapsedAccountSweepMaxDeletes,
+		InactiveAccountRetention:     inactiveAccountRetention,
 		AllowDevPlaceholderSecrets:   allowDevPlaceholderSecrets,
 		TLSCertFile:                  strings.TrimSpace(os.Getenv("TLS_CERT_FILE")),
 		TLSKeyFile:                   strings.TrimSpace(os.Getenv("TLS_KEY_FILE")),
@@ -635,6 +653,9 @@ func (c Config) Validate() error {
 	}
 	if c.HSTSMaxAge > 0 && !c.TLSEnabled() && !c.TLSTerminatedUpstream {
 		return fmt.Errorf("HSTS_MAX_AGE requires TLS_CERT_FILE and TLS_KEY_FILE, or TLS_TERMINATED_UPSTREAM=true")
+	}
+	if c.InactiveAccountRetention != 0 && c.InactiveAccountRetention < MinInactiveAccountRetention {
+		return fmt.Errorf("INACTIVE_ACCOUNT_RETENTION must be 0 (off) or at least %s", MinInactiveAccountRetention)
 	}
 	// A placeholder key leaves every stored TOTP secret readable by anyone
 	// holding the database.

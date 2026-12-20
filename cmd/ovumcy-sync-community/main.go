@@ -260,7 +260,15 @@ func runServe(cfg config.Config) error {
 		close(drained)
 	}()
 
-	background.Add(2)
+	background.Add(3)
+	go func() {
+		defer background.Done()
+		runInactiveAccountSweepLoop(
+			backgroundCtx,
+			services.NewInactiveAccountSweepService(store, cfg.InactiveAccountRetention),
+			inactiveAccountSweepInterval(cfg.InactiveAccountRetention),
+		)
+	}()
 	go func() {
 		defer background.Done()
 		runLapsedAccountSweepLoop(
@@ -408,6 +416,61 @@ const maxFirstSweepDelay = 10 * time.Minute
 
 func firstSweepDelay(interval time.Duration) time.Duration {
 	return min(interval, maxFirstSweepDelay)
+}
+
+// inactiveAccountSweeper is the narrow surface runInactiveAccountSweepLoop
+// needs, satisfied by *services.InactiveAccountSweepService.
+type inactiveAccountSweeper interface {
+	Run(ctx context.Context, limit int) (services.InactiveAccountSweepResult, error)
+}
+
+// inactiveAccountSweepInterval paces the inactive-account sweep: daily while
+// INACTIVE_ACCOUNT_RETENTION is set (the retention is at least 30 days, so a
+// day is well inside it), off otherwise. Unsetting the retention is the
+// rollback lever, effective on restart.
+func inactiveAccountSweepInterval(retention time.Duration) time.Duration {
+	if retention <= 0 {
+		return 0
+	}
+	return 24 * time.Hour
+}
+
+// runInactiveAccountSweepLoop erases self-hosted accounts unused for
+// INACTIVE_ACCOUNT_RETENTION, on an interval, inside the server process. Like
+// the lapsed-account loop it decides only WHEN to sweep; WHOM is the store's
+// predicate, re-checked inside each erase transaction. The first run waits
+// firstSweepDelay after boot; a non-positive interval disables the loop.
+func runInactiveAccountSweepLoop(ctx context.Context, sweeper inactiveAccountSweeper, interval time.Duration) {
+	if sweeper == nil || interval <= 0 {
+		log.Print("inactive-account sweep: off (INACTIVE_ACCOUNT_RETENTION unset)")
+		return
+	}
+
+	next := time.NewTimer(firstSweepDelay(interval))
+	defer next.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-next.C:
+			result, err := sweeper.Run(ctx, 0)
+			// Counts and account ids only — never any other field.
+			if result.Deleted > 0 {
+				log.Printf(
+					"inactive-account sweep examined %d accounts, deleted %d",
+					result.Examined, result.Deleted,
+				)
+				for _, accountID := range result.DeletedAccountIDs {
+					log.Printf("inactive-account sweep deleted account_id=%s", accountID)
+				}
+			}
+			if err != nil {
+				log.Printf("inactive-account sweep: %v", err)
+			}
+			next.Reset(interval)
+		}
+	}
 }
 
 // expiredRowsSweeper is the narrow surface runExpiredRowsSweepLoop needs,
