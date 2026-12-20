@@ -434,9 +434,10 @@ func (s *AuthService) Authenticate(ctx context.Context, sessionToken string) (mo
 		return models.Account{}, ErrUnauthorized
 	}
 
-	// last_seen_at is bookkeeping, not an authorization input: a failed write
-	// (a busy or read-only database) must not turn a valid session into a 500
-	// on every authenticated route. Only the error's type is logged.
+	// last_seen_at drives the idle bound, but a failed write (a busy or
+	// read-only database) must not turn a valid session into a 500 on every
+	// authenticated route: it only leaves the idle window where it was. Only
+	// the error's type is logged.
 	if err := s.store.TouchSession(ctx, session.ID, now); err != nil {
 		// codecov:ignore:start -- a genuine TOCTOU: a concurrent revoke
 		// between lookup and touch, same class as the

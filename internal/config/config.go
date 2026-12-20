@@ -44,6 +44,10 @@ const MaxRateLimitWindow = 24 * time.Hour
 // authenticated request ends a session.
 const DefaultSessionIdleTTL = 14 * 24 * time.Hour
 
+// MinSessionIdleTTL is the shortest non-zero SESSION_IDLE_TTL: a shorter bound
+// would end a session between a step-up's verification and its write.
+const MinSessionIdleTTL = time.Minute
+
 type Config struct {
 	BindAddr   string
 	DBPath     string
@@ -353,6 +357,9 @@ func (c Config) Validate() error {
 	}
 	if c.SessionIdleTTL < 0 {
 		return fmt.Errorf("SESSION_IDLE_TTL must not be negative (0 disables the idle bound)")
+	}
+	if c.SessionIdleTTL > 0 && c.SessionIdleTTL < MinSessionIdleTTL {
+		return fmt.Errorf("SESSION_IDLE_TTL must be 0 or at least 1m")
 	}
 	if c.SessionIdleTTL > c.SessionTTL {
 		return fmt.Errorf("SESSION_IDLE_TTL must not exceed SESSION_TTL")
