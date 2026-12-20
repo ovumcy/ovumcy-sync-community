@@ -1461,9 +1461,12 @@ paths:
 
         `expected_phrase_fingerprint_hex` makes the replace a
         compare-and-swap: it commits only while the stored package's
-        `phrase_fingerprint_hex` equals it, checked by the writing statement
-        itself; another fingerprint, or no stored package, answers
-        `409 recovery_key_conflict` and writes nothing, so a re-sent older
+        `phrase_fingerprint_hex` equals it and the stored package is
+        unchanged since the server read it for this request, checked by the
+        writing statement itself; another fingerprint, a package stored or
+        changed concurrently (even under the same fingerprint), or no stored
+        package answers `409 recovery_key_conflict` and writes nothing (re-read
+        and retry), so a re-sent older
         rotation cannot bring a retired phrase back. A body equal to the
         stored package is still the no-op 200 whatever the expectation, so a
         retry of a re-key that committed succeeds. The account check runs
@@ -1534,7 +1537,7 @@ paths:
                 notFound:
                   value: { error: managed_account_not_found }
         "409":
-          description: '`expected_phrase_fingerprint_hex` was sent and the stored package carries another fingerprint (or no package is stored), or `expect_absent` was true and a package is stored; in both cases the body is not the stored package. Nothing is written.'
+          description: '`expected_phrase_fingerprint_hex` was sent and the stored package carries another fingerprint, changed concurrently under the same fingerprint, or no package is stored, or `expect_absent` was true and a package is stored; in both cases the body is not the stored package. Nothing is written.'
           content:
             application/json:
               schema:
@@ -2842,7 +2845,7 @@ components:
           pattern: "^[a-f0-9]{16}$"
         expected_phrase_fingerprint_hex:
           type: [string, "null"]
-          description: One of this or `expect_absent` true is required (neither, 400 `invalid_recovery_package`). The `phrase_fingerprint_hex` of the package this re-key replaces, 16 hex characters (case-insensitive, normalized to lowercase). The write commits only while the stored package carries it; otherwise 409 `recovery_key_conflict` and nothing is written. A server older than this field rejects the body as `400 invalid_json` (unknown field).
+          description: One of this or `expect_absent` true is required (neither, 400 `invalid_recovery_package`). The `phrase_fingerprint_hex` of the package this re-key replaces, 16 hex characters (case-insensitive, normalized to lowercase). The write commits only while the stored package carries it and is unchanged since the server read it for this request; otherwise (including a concurrent change under the same fingerprint) 409 `recovery_key_conflict` and nothing is written. A server older than this field rejects the body as `400 invalid_json` (unknown field).
         expect_absent:
           type: [boolean, "null"]
           description: Default false (null reads as false), which is no precondition; without `expected_phrase_fingerprint_hex` the body is then refused (400 `invalid_recovery_package`). When true the write commits only while no package is stored; otherwise 409 `recovery_key_conflict` and nothing is written, unless the stored package equals the body. Excludes a non-null `expected_phrase_fingerprint_hex` (400 `invalid_recovery_package`). A server older than this field rejects the body as `400 invalid_json` (unknown field).

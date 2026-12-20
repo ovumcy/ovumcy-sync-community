@@ -115,6 +115,24 @@ func TestReplaceManagedRecoveryKeyPackageExpectingComparesTheWholePackage(t *tes
 	}
 }
 
+func TestReplaceManagedRecoveryKeyPackageExpectingRefusesAnotherAccountsExpectation(t *testing.T) {
+	ctx := context.Background()
+	store := openTestStore(t)
+	createLapseTestAccount(t, store, "managed-account", "managed")
+	createLapseTestAccount(t, store, "other-account", "managed")
+	stored := testRecoveryKeyPackage("other-account", strings.Repeat("c", 16))
+	if _, err := store.UpsertRecoveryKeyPackage(ctx, stored); err != nil {
+		t.Fatalf("seed package: %v", err)
+	}
+	next := testRecoveryKeyPackage("managed-account", strings.Repeat("d", 16))
+	if err := store.ReplaceManagedRecoveryKeyPackageExpecting(ctx, next, stored); err == nil || errors.Is(err, ErrRecoveryKeyConflict) {
+		t.Fatalf("expected a refusal of another account's expectation, got %v", err)
+	}
+	if _, err := store.GetRecoveryKeyPackage(ctx, "managed-account"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected nothing stored, got %v", err)
+	}
+}
+
 func TestReplaceManagedRecoveryKeyPackageExpectingStoreFailures(t *testing.T) {
 	ctx := context.Background()
 	expected := strings.Repeat("c", 16)
