@@ -209,6 +209,8 @@ func (s *Server) routes() {
 	s.handleRoute("GET /auth/session", "auth_session", s.withAuth(s.handleCurrentSession))
 	s.handleRoute("DELETE /auth/session", "auth_logout", http.HandlerFunc(s.handleLogout))
 	s.handleRoute("DELETE /account", "account_delete", s.withAuth(s.handleDeleteAccount))
+	s.handleRoute("GET /account/pending-reset", "account_pending_reset_get", s.withAuth(s.handleGetPendingPasswordReset))
+	s.handleRoute("DELETE /account/pending-reset", "account_pending_reset_cancel", s.withAuth(s.handleCancelPendingPasswordReset))
 	s.handleRoute("POST /managed/session", "managed_session", s.withManagedBridge(s.handleManagedSession))
 	s.handleRoute("DELETE /managed/accounts/{account_id}", "managed_account_purge", s.withManagedBridge(s.handleManagedAccountPurge))
 	s.handleRoute("POST /managed/accounts/{account_id}/premium", "managed_account_premium", s.withManagedBridge(s.handleManagedAccountPremium))
@@ -783,7 +785,12 @@ func (s *Server) handleResetPassword(writer http.ResponseWriter, request *http.R
 		return
 	}
 
-	result, err := s.auth.ResetPassword(request.Context(), payload.ResetToken, payload.NewPassword)
+	result, err := s.auth.ResetPasswordWithTOTP(
+		request.Context(),
+		payload.ResetToken,
+		payload.NewPassword,
+		payload.Code,
+	)
 	if err != nil {
 		switch {
 		case errors.Is(err, services.ErrInvalidResetToken):
@@ -791,13 +798,83 @@ func (s *Server) handleResetPassword(writer http.ResponseWriter, request *http.R
 		case errors.Is(err, services.ErrWeakNewPassword):
 			writeError(writer, http.StatusBadRequest, "weak_new_password")
 		default:
-			internalError(writer, err)
+			// The optional TOTP code: a wrong or replayed code, a spent reset
+			// budget and a missing key answer the keys every code-checking
+			// route answers.
+			mapTOTPError(writer, err)
 		}
 		return
 	}
 	noteAuditAccount(writer, result.AccountID)
 
 	writeJSON(writer, http.StatusOK, result)
+}
+
+// pendingPasswordResetView is the GET /account/pending-reset body: times
+// only, never a hash.
+type pendingPasswordResetView struct {
+	Pending     bool       `json:"pending"`
+	RequestedAt *time.Time `json:"requested_at,omitempty"`
+	EffectiveAt *time.Time `json:"effective_at,omitempty"`
+}
+
+// handleGetPendingPasswordReset reports whether a delayed recovery-code reset
+// is held for the signed-in account, and when it may take effect.
+func (s *Server) handleGetPendingPasswordReset(
+	writer http.ResponseWriter,
+	request *http.Request,
+	account models.Account,
+) {
+	if !s.allowSessionReadRequestForAccount(writer, request, account.ID) {
+		return
+	}
+	pending, found, err := s.auth.GetPendingPasswordReset(request.Context(), account.ID)
+	if err != nil {
+		writeError(writer, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	if !found {
+		writeJSON(writer, http.StatusOK, pendingPasswordResetView{})
+		return
+	}
+	writeJSON(writer, http.StatusOK, pendingPasswordResetView{
+		Pending:     true,
+		RequestedAt: &pending.RequestedAt,
+		EffectiveAt: &pending.EffectiveAt,
+	})
+}
+
+// handleCancelPendingPasswordReset cancels the held reset from any signed-in
+// session of the account, rotating the recovery code and ending every
+// session, this one included; the new code is shown once.
+func (s *Server) handleCancelPendingPasswordReset(
+	writer http.ResponseWriter,
+	request *http.Request,
+	account models.Account,
+) {
+	if !s.allowAuthRequestForAccount(writer, request, account.ID) {
+		return
+	}
+	recoveryCode, err := s.auth.CancelPendingPasswordReset(
+		request.Context(),
+		account.ID,
+		security.HashToken(bearerTokenFromRequest(request)),
+	)
+	if err != nil {
+		switch {
+		case errors.Is(err, services.ErrNoPendingPasswordReset):
+			writeError(writer, http.StatusNotFound, "no_pending_password_reset")
+		case errors.Is(err, services.ErrUnauthorized):
+			writeError(writer, http.StatusUnauthorized, "unauthorized")
+		default:
+			writeError(writer, http.StatusInternalServerError, "internal_error")
+		}
+		return
+	}
+	writeJSON(writer, http.StatusOK, map[string]string{
+		"status":        "pending_reset_cancelled",
+		"recovery_code": recoveryCode,
+	})
 }
 
 func (s *Server) handleRegenerateRecoveryCode(
@@ -1332,6 +1409,9 @@ type accountSessionView struct {
 	AccountID   string `json:"account_id"`
 	Login       string `json:"login"`
 	TOTPEnabled bool   `json:"totp_enabled"`
+	// PendingPasswordResetEffectiveAt is present only while a delayed
+	// recovery-code reset is held for the account (GET /account/pending-reset).
+	PendingPasswordResetEffectiveAt *time.Time `json:"pending_password_reset_effective_at,omitempty"`
 }
 
 func (s *Server) handleCurrentSession(
@@ -1343,11 +1423,23 @@ func (s *Server) handleCurrentSession(
 		return
 	}
 
-	writeJSON(writer, http.StatusOK, accountSessionView{
+	view := accountSessionView{
 		AccountID:   account.ID,
 		Login:       account.Login,
 		TOTPEnabled: account.TOTPEnabled,
-	})
+	}
+	// Only a TOTP-enrolled account can have a held reset.
+	if account.TOTPEnabled {
+		pending, found, err := s.auth.GetPendingPasswordReset(request.Context(), account.ID)
+		if err != nil {
+			writeError(writer, http.StatusInternalServerError, "internal_error")
+			return
+		}
+		if found {
+			view.PendingPasswordResetEffectiveAt = &pending.EffectiveAt
+		}
+	}
+	writeJSON(writer, http.StatusOK, view)
 }
 
 func (s *Server) handleAttachDevice(
@@ -2383,6 +2475,9 @@ type forgotPasswordRequest struct {
 type resetPasswordRequest struct {
 	ResetToken  string `json:"reset_token"`
 	NewPassword string `json:"new_password"`
+	// Code is a current TOTP code, optional: with it a TOTP-enrolled account
+	// resets at once and keeps TOTP; without it the reset is held.
+	Code string `json:"code"`
 }
 
 type regenerateRecoveryCodeRequest struct {

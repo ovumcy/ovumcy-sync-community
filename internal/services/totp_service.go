@@ -508,6 +508,19 @@ func (s *TOTPService) verifyAccountCode(ctx context.Context, account models.Acco
 	return err
 }
 
+// VerifyAccountCodeForReset is VerifyAccountCode for the optional code on a
+// recovery-code reset: the same check and step claim, drawn from the reset
+// budget (totpPurposeReset) instead of the step-up one.
+func (s *TOTPService) VerifyAccountCodeForReset(ctx context.Context, account models.Account, code string) error {
+	if !s.Configured() {
+		return ErrTOTPNotConfigured
+	}
+	// The keep-TOTP reset write is guarded on the enabled flag, not on the
+	// ciphertext, so a secret read under a previous key may be re-encrypted.
+	_, err := s.verifyAccountCodeForPurpose(ctx, totpPurposeReset, account, code, true)
+	return err
+}
+
 // verifyAccountCodeReserved is verifyAccountCode that, on ErrTOTPReplayed,
 // also returns the slot the verified code drew, for a caller that turns the
 // lost claim into a state refusal and refunds it. On any other outcome the
@@ -515,6 +528,10 @@ func (s *TOTPService) verifyAccountCode(ctx context.Context, account models.Acco
 // for a caller whose next write is guarded on the ciphertext it read (Disable):
 // rewriting it first would make that guard miss.
 func (s *TOTPService) verifyAccountCodeReserved(ctx context.Context, account models.Account, code string, reencrypt bool) (totpReservation, error) {
+	return s.verifyAccountCodeForPurpose(ctx, totpPurposeStepUp, account, code, reencrypt)
+}
+
+func (s *TOTPService) verifyAccountCodeForPurpose(ctx context.Context, purpose totpPurpose, account models.Account, code string, reencrypt bool) (totpReservation, error) {
 	// An absent code is a client that does not know the step-up exists, not
 	// a guess: refuse it without spending a slot of the owner's window.
 	if code == "" {
@@ -527,7 +544,7 @@ func (s *TOTPService) verifyAccountCodeReserved(ctx context.Context, account mod
 	}
 
 	now := s.now().UTC()
-	budget := s.budget(ctx, totpPurposeStepUp, account.ID)
+	budget := s.budget(ctx, purpose, account.ID)
 	reservation, err := budget.reserve(now)
 	if err != nil {
 		return totpReservation{}, err
@@ -724,7 +741,8 @@ func (s *TOTPService) VerifyChallenge(
 func (s *TOTPService) clearAccountBudgets(ctx context.Context, accountID string) {
 	signIn := s.budget(ctx, totpPurposeSignIn, accountID)
 	stepUp := s.budget(ctx, totpPurposeStepUp, accountID)
-	s.attempts.reset(signIn.client, signIn.account, stepUp.client, stepUp.account)
+	reset := s.budget(ctx, totpPurposeReset, accountID)
+	s.attempts.reset(signIn.client, signIn.account, stepUp.client, stepUp.account, reset.client, reset.account)
 }
 
 // clearCodeFailures drops the pending secret's lifetime count. It is

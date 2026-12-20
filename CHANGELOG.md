@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Breaking
 
 - **`PUT /sync/blob` requires `expected_generation`.** A body without it (or with `null`) now answers `400 invalid_blob` and writes nothing; before, the write replaced whatever was stored. Clients must always send it: the generation they last read or wrote, or `0` when they saw no blob (`0` writes only while none is stored). A stale value still answers `409 stale_generation`. `PUT /sync/rekey` already required it.
+- **A recovery-code reset no longer removes TOTP at once.** On a TOTP-enrolled account, `POST /auth/reset-password` without a current TOTP `code` now answers `200` with `reset_state: "pending"` and `effective_at`: the reset token is spent, but the password, recovery code, TOTP and sessions stay as they are for `PASSWORD_RESET_TOTP_DELAY` (default 48h, 24h to 720h). The held reset completes at the first sign-in or forgot-password after that time: it applies the new password and recovery code, clears TOTP and revokes every session. Any credential change in the meantime voids it. Clients that treated every `200` as an immediate reset must read `reset_state`. With a valid `code` the reset is immediate and keeps TOTP; a wrong or replayed code answers `401 totp_invalid_code` / `totp_replayed` and leaves the token unspent, and wrong codes draw on a reset-only TOTP budget. Accounts without TOTP reset at once as before (`reset_state: "completed"`).
+- **Migration 0017** adds `pending_password_resets`. Rolling back the image leaves the table in place, unused.
+
+### Added
+
+- `GET /account/pending-reset` reports a held reset (`pending`, `requested_at`, `effective_at`). `DELETE /account/pending-reset` cancels it from any signed-in session without re-authentication. The cancel also rotates the recovery code, returned once as `recovery_code`, and signs out every session, the caller's included. Nothing held answers `404 no_pending_password_reset`. `GET /auth/session` adds `pending_password_reset_effective_at` while a reset is held. `POST /auth/forgot-password` adds `totp_required_for_immediate_reset`.
 
 ### Security
 

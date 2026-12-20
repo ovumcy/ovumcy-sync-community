@@ -429,11 +429,26 @@ func TestResetPasswordClearsTOTPAndPendingChallenges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ForgotPassword: %v", err)
 	}
-	if _, err := authService.ResetPassword(ctx, forgot.ResetToken, "fresh secret password!"); err != nil {
+	reset, err := authService.ResetPassword(ctx, forgot.ResetToken, "fresh secret password!")
+	if err != nil {
 		t.Fatalf("ResetPassword: %v", err)
 	}
+	// Without a TOTP code the reset is held, and TOTP stands meanwhile.
+	if reset.ResetState != PasswordResetStatePending || reset.EffectiveAt == nil {
+		t.Fatalf("expected a held reset, got state %q", reset.ResetState)
+	}
+	held, err := store.FindAccountByID(ctx, registered.AccountID)
+	if err != nil || !held.TOTPEnabled {
+		t.Fatalf("expected TOTP untouched while the reset is held, err=%v", err)
+	}
+	// The delay passes: the sign-in below completes the reset first.
+	effectiveAt := *reset.EffectiveAt
+	authService.now = func() time.Time { return effectiveAt.Add(time.Minute) }
 
-	// Stored account no longer has TOTP enabled.
+	// Stored account no longer has TOTP enabled once the sign-in completed it.
+	if _, err := authService.Login(ctx, "owner@example.com", "fresh secret password!"); err != nil {
+		t.Fatalf("Login after the delay: %v", err)
+	}
 	account, err := store.FindAccountByID(ctx, registered.AccountID)
 	if err != nil {
 		t.Fatalf("FindAccountByID: %v", err)

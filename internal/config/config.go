@@ -59,6 +59,17 @@ const DefaultSessionIdleTTL = 14 * 24 * time.Hour
 // would end a session between a step-up's verification and its write.
 const MinSessionIdleTTL = time.Minute
 
+// PASSWORD_RESET_TOTP_DELAY bounds. The delay is how long a recovery-code
+// reset of a TOTP-enrolled account that presents no TOTP code is held: the
+// owner's window to cancel it from a signed-in device. The floor keeps that
+// window at a full day whatever the operator sets; the ceiling catches a unit
+// typo that would leave a locked-out owner waiting for months.
+const (
+	DefaultPasswordResetTOTPDelay = 48 * time.Hour
+	MinPasswordResetTOTPDelay     = 24 * time.Hour
+	MaxPasswordResetTOTPDelay     = 720 * time.Hour
+)
+
 type Config struct {
 	BindAddr   string
 	DBPath     string
@@ -179,6 +190,11 @@ type Config struct {
 	// by the server's fixed ReadHeaderTimeout.
 	HTTPReadTimeout  time.Duration
 	HTTPWriteTimeout time.Duration
+	// PasswordResetTOTPDelay, from PASSWORD_RESET_TOTP_DELAY (default 48h,
+	// MinPasswordResetTOTPDelay to MaxPasswordResetTOTPDelay), is how long a
+	// code-less recovery-code reset of a TOTP-enrolled account is held. Zero
+	// in a Config built in code means the default; Load never yields zero.
+	PasswordResetTOTPDelay time.Duration
 	// AllowDevPlaceholderSecrets (ALLOW_DEV_PLACEHOLDER_SECRETS, default false)
 	// admits a bearer token published in a public dev overlay, for a throwaway
 	// local stack only; startup logs a warning while it is set.
@@ -477,6 +493,11 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 
+	passwordResetTOTPDelay, err := positiveDurationFromEnv("PASSWORD_RESET_TOTP_DELAY", DefaultPasswordResetTOTPDelay)
+	if err != nil {
+		return Config{}, err
+	}
+
 	// A set ALLOWED_HOSTS that lists no host (",") would parse to nil, which
 	// the host gate reads as "no allowlist": a typo must not switch it off.
 	allowedHosts := csvListFromEnv("ALLOWED_HOSTS")
@@ -515,6 +536,7 @@ func Load() (Config, error) {
 		ExpiredRowsSweepLimit:      expiredRowsSweepLimit,
 		HTTPReadTimeout:            httpReadTimeout,
 		HTTPWriteTimeout:           httpWriteTimeout,
+		PasswordResetTOTPDelay:     passwordResetTOTPDelay,
 
 		LapsedAccountSweepMaxDeletes: lapsedAccountSweepMaxDeletes,
 		InactiveAccountRetention:     inactiveAccountRetention,
@@ -692,6 +714,10 @@ func (c Config) Validate() error {
 	// and the edge block is not something this process can verify.
 	if c.MetricsEnabled && strings.TrimSpace(c.MetricsBearerToken) == "" {
 		return fmt.Errorf("METRICS_ENABLED=true requires METRICS_BEARER_TOKEN")
+	}
+	if c.PasswordResetTOTPDelay != 0 &&
+		(c.PasswordResetTOTPDelay < MinPasswordResetTOTPDelay || c.PasswordResetTOTPDelay > MaxPasswordResetTOTPDelay) {
+		return fmt.Errorf("PASSWORD_RESET_TOTP_DELAY must be between %s and %s", MinPasswordResetTOTPDelay, MaxPasswordResetTOTPDelay)
 	}
 	if c.LapsedAccountGracePeriod < MinLapsedAccountGracePeriod {
 		return fmt.Errorf("LAPSED_ACCOUNT_GRACE_PERIOD must be at least %s", MinLapsedAccountGracePeriod)

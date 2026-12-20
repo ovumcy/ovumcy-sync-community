@@ -28,6 +28,10 @@ const (
 	totpPurposeSignIn totpPurpose = "totp.signin"
 	totpPurposeEnroll totpPurpose = "totp.enroll"
 	totpPurposeStepUp totpPurpose = "totp.stepup"
+	// totpPurposeReset meters the optional code on POST /auth/reset-password:
+	// a reset-token holder's wrong codes never close the owner's sign-in or
+	// step-up budgets, and a spent sign-in budget never closes the reset.
+	totpPurposeReset totpPurpose = "totp.reset"
 )
 
 type clientKeyContextKey struct{}
