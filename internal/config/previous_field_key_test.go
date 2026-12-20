@@ -75,6 +75,22 @@ func TestLoadRefusesABadPreviousFieldKeyWithoutEchoingIt(t *testing.T) {
 	requireRefusal(t, err, "FIELD_ENCRYPTION_KEY_PREVIOUS")
 }
 
+func TestLoadRefusesTheCurrentOrARepeatedPreviousFieldKey(t *testing.T) {
+	cases := map[string]struct{ list, key string }{
+		"current key as previous": {previousFieldKeyHex + "," + currentFieldKeyHex, currentFieldKeyHex},
+		"repeated entry":          {previousFieldKeyHex + "," + olderFieldKeyHex + "," + previousFieldKeyHex, previousFieldKeyHex},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := loadWith(t, map[string]string{
+				"FIELD_ENCRYPTION_KEY":          currentFieldKeyHex,
+				"FIELD_ENCRYPTION_KEY_PREVIOUS": tc.list,
+			})
+			requireRefusal(t, err, "FIELD_ENCRYPTION_KEY_PREVIOUS", tc.key)
+		})
+	}
+}
+
 func TestLoadRefusesPreviousFieldKeysWithoutACurrentKey(t *testing.T) {
 	_, err := loadWith(t, map[string]string{"FIELD_ENCRYPTION_KEY_PREVIOUS": previousFieldKeyHex})
 	requireRefusal(t, err, "FIELD_ENCRYPTION_KEY_PREVIOUS", previousFieldKeyHex)

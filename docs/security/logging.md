@@ -115,7 +115,7 @@ are never included.
   tokens;
 - login identifiers (the login is never passed to a log call);
 - TOTP secrets, TOTP codes and challenge ids;
-- `FIELD_ENCRYPTION_KEY`, `MANAGED_BRIDGE_TOKEN`, `METRICS_BEARER_TOKEN`;
+- `FIELD_ENCRYPTION_KEY`, `FIELD_ENCRYPTION_KEY_PREVIOUS`, `MANAGED_BRIDGE_TOKEN`, `METRICS_BEARER_TOKEN`;
 - blob contents or recovery-key package fields;
 - client IP addresses, unless `LOG_CLIENT_IP=true` adds one to a security event; user agents,
   request bodies and query strings, always;

@@ -48,8 +48,9 @@ the strength of the phrase and the client KDF, which are client concerns and out
 | Account, session, device metadata | `accounts`, `sessions`, `devices` | Linkable usage metadata |
 | Password and recovery-code hashes | `accounts.password_hash`, `accounts.recovery_code_hash` | bcrypt cost 12 |
 | Session, reset and challenge token hashes | `sessions.token_hash`, `password_reset_tokens.token_hash`, `totp_challenges.challenge_id_hash` | 32-byte random tokens, SHA-256 at rest |
-| TOTP secrets | `accounts.totp_secret_encrypted` | AES-256-GCM, key from `FIELD_ENCRYPTION_KEY` via HKDF-SHA256, AAD bound to the account id (`internal/security/field_crypto.go`, `internal/services/totp_service.go`) |
+| TOTP secrets | `accounts.totp_secret_encrypted` | AES-256-GCM, key from `FIELD_ENCRYPTION_KEY` (read also under `FIELD_ENCRYPTION_KEY_PREVIOUS` during a rotation) via HKDF-SHA256, AAD bound to the account id (`internal/security/field_crypto.go`, `internal/services/totp_service.go`) |
 | `FIELD_ENCRYPTION_KEY` | Process environment | Without it, TOTP enrollment is unavailable and an already-enrolled account fails closed at login (503 `totp_not_configured`), never falling back to password-only; loss makes stored TOTP secrets unreadable |
+| `FIELD_ENCRYPTION_KEY_PREVIOUS` | Process environment (or `_FILE`) | Earlier keys, read-only, that stored TOTP secrets may still be encrypted under during a planned rotation; the same secrecy as the current key, and unsuitable after a suspected exposure (re-wrapping does not change the TOTP seed) |
 | `MANAGED_BRIDGE_TOKEN` | Process environment | Authorizes the managed bridge routes; unset means the bridge answers 503 |
 | `METRICS_BEARER_TOKEN` | Process environment | Required bearer token for the metrics endpoint whenever `METRICS_ENABLED=true` |
 
@@ -146,7 +147,7 @@ the strength of the phrase and the client KDF, which are client concerns and out
 
 ### Secrets at rest in the runtime
 
-- Mitigation: the bridge token, the metrics token and `FIELD_ENCRYPTION_KEY` may be supplied as
+- Mitigation: the bridge token, the metrics token, `FIELD_ENCRYPTION_KEY` and `FIELD_ENCRYPTION_KEY_PREVIOUS` may be supplied as
   files (`*_FILE`, Docker or Compose secrets) so they stay out of the container environment and
   the compose file; both forms set at once is refused at startup.
 - Accepted residual: the key is used by AES-GCM in process memory, and a deployment at the strictest

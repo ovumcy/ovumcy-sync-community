@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -712,7 +713,18 @@ func (c Config) Validate() error {
 	if len(c.FieldEncryptionKeyPrevious) > 0 && len(c.FieldEncryptionKey) == 0 {
 		return fmt.Errorf("FIELD_ENCRYPTION_KEY_PREVIOUS requires FIELD_ENCRYPTION_KEY to be set")
 	}
-	for _, previous := range c.FieldEncryptionKeyPrevious {
+	for i, previous := range c.FieldEncryptionKeyPrevious {
+		// The current key listed as previous is a leftover of a rotation that
+		// never changed the key; a repeated entry is a copy-paste slip. Both
+		// are refused without echoing any key.
+		if bytes.Equal(previous, c.FieldEncryptionKey) {
+			return fmt.Errorf("FIELD_ENCRYPTION_KEY_PREVIOUS must not contain the current FIELD_ENCRYPTION_KEY")
+		}
+		for _, earlier := range c.FieldEncryptionKeyPrevious[:i] {
+			if bytes.Equal(previous, earlier) {
+				return fmt.Errorf("FIELD_ENCRYPTION_KEY_PREVIOUS must not list the same key twice")
+			}
+		}
 		if allZeroBytes(previous) {
 			return fmt.Errorf("FIELD_ENCRYPTION_KEY_PREVIOUS must not contain an all-zero key")
 		}
