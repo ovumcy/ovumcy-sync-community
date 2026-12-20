@@ -36,6 +36,17 @@ func (s *panickingLapsedSweeper) Run(context.Context, int, bool) (services.Lapse
 	return services.LapsedAccountSweepResult{}, nil
 }
 
+type panickingInactiveSweeper struct {
+	calls atomic.Int32
+}
+
+func (s *panickingInactiveSweeper) Run(context.Context, int) (services.InactiveAccountSweepResult, error) {
+	if s.calls.Add(1) == 1 {
+		panic("row text that must not be logged: leak@example.com")
+	}
+	return services.InactiveAccountSweepResult{}, nil
+}
+
 type syncedBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -65,7 +76,12 @@ func TestSweepLoopsSurviveAPanickingPass(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var done sync.WaitGroup
-	done.Add(2)
+	inactive := &panickingInactiveSweeper{}
+	done.Add(3)
+	go func() {
+		defer done.Done()
+		runInactiveAccountSweepLoop(ctx, inactive, 5*time.Millisecond)
+	}()
 	go func() {
 		defer done.Done()
 		runExpiredRowsSweepLoop(ctx, expired, 5*time.Millisecond, 10)
@@ -76,7 +92,7 @@ func TestSweepLoopsSurviveAPanickingPass(t *testing.T) {
 	}()
 
 	deadline := time.Now().Add(10 * time.Second)
-	for expired.calls.Load() < 2 || lapsed.calls.Load() < 2 {
+	for expired.calls.Load() < 2 || lapsed.calls.Load() < 2 || inactive.calls.Load() < 2 {
 		if time.Now().After(deadline) {
 			t.Fatalf("a loop stopped after a panic: expired=%d lapsed=%d", expired.calls.Load(), lapsed.calls.Load())
 		}
@@ -89,7 +105,7 @@ func TestSweepLoopsSurviveAPanickingPass(t *testing.T) {
 	if strings.Contains(logged, "leak@example.com") {
 		t.Fatalf("the panic value reached the log: %s", logged)
 	}
-	for _, name := range []string{"expired-rows sweep", "lapsed-account sweep"} {
+	for _, name := range []string{"expired-rows sweep", "lapsed-account sweep", "inactive-account sweep"} {
 		if !strings.Contains(logged, `"sweep":"`+name+`"`) || !strings.Contains(logged, `"panic_type":"string"`) {
 			t.Fatalf("missing the recovered-panic entry for %s: %s", name, logged)
 		}

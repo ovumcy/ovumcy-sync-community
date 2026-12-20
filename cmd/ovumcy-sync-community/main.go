@@ -454,7 +454,11 @@ func runInactiveAccountSweepLoop(ctx context.Context, sweeper inactiveAccountSwe
 		case <-ctx.Done():
 			return
 		case <-next.C:
-			result, err := sweeper.Run(ctx, 0)
+			var result services.InactiveAccountSweepResult
+			var err error
+			recoverSweepPanic("inactive-account sweep", func() {
+				result, err = sweeper.Run(ctx, 0)
+			})
 			if result.DormancyCredited {
 				log.Print("inactive-account sweep: no sweep ran for over 72h (or this is the first run); restarted the inactivity count of every self-hosted account, erased nothing")
 			}
