@@ -27,6 +27,7 @@ services:
       BIND_ADDR: ":8080"
       DB_PATH: "/data/ovumcy-sync-community.sqlite"
       SESSION_TTL: "${SESSION_TTL:-720h}"
+      SESSION_IDLE_TTL: "${SESSION_IDLE_TTL:-}"
       MAX_DEVICES: "${MAX_DEVICES:-5}"
       REGISTRATION_ENABLED: "${REGISTRATION_ENABLED:-}"
       MAX_BLOB_BYTES: "${MAX_BLOB_BYTES:-16777216}"

@@ -82,8 +82,8 @@ the strength of the phrase and the client KDF, which are client concerns and out
 
 ### Stolen bearer token
 
-- Mitigation: tokens are random, stored only as hashes, expire after `SESSION_TTL` (default 720 h),
-  and are revoked on logout. A password change revokes every session except the current one
+- Mitigation: tokens are random, stored only as hashes, expire after `SESSION_TTL` (default 720 h)
+  or after `SESSION_IDLE_TTL` without use (default 336 h), and are revoked on logout. A password change revokes every session except the current one
   (`DeleteSessionsForAccountExcept`). A recovery-based reset revokes sessions. Each sign-in past
   `MAX_SESSIONS_PER_ACCOUNT` revokes the account's oldest-created sessions, which bounds how many
   sessions an account accumulates; it is not a revocation lever for a stolen token, which survives

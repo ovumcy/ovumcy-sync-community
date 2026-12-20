@@ -357,7 +357,7 @@ func (s *Store) UpdateAccountRecoveryCodeHash(
 		_ = tx.Rollback()
 	}()
 
-	if err := requireLiveSession(ctx, tx, s.now(), accountID, sessionTokenHash); err != nil {
+	if err := requireLiveSession(ctx, tx, s.liveWindow(), accountID, sessionTokenHash); err != nil {
 		return err
 	}
 
@@ -436,7 +436,7 @@ func (s *Store) ChangeAccountPassword(
 	defer func() {
 		_ = tx.Rollback()
 	}()
-	now := s.now().UTC().Format(time.RFC3339Nano)
+	window := s.liveWindow()
 
 	result, err := tx.ExecContext(
 		ctx,
@@ -445,13 +445,10 @@ func (s *Store) ChangeAccountPassword(
 		     totp_last_used_step = CASE WHEN totp_enabled = 0 THEN 0 ELSE totp_last_used_step END
 		 WHERE id = ? AND password_hash = ? AND recovery_code_hash = ?
 		   AND `+liveSessionSQL,
-		newHash,
-		newRecoveryHash,
-		accountID,
-		verifiedHash,
-		verifiedRecoveryHash,
-		keepTokenHash,
-		now,
+		append(
+			[]any{newHash, newRecoveryHash, accountID, verifiedHash, verifiedRecoveryHash},
+			window.args(keepTokenHash)...,
+		)...,
 	)
 	if err != nil {
 		return fmt.Errorf("change account password: %w", err)
@@ -461,16 +458,10 @@ func (s *Store) ChangeAccountPassword(
 		return fmt.Errorf("change account password rows: %w", err) // codecov:ignore -- modernc sqlite's Result.RowsAffected cannot fail once Exec succeeded (value captured at exec time); needs a fake driver, the same deviation documented for UpsertEncryptedBlob's RowsAffected branch in fault_injection_test.go.
 	}
 	if affected == 0 {
-		var one int
-		if err := tx.QueryRowContext(
-			ctx,
-			`SELECT 1 FROM sessions WHERE account_id = ? AND token_hash = ?
-			   AND julianday(expires_at) > julianday(?)`,
-			accountID,
-			keepTokenHash,
-			now,
-		).Scan(&one); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
+		// A gone account or a session no longer live (revoked, expired or
+		// idle) is ErrNotFound; a live session means a hash moved: a conflict.
+		if err := requireLiveSession(ctx, tx, window, accountID, keepTokenHash); err != nil {
+			if errors.Is(err, ErrSessionRevoked) || errors.Is(err, ErrNotFound) {
 				return ErrNotFound
 			}
 			return fmt.Errorf("change account password session lookup: %w", err) // codecov:ignore -- the UPDATE above on these tables inside this transaction already succeeded, so a failure isolated to this SELECT needs a fake driver (same same-table-multi-step limitation as the RowsAffected/COMMIT deviations in fault_injection_test.go).
@@ -1023,13 +1014,15 @@ func insertSession(ctx context.Context, execer accountExecer, session models.Ses
 var ErrInvalidMaxSessions = errors.New("invalid_max_sessions")
 
 // trimAccountSessionsSQL keeps the minted session plus the account's ?3
-// newest unexpired others (expired or unreadable-expiry rows go first, as
-// they authenticate nothing) and deletes the rest. The minted session is
-// excluded by id, so a clock that stepped back can never make the fresh mint
-// the one revoked.
+// newest live others (expired, idle past the ?5-second idle bound, or
+// unreadable-expiry rows go first, as they authenticate nothing) and deletes
+// the rest. The minted session is excluded by id, so a clock that stepped
+// back can never make the fresh mint the one revoked.
 const trimAccountSessionsSQL = `DELETE FROM sessions WHERE rowid IN (
 	SELECT rowid FROM sessions WHERE account_id = ?1 AND id != ?2
-	ORDER BY julianday(expires_at) > julianday(?4) DESC, julianday(created_at) DESC, rowid DESC
+	ORDER BY (julianday(expires_at) > julianday(?4)
+	          AND (?5 <= 0 OR julianday(last_seen_at) + ?5 / 86400.0 > julianday(?4))) DESC,
+	         julianday(created_at) DESC, rowid DESC
 	LIMIT -1 OFFSET ?3)`
 
 // mintCappedSession runs insert (which inserts the session row or reports
@@ -1057,7 +1050,7 @@ func (s *Store) mintCappedSession(
 	if err := insert(tx); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, trimAccountSessionsSQL, session.AccountID, session.ID, maxSessions-1, session.CreatedAt.UTC().Format(time.RFC3339Nano)); err != nil {
+	if _, err := tx.ExecContext(ctx, trimAccountSessionsSQL, session.AccountID, session.ID, maxSessions-1, session.CreatedAt.UTC().Format(time.RFC3339Nano), s.sessionIdleTTL.Seconds()); err != nil {
 		return fmt.Errorf("trim account sessions: %w", err) // codecov:ignore -- the trim deletes from the table the insert just wrote in the same transaction; failing it after a successful insert needs a fake driver, the same deviation as the COMMIT branch below.
 	}
 	if err := tx.Commit(); err != nil {
@@ -1311,12 +1304,18 @@ func (s *Store) FindSessionByTokenHash(ctx context.Context, tokenHash string) (m
 	return scanSession(row)
 }
 
+// TouchSession records lastSeenAt as the session's last authenticated use.
+// A session already idle past the store's idle bound at lastSeenAt is not
+// revived: the update matches nothing and reports ErrNotFound, as for a
+// revoked session.
 func (s *Store) TouchSession(ctx context.Context, sessionID string, lastSeenAt time.Time) error {
 	result, err := s.db.ExecContext(
 		ctx,
-		`UPDATE sessions SET last_seen_at = ? WHERE id = ?`,
+		`UPDATE sessions SET last_seen_at = ?1 WHERE id = ?2
+		   AND (?3 <= 0 OR julianday(last_seen_at) + ?3 / 86400.0 > julianday(?1))`,
 		lastSeenAt.UTC().Format(time.RFC3339Nano),
 		sessionID,
+		s.sessionIdleTTL.Seconds(),
 	)
 	if err != nil {
 		return fmt.Errorf("touch session: %w", err)
@@ -1394,7 +1393,7 @@ func (s *Store) DisableTOTP(
 		_ = tx.Rollback()
 	}()
 
-	if err := requireLiveSession(ctx, tx, s.now(), accountID, sessionTokenHash); err != nil {
+	if err := requireLiveSession(ctx, tx, s.liveWindow(), accountID, sessionTokenHash); err != nil {
 		return err
 	}
 
@@ -1462,7 +1461,7 @@ func (s *Store) StorePendingTOTPSecret(
 		_ = tx.Rollback()
 	}()
 
-	state, err := readStepUpState(ctx, tx, s.now(), accountID, sessionTokenHash)
+	state, err := readStepUpState(ctx, tx, s.liveWindow(), accountID, sessionTokenHash)
 	if err != nil {
 		return err
 	}
@@ -1558,7 +1557,7 @@ func (s *Store) EnableTOTPAndRotateRecoveryCode(
 		_ = tx.Rollback()
 	}()
 
-	if err := requireLiveSession(ctx, tx, s.now(), accountID, keepSessionTokenHash); err != nil {
+	if err := requireLiveSession(ctx, tx, s.liveWindow(), accountID, keepSessionTokenHash); err != nil {
 		return err
 	}
 
@@ -2320,11 +2319,13 @@ func (s *Store) AttachDeviceForSession(
 		ctx,
 		`UPDATE sessions SET device_id = COALESCE(device_id, ?1)
 WHERE account_id = ?2 AND token_hash = ?3 AND julianday(expires_at) > julianday(?4)
+  AND (?5 <= 0 OR julianday(last_seen_at) + ?5 / 86400.0 > julianday(?4))
 RETURNING device_id`,
 		device.DeviceID,
 		device.AccountID,
 		tokenHash,
 		s.now().UTC().Format(time.RFC3339Nano),
+		s.sessionIdleTTL.Seconds(),
 	).Scan(&boundDeviceID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -2371,11 +2372,11 @@ func (s *Store) DeleteDevice(
 	}()
 
 	if verifiedTOTPEnabled {
-		if err := requireStepUpState(ctx, tx, s.now(), accountID, verifiedHash, true, sessionTokenHash); err != nil {
+		if err := requireStepUpState(ctx, tx, s.liveWindow(), accountID, verifiedHash, true, sessionTokenHash); err != nil {
 			return err
 		}
 	} else {
-		state, err := readStepUpState(ctx, tx, s.now(), accountID, sessionTokenHash)
+		state, err := readStepUpState(ctx, tx, s.liveWindow(), accountID, sessionTokenHash)
 		if err != nil {
 			return err
 		}
@@ -2483,7 +2484,7 @@ func (s *Store) UpsertEncryptedBlobExpecting(
 		_ = tx.Rollback()
 	}()
 
-	if err := requireLiveSession(ctx, tx, s.now(), blob.AccountID, sessionTokenHash); err != nil {
+	if err := requireLiveSession(ctx, tx, s.liveWindow(), blob.AccountID, sessionTokenHash); err != nil {
 		return models.EncryptedBlob{}, err
 	}
 	if err := writeEncryptedBlob(ctx, tx, generationCeiling, blob, expectedGeneration); err != nil {

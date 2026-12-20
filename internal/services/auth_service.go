@@ -396,6 +396,14 @@ func (s *AuthService) login(ctx context.Context, login string, password string, 
 	return result, err
 }
 
+// sessionIdle reports whether session has gone unused for the idle bound at
+// now; a zero bound disables it. It is the in-process twin of the idle clause
+// the store's session guards apply, with the same boundary: a session last
+// seen exactly idle ago is no longer live.
+func sessionIdle(session models.Session, idle time.Duration, now time.Time) bool {
+	return idle > 0 && !session.LastSeenAt.Add(idle).After(now)
+}
+
 // innermostError follows the %w chain so a log line can name the cause's type
 // instead of the fmt wrapper every store error carries.
 func innermostError(err error) error {
@@ -422,7 +430,7 @@ func (s *AuthService) Authenticate(ctx context.Context, sessionToken string) (mo
 	}
 
 	now := s.now().UTC()
-	if !session.ExpiresAt.After(now) {
+	if !session.ExpiresAt.After(now) || sessionIdle(session, s.store.SessionIdleTTL(), now) {
 		return models.Account{}, ErrUnauthorized
 	}
 

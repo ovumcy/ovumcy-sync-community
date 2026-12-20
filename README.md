@@ -107,6 +107,7 @@ go run ./cmd/ovumcy-sync-community serve
 | `BIND_ADDR` | `:8080` | Address the server listens on |
 | `DB_PATH` | `./data/ovumcy-sync-community.sqlite` | SQLite database file |
 | `SESSION_TTL` | `720h` | Session token lifetime |
+| `SESSION_IDLE_TTL` | `336h` (or `SESSION_TTL` when shorter) | A session with no authenticated request for this long ends before `SESSION_TTL`; `0` disables it, and it may not exceed `SESSION_TTL` |
 | `MAX_DEVICES` | `5` | Devices attachable per account |
 | `REGISTRATION_ENABLED` | `true` | Whether `POST /auth/register` creates accounts; set `false` after creating your account, and registration answers `403 registration_disabled` |
 | `MAX_BLOB_BYTES` | `16777216` | Ciphertext size cap (16 MiB) |

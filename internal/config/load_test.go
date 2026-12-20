@@ -14,6 +14,7 @@ var loadEnvVars = []string{
 	"BIND_ADDR",
 	"DB_PATH",
 	"SESSION_TTL",
+	"SESSION_IDLE_TTL",
 	"MAX_DEVICES",
 	"MAX_BLOB_BYTES",
 	"AUTH_RATE_LIMIT_COUNT",
@@ -300,6 +301,24 @@ func TestLoadSurfacesEveryValidationAndParseError(t *testing.T) {
 			wantErr: "SESSION_TTL",
 		},
 		{
+			name:    "malformed session idle ttl duration",
+			envName: "SESSION_IDLE_TTL",
+			envValu: "two-weeks",
+			wantErr: "SESSION_IDLE_TTL",
+		},
+		{
+			name:    "negative session idle ttl",
+			envName: "SESSION_IDLE_TTL",
+			envValu: "-1h",
+			wantErr: "SESSION_IDLE_TTL must not be negative",
+		},
+		{
+			name:    "session idle ttl past session ttl",
+			envName: "SESSION_IDLE_TTL",
+			envValu: "721h",
+			wantErr: "SESSION_IDLE_TTL must not exceed SESSION_TTL",
+		},
+		{
 			// A typo must stop startup, never fall back to open registration.
 			name:    "malformed registration enabled bool",
 			envName: "REGISTRATION_ENABLED",
@@ -570,5 +589,39 @@ func TestLoadRejectsMetricsWithoutBearerToken(t *testing.T) {
 	_, err := Load()
 	if err == nil || !strings.Contains(err.Error(), "METRICS_ENABLED=true requires METRICS_BEARER_TOKEN") {
 		t.Fatalf("expected Load to refuse an unauthenticated /metrics, got %v", err)
+	}
+}
+
+// TestLoadSessionIdleTTL pins SESSION_IDLE_TTL: two weeks by default, never
+// past a shortened SESSION_TTL by default (a deployment that only lowered
+// SESSION_TTL keeps starting), an explicit value as given, and 0 as the
+// documented switch that disables the idle bound.
+func TestLoadSessionIdleTTL(t *testing.T) {
+	tests := []struct {
+		name       string
+		sessionTTL string
+		idleTTL    string
+		want       time.Duration
+	}{
+		{name: "default", want: 336 * time.Hour},
+		{name: "default capped by a shorter session ttl", sessionTTL: "48h", want: 48 * time.Hour},
+		{name: "explicit", idleTTL: "24h", want: 24 * time.Hour},
+		{name: "equal to session ttl", sessionTTL: "72h", idleTTL: "72h", want: 72 * time.Hour},
+		{name: "zero disables", idleTTL: "0", want: 0},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			clearLoadEnv(t)
+			t.Setenv("SESSION_TTL", test.sessionTTL)
+			t.Setenv("SESSION_IDLE_TTL", test.idleTTL)
+
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.SessionIdleTTL != test.want {
+				t.Fatalf("SessionIdleTTL = %s, want %s", cfg.SessionIdleTTL, test.want)
+			}
+		})
 	}
 }
