@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ovumcy/ovumcy-sync-community/internal/config"
 )
 
 // blockedDBPath returns a DB_PATH whose parent directory can never be
@@ -113,6 +115,25 @@ func TestRunRejectsUnknownCommandMentionsPurgeLapsedAccounts(t *testing.T) {
 	err := run([]string{"unknown"})
 	if err == nil || !strings.Contains(err.Error(), "purge-lapsed-accounts") {
 		t.Fatalf("expected the unknown-command error to mention purge-lapsed-accounts, got %v", err)
+	}
+}
+
+func TestServerErrorLogDropsThePeerAddress(t *testing.T) {
+	var out strings.Builder
+	logger := newHTTPServer(config.Config{}, nil).ErrorLog
+	logger.SetOutput(peerAddressStripper{&out})
+	logger.SetFlags(0)
+	logger.Printf("http: TLS handshake error from 198.51.100.7:52114: tls: client didn't provide a certificate")
+	logger.Printf("http: TLS handshake error from [2001:db8::1]:443: EOF")
+	logger.Printf("http: panic serving 198.51.100.7:52114: boom")
+	got := out.String()
+	for _, address := range []string{"198.51.100.7", "2001:db8::1"} {
+		if strings.Contains(got, address) {
+			t.Fatalf("server error log carries a peer address: %q", got)
+		}
+	}
+	if strings.Count(got, "<peer>") != 3 || !strings.Contains(got, "client didn't provide a certificate") {
+		t.Fatalf("server error log lost its content: %q", got)
 	}
 }
 

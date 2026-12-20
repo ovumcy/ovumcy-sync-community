@@ -216,6 +216,9 @@ func certFilesStamp(certFile, keyFile string) string {
 	for _, path := range []string{certFile, keyFile} {
 		if info, err := os.Stat(path); err == nil {
 			fmt.Fprintf(&stamp, "%d:%d;", info.ModTime().UnixNano(), info.Size())
+		} else {
+			// Never empty, so a vanished pair differs from failedStamp's zero value.
+			stamp.WriteString("missing;")
 		}
 	}
 	return stamp.String()
@@ -347,7 +350,7 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	hstsMaxAge, err := intFromEnv("HSTS_MAX_AGE", 0)
+	hstsMaxAge, err := nonNegativeIntFromEnv("HSTS_MAX_AGE", 0)
 	if err != nil {
 		return Config{}, err
 	}

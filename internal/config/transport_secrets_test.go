@@ -346,4 +346,28 @@ func TestTLSCertificateReloadFailureIsLoggedOncePerRenewal(t *testing.T) {
 	if strings.Contains(logged.String(), dir) {
 		t.Fatal("the log line carries the file path")
 	}
+
+	// Both files gone (an unmounted secret volume) is a change too.
+	logged.Reset()
+	for _, path := range []string{certPath, keyPath} {
+		if err := os.Remove(path); err != nil {
+			t.Fatalf("remove: %v", err)
+		}
+	}
+	reloader = &certReloader{certFile: certPath, keyFile: keyPath, current: &pair, stamp: "stale"}
+	if got, _ := reloader.get(nil); got != &pair {
+		t.Fatal("vanished files replaced the served certificate")
+	}
+	if !strings.Contains(logged.String(), "cannot be loaded") {
+		t.Fatal("a vanished certificate pair was not logged")
+	}
+}
+
+func TestLoadAcceptsAnExplicitZeroHSTSMaxAge(t *testing.T) {
+	clearLoadEnv(t)
+	t.Setenv("HSTS_MAX_AGE", "0")
+	cfg, err := Load()
+	if err != nil || cfg.HSTSMaxAge != 0 {
+		t.Fatalf("Load() = %d, %v; want 0 (no header) and no error", cfg.HSTSMaxAge, err)
+	}
 }
