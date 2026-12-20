@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	gosync "sync"
 	"testing"
 	"time"
@@ -124,5 +125,24 @@ func TestConcurrentCreateAccountNeverExceedsMaxAccounts(t *testing.T) {
 	}
 	if created != maxAccounts || countAccounts(t, store) != maxAccounts {
 		t.Fatalf("created %d, stored %d, want exactly %d", created, countAccounts(t, store), maxAccounts)
+	}
+}
+
+// A store fault under the cap surfaces as a wrapped insert error: neither a
+// conflict nor a limit refusal.
+func TestCreateAccountWithSessionCappedSurfacesAnInsertFault(t *testing.T) {
+	store, dbPath := newFileBackedTestStore(t)
+	dropTable(t, dbPath, "accounts")
+
+	account, session := capAccount("self-fault", "self_hosted")
+	err := store.CreateAccountWithSessionCapped(context.Background(), account, session, 2)
+	if err == nil {
+		t.Fatal("an insert into a missing accounts table succeeded")
+	}
+	if errors.Is(err, ErrConflict) || errors.Is(err, ErrAccountLimit) {
+		t.Fatalf("a store fault was reported as a domain refusal: %v", err)
+	}
+	if !strings.Contains(err.Error(), "insert account") {
+		t.Fatalf("err = %v, want the insert account wrapper", err)
 	}
 }
