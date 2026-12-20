@@ -62,6 +62,10 @@ services:
       TLS_CLIENT_CA_FILE: "${TLS_CLIENT_CA_FILE:-}"
       TLS_TERMINATED_UPSTREAM: "${TLS_TERMINATED_UPSTREAM:-}"
       HSTS_MAX_AGE: "${HSTS_MAX_AGE:-}"
+      # The Go runtime's soft memory ceiling: the collector works harder near
+      # it instead of letting the heap double past mem_limit below. Keep it
+      # about 80% of SYNC_MEM_LIMIT.
+      GOMEMLIMIT: "${SYNC_GOMEMLIMIT:-2GiB}"
     ports:
       - "127.0.0.1:8080:8080"
     volumes:
@@ -76,13 +80,15 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     # Container-level ceilings, so a runaway or abused process cannot take the
-    # whole host. 1g covers the roughly 450 MiB of blob work the default
-    # MAX_BLOB_BYTES allows (28x it, see docs/self-hosting.md) with headroom
-    # for the process itself; raise SYNC_MEM_LIMIT together with MAX_BLOB_BYTES.
-    # The /tmp tmpfs above counts against the memory limit. Override each from
-    # the shell or the `.env` file next to this file.
-    mem_limit: "${SYNC_MEM_LIMIT:-1g}"
-    cpus: "${SYNC_CPUS:-2}"
+    # whole host. 2560m covers blob work (28x MAX_BLOB_BYTES, see
+    # docs/self-hosting.md) up to the 64 MiB ceiling plus the process itself,
+    # so no accepted MAX_BLOB_BYTES is OOM-killed; a small host lowers it with
+    # MAX_BLOB_BYTES. The /tmp tmpfs above counts against the memory limit.
+    # cpus defaults to 1, a value every host accepts (Docker refuses a cpus
+    # above the host's CPU count); raise SYNC_CPUS on a larger host. Override
+    # each from the shell or the `.env` file next to this file.
+    mem_limit: "${SYNC_MEM_LIMIT:-2560m}"
+    cpus: "${SYNC_CPUS:-1}"
     pids_limit: ${SYNC_PIDS_LIMIT:-256}
     # Longer than the server's 10 s request drain plus the sweep loops' stop,
     # so SIGKILL never lands mid-shutdown (Docker's default grace is 10 s).
