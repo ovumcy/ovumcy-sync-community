@@ -74,7 +74,7 @@ Leave the plain variable empty (as the base compose does) when using the `_FILE`
 
 - **Bridge and metrics tokens:** rotate at least every 90 days, and at once when a host, backup or operator account that could read them is lost. Generate a new value, update the server and its one caller (the managed service, or your scraper), and restart; the old value stops working at the restart.
 - **TLS listener certificate:** a renewed `TLS_CERT_FILE` / `TLS_KEY_FILE` pair is picked up without a restart (checked at most once a minute). `TLS_CLIENT_CA_FILE` is read only at startup: after changing the client CA, restart the server.
-- **`FIELD_ENCRYPTION_KEY`:** a planned rotation re-encrypts stored TOTP secrets under the new key without re-enrolling, through `FIELD_ENCRYPTION_KEY_PREVIOUS` (see "Operational Notes" under Two-Factor Authentication). After a suspected exposure of the key, do not use that path: drop the old key entirely, set no `FIELD_ENCRYPTION_KEY_PREVIOUS`, and every 2FA-enabled owner re-enrolls. Keep the key in your backups next to the database.
+- **`FIELD_ENCRYPTION_KEY`:** a planned rotation re-encrypts stored TOTP secrets under the new key without re-enrolling, through `FIELD_ENCRYPTION_KEY_PREVIOUS` (see "Operational Notes" under Two-Factor Authentication). After a suspected exposure of the key, do not use that path: drop the old key entirely, set no `FIELD_ENCRYPTION_KEY_PREVIOUS`, and every 2FA-enabled owner re-enrolls. Keep the key in a separate secret store, never in the database backup.
 
 ## TLS Is Required For The Mobile App
 
