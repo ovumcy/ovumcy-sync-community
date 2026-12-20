@@ -669,7 +669,7 @@ func (s *Server) handleLogin(writer http.ResponseWriter, request *http.Request) 
 		deviceID = payload.DeviceID
 	}
 
-	result, err := s.auth.LoginFromDevice(request.Context(), payload.Login, payload.Password, deviceID)
+	result, err := s.auth.LoginFromDevice(withPendingResetAudit(writer, request),payload.Login, payload.Password, deviceID)
 	if err == nil {
 		s.authLimiter.Refund(ipSlot)
 		if result.TOTPChallenge == nil {
@@ -756,7 +756,7 @@ func (s *Server) handleForgotPassword(writer http.ResponseWriter, request *http.
 		return
 	}
 
-	result, err := s.auth.ForgotPassword(request.Context(), payload.Login, payload.RecoveryCode)
+	result, err := s.auth.ForgotPassword(withPendingResetAudit(writer, request),payload.Login, payload.RecoveryCode)
 	if err != nil {
 		switch {
 		case errors.Is(err, services.ErrInvalidRecoveryCredentials):
@@ -792,6 +792,7 @@ func (s *Server) handleResetPassword(writer http.ResponseWriter, request *http.R
 		payload.Code,
 	)
 	if err != nil {
+		noteAuditAccount(writer, result.AccountID)
 		switch {
 		case errors.Is(err, services.ErrInvalidResetToken):
 			writeError(writer, http.StatusUnauthorized, "invalid_reset_token")
@@ -806,6 +807,9 @@ func (s *Server) handleResetPassword(writer http.ResponseWriter, request *http.R
 		return
 	}
 	noteAuditAccount(writer, result.AccountID)
+	if result.ResetState == services.PasswordResetStatePending {
+		noteAuditOutcome(writer, "reset_pending")
+	}
 
 	writeJSON(writer, http.StatusOK, result)
 }
@@ -852,26 +856,37 @@ func (s *Server) handleCancelPendingPasswordReset(
 	request *http.Request,
 	account models.Account,
 ) {
-	if !s.allowAuthRequestForAccount(writer, request, account.ID) {
+	// The cancel is the owner's one defence against a held reset, so both of
+	// its gates are keyed per session: a stolen bearer of the same account
+	// spends only its own budget and cannot keep the owner's cancel at 429
+	// until the hold applies. A wrong password still draws on the account's
+	// shared step-up bucket, without that bucket gating the cancel.
+	stepUp := stepUpFromRequest(request, "")
+	sessionKey := account.ID + ":" + stepUp.SessionTokenHash
+	if !allowUnderLimiter(s.authLimiter, writer, request.URL.Path+":"+sessionKey) {
 		return
 	}
 	// The cancel returns a fresh recovery code, so it is a step-up route:
-	// the same body and budget as recovery-code regeneration.
+	// the same body as recovery-code regeneration.
 	var payload regenerateRecoveryCodeRequest
 	if !decodeJSON(writer, request, &payload, 4<<10) {
 		return
 	}
-	stepUpSlot, ok := s.allowStepUpAttempt(writer, account.ID)
+	stepUpSlot, ok := reserveUnderLimiter(s.authLimiter, writer, stepUpFailureKey(sessionKey))
 	if !ok {
 		return
 	}
+	stepUp.CurrentPassword = payload.CurrentPassword
 	recoveryCode, err := s.auth.CancelPendingPasswordReset(
 		request.Context(),
 		account.ID,
-		stepUpFromRequest(request, payload.CurrentPassword),
+		stepUp,
 		payload.Code,
 	)
 	s.settleStepUpAttempt(stepUpSlot, err)
+	if errors.Is(err, services.ErrInvalidCurrentPassword) {
+		_, _ = s.authLimiter.Reserve(stepUpFailureKey(account.ID))
+	}
 	if err != nil {
 		if errors.Is(err, services.ErrNoPendingPasswordReset) {
 			writeError(writer, http.StatusNotFound, "no_pending_password_reset")

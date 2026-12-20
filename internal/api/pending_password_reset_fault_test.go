@@ -33,23 +33,53 @@ func TestPendingPasswordResetReadsAnswerInternalErrorOnAStoreFailure(t *testing.
 	}
 }
 
-// The cancel spends the shared wrong-password budget of the step-up routes: once
-// other step-up routes have used it up, the cancel is throttled before it
-// reads a password, and the held reset stays.
-func TestCancelPendingPasswordResetIsThrottledByTheSharedStepUpBudget(t *testing.T) {
+// A second session of the account (a stolen bearer) that spends the shared
+// step-up bucket and its own cancel budget cannot throttle the owner's cancel:
+// both cancel gates are per session, so the owner's request still reaches the
+// password check while the other session is refused.
+func TestCancelPendingPasswordResetIsNotThrottledByAnotherSession(t *testing.T) {
 	handler := newTestServerWithOptions(t, serverTestOptions{
 		authRateLimitCount:  5,
 		authRateLimitWindow: 15 * time.Minute,
 		enableTOTP:          true,
 	})
-	token := registerStepUpOwner(t, handler)
+	owner := registerStepUpOwner(t, handler)
+	stolen := loginSessionToken(t, handler, "owner@example.com")
 
 	wrong := stepUpCalls("wrong password entirely")["regen"]
 	for range 5 {
-		performJSONRequest(t, handler, wrong.method, wrong.path, wrong.body, token, http.StatusUnauthorized)
+		performJSONRequest(t, handler, wrong.method, wrong.path, wrong.body, stolen, http.StatusUnauthorized)
 	}
+	for range 5 {
+		performRawRequest(t, handler, http.MethodDelete, "/account/pending-reset", []byte("x"), stolen, http.StatusBadRequest)
+	}
+	assertRateLimited(t, performRawRequest(t, handler, http.MethodDelete, "/account/pending-reset", []byte("x"), stolen, http.StatusTooManyRequests))
 
 	response := performJSONRequest(t, handler, http.MethodDelete, "/account/pending-reset",
-		map[string]string{"current_password": stepUpOwnerPassword}, token, http.StatusTooManyRequests)
-	assertRateLimited(t, response)
+		map[string]string{"current_password": stepUpOwnerPassword}, owner, http.StatusNotFound)
+	if !strings.Contains(response.Body.String(), `"no_pending_password_reset"`) {
+		t.Fatalf("owner cancel body %s, want it past every gate", response.Body.String())
+	}
+}
+
+// A wrong password on the cancel still counts against the account's shared
+// step-up bucket, so the cancel adds no password guesses beyond its own
+// per-session budget.
+func TestCancelPendingPasswordResetWrongPasswordSpendsTheSharedStepUpBucket(t *testing.T) {
+	handler := newTestServerWithOptions(t, serverTestOptions{
+		authRateLimitCount:  5,
+		authRateLimitWindow: 15 * time.Minute,
+		enableTOTP:          true,
+	})
+	token, _, _, recoveryCode := enrollOwnerWithRecoveryCode(t, handler)
+	resetToken := forgotForTOTPOwner(t, handler, recoveryCode)
+	performJSONRequest(t, handler, http.MethodPost, "/auth/reset-password",
+		map[string]string{"reset_token": resetToken, "new_password": "a brand new held password"}, "", http.StatusOK)
+
+	for range 5 {
+		performJSONRequest(t, handler, http.MethodDelete, "/account/pending-reset",
+			map[string]string{"current_password": "wrong password entirely"}, token, http.StatusUnauthorized)
+	}
+	regen := stepUpCalls(totpTestPassword)["regen"]
+	assertRateLimited(t, performJSONRequest(t, handler, regen.method, regen.path, regen.body, token, http.StatusTooManyRequests))
 }

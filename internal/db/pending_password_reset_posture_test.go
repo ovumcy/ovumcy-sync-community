@@ -92,3 +92,32 @@ func TestCancelOfAVoidHoldRotatesNothing(t *testing.T) {
 		t.Fatalf("the void hold must be cleared: %d rows, err=%v", left, err)
 	}
 }
+
+// A held reset is the owner's activity: it moves last_active_at, so the
+// inactive-account sweep cannot erase the account while the hold runs.
+func TestHoldPasswordResetRecordsAccountActivity(t *testing.T) {
+	store := openTestStore(t)
+	ctx := context.Background()
+	account := seedFaultInjectionAccount(t, store, "account-hold-activity")
+	if _, err := store.db.ExecContext(ctx, `UPDATE accounts SET totp_enabled = 1, last_active_at = ? WHERE id = ?`,
+		time.Now().UTC().Add(-700*time.Hour).Format(time.RFC3339Nano), account.ID); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	now := time.Now().UTC()
+	if err := store.UpsertPasswordResetToken(ctx, models.PasswordResetToken{
+		AccountID: account.ID, TokenHash: "tok-activity", CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+	}, account.RecoveryCodeHash); err != nil {
+		t.Fatalf("reset token: %v", err)
+	}
+
+	if err := store.HoldPasswordReset(ctx, "tok-activity", now, account.ID, "p", "r", now.Add(48*time.Hour)); err != nil {
+		t.Fatalf("hold: %v", err)
+	}
+	var lastActive string
+	if err := store.db.QueryRowContext(ctx, `SELECT last_active_at FROM accounts WHERE id = ?`, account.ID).Scan(&lastActive); err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if lastActive != now.Format(time.RFC3339Nano) {
+		t.Fatalf("last_active_at = %s, want the hold instant %s", lastActive, now.Format(time.RFC3339Nano))
+	}
+}

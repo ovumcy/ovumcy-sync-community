@@ -5,6 +5,9 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/ovumcy/ovumcy-sync-community/internal/models"
 )
 
 func TestDisableTOTPClearsAndRevokesOnlyWhileVerifiedStateHolds(t *testing.T) {
@@ -19,6 +22,12 @@ func TestDisableTOTPClearsAndRevokesOnlyWhileVerifiedStateHolds(t *testing.T) {
 	}
 	if err := store.UpsertTOTPChallenge(ctx, guardChallenge("disable-account", "pending")); err != nil {
 		t.Fatalf("create challenge: %v", err)
+	}
+	now := time.Now().UTC()
+	if err := store.UpsertPasswordResetToken(ctx, models.PasswordResetToken{
+		AccountID: "disable-account", TokenHash: "reset", CreatedAt: now, ExpiresAt: now.Add(time.Hour),
+	}, ""); err != nil {
+		t.Fatalf("create reset token: %v", err)
 	}
 
 	for name, args := range map[string][2]string{
@@ -58,6 +67,9 @@ func TestDisableTOTPClearsAndRevokesOnlyWhileVerifiedStateHolds(t *testing.T) {
 	}
 	if _, err := store.FindTOTPChallengeByHash(ctx, "pending"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected challenges deleted, got %v", err)
+	}
+	if usable, err := store.ResetTokenUsable(ctx, "reset", now); err != nil || usable {
+		t.Fatalf("expected the reset token deleted with the disable, usable=%v err=%v", usable, err)
 	}
 
 	if _, err := store.CreateSession(ctx, guardSession("disable-account", "later")); err != nil {

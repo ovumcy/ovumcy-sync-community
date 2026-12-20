@@ -17,29 +17,31 @@ Every authentication outcome and every refused gate writes one entry with `msg` 
 | --- | --- |
 | `event` | The event type (below) |
 | `route` | The registered route pattern, for example `POST /auth/login` (`unrouted` when no route matched); never the request path, which can hold ids |
-| `result` | `success`, `failure`, `refused`, `rate_limited`, `error`, or `totp_challenge_issued` for a password check that stops at a second factor |
+| `result` | `success`, `failure`, `refused`, `rate_limited`, `error`, `totp_challenge_issued` for a password check that stops at a second factor, or `reset_pending` for a recovery-code reset of a TOTP account held for `PASSWORD_RESET_TOTP_DELAY` |
 | `status` | The HTTP status |
 | `error_code` | The stable error key the response carried, when it was an error |
-| `account_id` | The random account id, when the request resolved one (login, challenge, register, password-reset-request and password-reset successes, every authenticated route, and every managed-bridge route once its account id passes the bridge's own format check, lowercased as stored) |
+| `account_id` | The random account id, when the request resolved one (login, challenge, register, password-reset-request and password-reset successes (a held one included), a password reset refused on its TOTP code, every authenticated route, and every managed-bridge route once its account id passes the bridge's own format check, lowercased as stored) |
 | `client_ip` | Only with `LOG_CLIENT_IP=true`: the address the rate limiter keys on (the socket peer, or the forwarded client behind `TRUSTED_PROXY_CIDRS`; an IPv6 client as its /64) |
 | `limiter_class` | On a 429 only: `auth`, `sync`, `session_read`, `session_issue` or `totp_budget`; the class of the limiter, never its key |
 | `error_class` | On a 500 only: the Go type of the innermost error (or `panic:<type>`), never its text |
+| `pending_reset` | `applied` when a sign-in or forgot-password applied the account's held reset (TOTP removed, every session revoked), whatever that request's own result; `account_id` then names the account |
 
 Events: `register`, `login`, `totp_challenge`, `totp_enroll_start`, `totp_enable`, `totp_disable`,
-`password_change`, `password_reset_request`, `password_reset`, `recovery_code_regenerate`,
-`account_delete`, `session_revoke` (client logout and the bridge revoke), `managed_session`,
-`managed_account_purge`, `managed_recovery_key`, `managed_premium` (each of these on success, failure
-and error); and, on any route, `step_up_failure` (a wrong current password or TOTP code on a step-up
-route), `bearer_invalid` (a 401 the session check wrote: an unknown, expired or revoked bearer),
-`bridge_token_invalid`, `metrics_token_invalid`, `rate_limited`, `host_not_allowed`,
-`origin_not_allowed`, `unauthorized` (a 401 no token check wrote, on a route not listed above: the
-account or session went away between authentication and the work) and `internal_error` (a 500 on a
-route not listed above). A token event comes from the check that refused, never from the status
-alone, so a wrong password, an invalid reset token or a wrong TOTP code is its route's own failure.
-A TOTP code is a step-up only where it confirms a sensitive change (disable, account delete, device
-removal); a wrong or replayed code at sign-in is a `totp_challenge` failure and one completing
-enrollment a `totp_enable` failure, `error_code` naming which. Successes log at INFO, refusals and failures
-at WARN, 500s at ERROR. The route table is `auditRouteEvents`; a test checks every key against the
+`password_change`, `password_reset_request`, `password_reset`, `password_reset_cancel` (the owner
+cancelling a held reset), `recovery_code_regenerate`, `account_delete`, `session_revoke` (client
+logout and the bridge revoke), `managed_session`, `managed_account_purge`, `managed_recovery_key`,
+`managed_premium` (each of these on success, failure and error); and, on any route,
+`step_up_failure` (a wrong current password or TOTP code on a step-up route), `bearer_invalid` (a
+401 the session check wrote: an unknown, expired or revoked bearer), `bridge_token_invalid`,
+`metrics_token_invalid`, `rate_limited`, `host_not_allowed`, `origin_not_allowed`, `unauthorized`
+(a 401 no token check wrote, on a route not listed above: the account or session went away between
+authentication and the work) and `internal_error` (a 500 on a route not listed above). A token event
+comes from the check that refused, never from the status alone, so a wrong password, an invalid
+reset token or a wrong TOTP code is its route's own failure. A TOTP code is a step-up only where it
+confirms a sensitive change (disable, account delete, device removal); a wrong or replayed code at
+sign-in is a `totp_challenge` failure, one completing enrollment a `totp_enable` failure and one on
+a password reset a `password_reset` failure, `error_code` naming which. Successes log at INFO,
+refusals and failures at WARN, 500s at ERROR. The route table is `auditRouteEvents`; a test checks every key against the
 registered routes.
 
 The login string is never logged, with or without `LOG_CLIENT_IP`. The client address is off by

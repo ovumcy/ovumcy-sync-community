@@ -527,13 +527,24 @@ paths:
       operationId: cancelPendingPasswordReset
       summary: Cancel the held recovery-code reset
       description: |
-        Any signed-in session of the account may cancel without
-        re-authentication, since cancelling is protective. The held reset
-        exists because the recovery code was presented, so the cancel also
-        rotates the recovery code and revokes every session of the account,
-        the caller's included, plus its pending reset tokens and TOTP
-        challenges. The new code is returned once; the password and TOTP stay
-        as they are, and the caller signs in again.
+        Any signed-in session of the account may cancel, with the same step-up
+        as recovery-code regeneration: the current password and a current TOTP
+        `code`. The held reset exists because the recovery code was presented,
+        so the cancel also rotates the recovery code and revokes every session
+        of the account, the caller's included, plus its pending reset tokens
+        and TOTP challenges. The new code is returned once; the password and
+        TOTP stay as they are, and the caller signs in again. Its rate limits
+        are per session, so another session of the account cannot spend them
+        and hold the cancel at 429; a wrong password still counts toward the
+        account's shared step-up budget.
+      security:
+        - sessionBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RegenerateRecoveryCodeRequest"
       responses:
         "200":
           description: Cancelled; the recovery code is rotated.
@@ -550,6 +561,8 @@ paths:
                     description: The new plaintext recovery code, shown once.
                 required: [status, recovery_code]
                 additionalProperties: false
+        "400":
+          $ref: "#/components/responses/InvalidJSON"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
