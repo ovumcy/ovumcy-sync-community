@@ -237,3 +237,20 @@ func TestHasExactKeysRefusesMalformedObjects(t *testing.T) {
 		t.Fatal("a non-object body must pass to the full decode")
 	}
 }
+
+// A bridge route that requires a body answers invalid_json to an empty or
+// blank one, never decoding it as an all-zero payload.
+func TestBridgeRoutesRequiringABodyRefuseAnEmptyOne(t *testing.T) {
+	handler := newTestServer(t)
+	const accountID = "managedstrict09"
+	for _, check := range []struct{ method, path string }{
+		{http.MethodPost, "/managed/session"},
+		{http.MethodPost, "/managed/accounts/" + accountID + "/premium"},
+		{http.MethodPut, managedRecoveryKeyPath(accountID)},
+	} {
+		for _, body := range []string{"", " \n\t"} {
+			recorder := sendBridgeRaw(handler, check.method, check.path, body, "application/json", bridgeToken)
+			requireErrorKey(t, recorder, http.StatusBadRequest, "invalid_json", check.method+" "+check.path+" body "+body)
+		}
+	}
+}

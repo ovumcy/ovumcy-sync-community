@@ -46,3 +46,33 @@ func TestRegisterAtTheAccountCapRefusesBeforeHashing(t *testing.T) {
 		t.Fatalf("self-hosted accounts = %d, want 1", count)
 	}
 }
+
+// The capped INSERT stays the authority when the cap fills after the pre-check:
+// a registration that passed the count is refused with the same limit error
+// and stores nothing.
+func TestRegisterRefusesWhenTheCapFillsAfterThePreCheck(t *testing.T) {
+	store := openTestStore(t)
+	ctx := context.Background()
+	service := NewAuthService(store, 24*time.Hour)
+	service.SetMaxAccounts(1)
+	rival := NewAuthService(store, 24*time.Hour)
+	service.hashPassword = func(password string) (string, error) {
+		// The pre-check has passed (zero accounts); a rival takes the last
+		// slot before this registration's INSERT runs.
+		if _, err := rival.Register(ctx, "rival@example.com", "correct horse battery staple"); err != nil {
+			t.Errorf("rival registration: %v", err)
+		}
+		return security.HashPassword(password)
+	}
+
+	if _, err := service.Register(ctx, "late@example.com", "correct horse battery staple"); !errors.Is(err, ErrAccountLimitReached) {
+		t.Fatalf("register after the cap filled: err = %v, want ErrAccountLimitReached", err)
+	}
+	count, err := store.CountSelfHostedAccounts(ctx)
+	if err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("self-hosted accounts = %d, want 1 (the rival only)", count)
+	}
+}
