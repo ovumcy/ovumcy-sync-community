@@ -79,10 +79,11 @@ func TestPutBlobWhoseSessionIsRevokedMidBodyWritesNothing(t *testing.T) {
 
 	checksum := sha256.Sum256([]byte("ciphertext"))
 	payload, err := json.Marshal(map[string]any{
-		"schema_version":    1,
-		"generation":        1,
-		"checksum_sha256":   hex.EncodeToString(checksum[:]),
-		"ciphertext_base64": base64.StdEncoding.EncodeToString([]byte("ciphertext")),
+		"schema_version":      1,
+		"generation":          1,
+		"checksum_sha256":     hex.EncodeToString(checksum[:]),
+		"ciphertext_base64":   base64.StdEncoding.EncodeToString([]byte("ciphertext")),
+		"expected_generation": 0,
 	})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)

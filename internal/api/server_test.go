@@ -161,10 +161,11 @@ func TestServerRegisterLoginAndSyncFlow(t *testing.T) {
 		http.MethodPut,
 		"/sync/blob",
 		map[string]any{
-			"schema_version":    1,
-			"generation":        1,
-			"checksum_sha256":   hex.EncodeToString(checksumBytes[:]),
-			"ciphertext_base64": ciphertext,
+			"schema_version":      1,
+			"generation":          1,
+			"checksum_sha256":     hex.EncodeToString(checksumBytes[:]),
+			"ciphertext_base64":   ciphertext,
+			"expected_generation": 0,
 		},
 		registerPayload.SessionToken,
 		http.StatusOK,
@@ -413,10 +414,11 @@ func TestServerRejectsStaleBlobGeneration(t *testing.T) {
 
 	checksumBytes := sha256.Sum256([]byte("ciphertext"))
 	body := map[string]any{
-		"schema_version":    1,
-		"generation":        1,
-		"checksum_sha256":   hex.EncodeToString(checksumBytes[:]),
-		"ciphertext_base64": base64.StdEncoding.EncodeToString([]byte("ciphertext")),
+		"schema_version":      1,
+		"generation":          1,
+		"checksum_sha256":     hex.EncodeToString(checksumBytes[:]),
+		"ciphertext_base64":   base64.StdEncoding.EncodeToString([]byte("ciphertext")),
+		"expected_generation": 0,
 	}
 
 	performJSONRequest(
@@ -916,10 +918,11 @@ func TestServerRejectsOversizedBlobByConfiguredLimit(t *testing.T) {
 		http.MethodPut,
 		"/sync/blob",
 		map[string]any{
-			"schema_version":    1,
-			"generation":        1,
-			"checksum_sha256":   hex.EncodeToString(checksumBytes[:]),
-			"ciphertext_base64": base64.StdEncoding.EncodeToString(ciphertext),
+			"schema_version":      1,
+			"generation":          1,
+			"checksum_sha256":     hex.EncodeToString(checksumBytes[:]),
+			"ciphertext_base64":   base64.StdEncoding.EncodeToString(ciphertext),
+			"expected_generation": 0,
 		},
 		registerPayload.SessionToken,
 		http.StatusBadRequest,
@@ -1515,10 +1518,11 @@ func TestServerSyncRoutesReturnInternalErrorWhenStoreFails(t *testing.T) {
 		http.MethodPut,
 		"/sync/blob",
 		map[string]any{
-			"schema_version":    1,
-			"generation":        1,
-			"checksum_sha256":   hex.EncodeToString(checksumBytes[:]),
-			"ciphertext_base64": base64.StdEncoding.EncodeToString([]byte("ciphertext")),
+			"schema_version":      1,
+			"generation":          1,
+			"checksum_sha256":     hex.EncodeToString(checksumBytes[:]),
+			"ciphertext_base64":   base64.StdEncoding.EncodeToString([]byte("ciphertext")),
+			"expected_generation": 0,
 		},
 		registered.SessionToken,
 		http.StatusInternalServerError,

@@ -51,10 +51,15 @@ func TestServerPutBlobExpectedGeneration(t *testing.T) {
 		return payload.Generation, payload.CiphertextBase64
 	}
 
-	// Absent field: today's behaviour, a first write at any positive generation.
-	performJSONRequest(t, handler, http.MethodPut, "/sync/blob", blobBody(1, "first", nil), token, http.StatusOK)
+	// An absent field is refused; 0 is a first write at any positive generation.
+	response := performJSONRequest(t, handler, http.MethodPut, "/sync/blob", blobBody(1, "first", nil), token, http.StatusBadRequest)
+	if key := errorKey(t, response.Body.Bytes()); key != "invalid_blob" {
+		t.Fatalf("absent expected_generation: error = %q, want invalid_blob", key)
+	}
+	performJSONRequest(t, handler, http.MethodGet, "/sync/blob", nil, token, http.StatusNotFound)
+	performJSONRequest(t, handler, http.MethodPut, "/sync/blob", blobBody(1, "first", 0), token, http.StatusOK)
 
-	response := performJSONRequest(t, handler, http.MethodPut, "/sync/blob", blobBody(3, "lost-update", -1), token, http.StatusBadRequest)
+	response = performJSONRequest(t, handler, http.MethodPut, "/sync/blob", blobBody(3, "lost-update", -1), token, http.StatusBadRequest)
 	if key := errorKey(t, response.Body.Bytes()); key != "invalid_blob" {
 		t.Fatalf("negative expected_generation: error = %q, want invalid_blob", key)
 	}

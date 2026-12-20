@@ -30,10 +30,11 @@ func TestSyncBlobAndRecoveryKeyAreScopedToTheCallersAccount(t *testing.T) {
 	blobBody := func(plain string) map[string]any {
 		sum := sha256.Sum256([]byte(plain))
 		return map[string]any{
-			"schema_version":    1,
-			"generation":        1,
-			"checksum_sha256":   hex.EncodeToString(sum[:]),
-			"ciphertext_base64": base64.StdEncoding.EncodeToString([]byte(plain)),
+			"schema_version":      1,
+			"generation":          1,
+			"checksum_sha256":     hex.EncodeToString(sum[:]),
+			"ciphertext_base64":   base64.StdEncoding.EncodeToString([]byte(plain)),
+			"expected_generation": 0,
 		}
 	}
 	recoveryBody := func(fill string) map[string]any {
