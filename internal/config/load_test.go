@@ -24,6 +24,7 @@ var loadEnvVars = []string{
 	"SYNC_RATE_LIMIT_WINDOW",
 	"MANAGED_BRIDGE_TOKEN",
 	"METRICS_ENABLED",
+	"LOG_CLIENT_IP",
 	"METRICS_BEARER_TOKEN",
 	"ALLOWED_ORIGINS",
 	"ALLOWED_HOSTS",
@@ -80,6 +81,7 @@ func TestLoadReturnsDefaultsWhenEnvironmentIsEmpty(t *testing.T) {
 		SyncRateLimitWindow:      time.Minute,
 		ManagedBridgeToken:       "",
 		MetricsEnabled:           false,
+		LogClientIP:              false,
 		MetricsBearerToken:       "",
 		AllowedOrigins:           nil,
 		TrustedProxyCIDRs:        nil,
@@ -120,6 +122,9 @@ func TestLoadReturnsDefaultsWhenEnvironmentIsEmpty(t *testing.T) {
 	}
 	if cfg.ManagedBridgeToken != want.ManagedBridgeToken {
 		t.Errorf("ManagedBridgeToken = %q, want %q", cfg.ManagedBridgeToken, want.ManagedBridgeToken)
+	}
+	if cfg.LogClientIP != want.LogClientIP {
+		t.Errorf("LogClientIP = %t, want %t", cfg.LogClientIP, want.LogClientIP)
 	}
 	if cfg.MetricsEnabled != want.MetricsEnabled {
 		t.Errorf("MetricsEnabled = %t, want %t", cfg.MetricsEnabled, want.MetricsEnabled)
@@ -214,6 +219,7 @@ func TestLoadAppliesEveryEnvOverride(t *testing.T) {
 	t.Setenv("SYNC_RATE_LIMIT_WINDOW", "2m")
 	t.Setenv("MANAGED_BRIDGE_TOKEN", bridgeTokenFixture)
 	t.Setenv("METRICS_ENABLED", "true")
+	t.Setenv("LOG_CLIENT_IP", "true")
 	t.Setenv("METRICS_BEARER_TOKEN", metricsTokenFixture)
 	t.Setenv("ALLOWED_ORIGINS", "https://a.example,https://b.example")
 	t.Setenv("TRUSTED_PROXY_CIDRS", "10.0.0.0/24,127.0.0.1")
@@ -259,6 +265,9 @@ func TestLoadAppliesEveryEnvOverride(t *testing.T) {
 	}
 	if !cfg.MetricsEnabled {
 		t.Error("MetricsEnabled = false, want true")
+	}
+	if !cfg.LogClientIP {
+		t.Error("LogClientIP = false, want true")
 	}
 	if cfg.MetricsBearerToken != metricsTokenFixture {
 		t.Errorf("MetricsBearerToken = %q, want %q", cfg.MetricsBearerToken, metricsTokenFixture)
@@ -396,6 +405,12 @@ func TestLoadSurfacesEveryValidationAndParseError(t *testing.T) {
 			envName: "METRICS_ENABLED",
 			envValu: "not-a-bool",
 			wantErr: "METRICS_ENABLED",
+		},
+		{
+			name:    "malformed log client ip bool",
+			envName: "LOG_CLIENT_IP",
+			envValu: "not-a-bool",
+			wantErr: "LOG_CLIENT_IP",
 		},
 		{
 			name:    "field encryption key too short",

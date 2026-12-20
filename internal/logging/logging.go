@@ -1,0 +1,49 @@
+// Package logging builds the process logger: one JSON object per line, with a
+// UTC timestamp that carries its zone, so entries from several hosts sort and
+// correlate without guessing an offset.
+package logging
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"time"
+)
+
+// NewJSONLogger returns a logger that writes one JSON entry per line to w. The
+// time field is RFC 3339 in UTC ("...Z"). A JSON encoder escapes line breaks,
+// so a value can never split an entry.
+func NewJSONLogger(w io.Writer) *slog.Logger {
+	return slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{
+		ReplaceAttr: func(groups []string, attr slog.Attr) slog.Attr {
+			if len(groups) == 0 && attr.Key == slog.TimeKey && attr.Value.Kind() == slog.KindTime {
+				attr.Value = slog.TimeValue(attr.Value.Time().UTC().Truncate(time.Millisecond))
+			}
+			return attr
+		},
+	}))
+}
+
+// ErrorClass names an error by the dynamic type of the innermost error in its
+// chain, never by its text: a store or driver error can carry SQL or row data
+// in its message, a type name cannot.
+func ErrorClass(err error) string {
+	if err == nil {
+		return ""
+	}
+	for {
+		var next error
+		if joined, ok := err.(interface{ Unwrap() []error }); ok {
+			if members := joined.Unwrap(); len(members) > 0 {
+				next = members[0]
+			}
+		} else {
+			next = errors.Unwrap(err)
+		}
+		if next == nil {
+			return fmt.Sprintf("%T", err)
+		}
+		err = next
+	}
+}

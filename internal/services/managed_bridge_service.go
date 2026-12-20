@@ -68,11 +68,11 @@ func validManagedInstant(instant *time.Time, now time.Time) bool {
 // to k), and a (?i) flag would accept that rune too.
 var managedAccountIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$`)
 
-// normalizeManagedAccountID trims ASCII whitespace from the bridge's account
+// NormalizeManagedAccountID trims ASCII whitespace from the bridge's account
 // id, refuses one outside the ASCII pattern (ErrInvalidManagedAccount) and
 // lowercases the rest. strings.TrimSpace would also strip Unicode spaces
 // (U+00A0, U+3000), letting a non-ASCII spelling name an ASCII account.
-func normalizeManagedAccountID(raw string) (string, error) {
+func NormalizeManagedAccountID(raw string) (string, error) {
 	accountID := strings.Trim(raw, " \t\r\n")
 	if !managedAccountIDPattern.MatchString(accountID) {
 		return "", ErrInvalidManagedAccount
@@ -120,7 +120,7 @@ func (s *ManagedBridgeService) CreateManagedSessionExpecting(
 	authorizedAt *time.Time,
 	expectedFingerprint *string,
 ) (AuthResult, error) {
-	accountID, err := normalizeManagedAccountID(accountID)
+	accountID, err := NormalizeManagedAccountID(accountID)
 	if err != nil {
 		return AuthResult{}, err
 	}
@@ -189,7 +189,7 @@ func (s *ManagedBridgeService) PurgeManagedAccount(
 	ctx context.Context,
 	accountID string,
 ) error {
-	accountID, err := normalizeManagedAccountID(accountID)
+	accountID, err := NormalizeManagedAccountID(accountID)
 	if err != nil {
 		return err
 	}
@@ -241,7 +241,7 @@ func (s *ManagedBridgeService) RevokeManagedAccountSessionsAsOf(
 	accountID string,
 	asOf *time.Time,
 ) error {
-	accountID, err := normalizeManagedAccountID(accountID)
+	accountID, err := NormalizeManagedAccountID(accountID)
 	if err != nil {
 		return err
 	}
@@ -293,7 +293,7 @@ func (s *ManagedBridgeService) ReplaceManagedRecoveryKeyPackage(
 	expectedFingerprint *string,
 	expectAbsent bool,
 ) error {
-	accountID, err := normalizeManagedAccountID(accountID)
+	accountID, err := NormalizeManagedAccountID(accountID)
 	if err != nil {
 		return err
 	}
@@ -382,7 +382,7 @@ func (s *ManagedBridgeService) SetAccountLapseSignal(
 	active bool,
 	asOf time.Time,
 ) error {
-	accountID, err := normalizeManagedAccountID(accountID)
+	accountID, err := NormalizeManagedAccountID(accountID)
 	if err != nil {
 		return err
 	}

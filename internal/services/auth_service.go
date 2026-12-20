@@ -142,6 +142,8 @@ type AuthTOTPChallenge struct {
 // completing reset.
 type PasswordResetResult struct {
 	RecoveryCode string `json:"recovery_code"`
+	// AccountID names the reset account for the security event; never sent.
+	AccountID string `json:"-"`
 }
 
 // ForgotPasswordResult is returned from a successful ForgotPassword call.
@@ -150,6 +152,8 @@ type PasswordResetResult struct {
 type ForgotPasswordResult struct {
 	ResetToken          string    `json:"reset_token"`
 	ResetTokenExpiresAt time.Time `json:"reset_token_expires_at"`
+	// AccountID names the account for the security event; never sent.
+	AccountID string `json:"-"`
 }
 
 func NewAuthService(store *db.Store, sessionTTL time.Duration) *AuthService {
@@ -617,6 +621,7 @@ func (s *AuthService) ForgotPassword(
 	return ForgotPasswordResult{
 		ResetToken:          plainToken,
 		ResetTokenExpiresAt: expiresAt,
+		AccountID:           account.ID,
 	}, nil
 }
 
@@ -667,20 +672,21 @@ func (s *AuthService) ResetPassword(
 	// proves possession of the recovery code already has full account control,
 	// and keeping TOTP past reset would turn a recoverable situation into a
 	// lock-out.
-	if _, err := s.store.ResetAccountCredentials(
+	accountID, err := s.store.ResetAccountCredentials(
 		ctx,
 		security.HashToken(resetToken),
 		s.now().UTC(),
 		newPasswordHash,
 		recoveryHash,
-	); err != nil {
+	)
+	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			return PasswordResetResult{}, ErrInvalidResetToken
 		}
 		return PasswordResetResult{}, err
 	}
 
-	return PasswordResetResult{RecoveryCode: plainRecovery}, nil
+	return PasswordResetResult{RecoveryCode: plainRecovery, AccountID: accountID}, nil
 }
 
 // RegenerateRecoveryCode rotates the account-level recovery code. The owner

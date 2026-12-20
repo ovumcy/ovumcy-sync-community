@@ -2,36 +2,28 @@ package api
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"unicode"
+
+	"github.com/ovumcy/ovumcy-sync-community/internal/logging"
 )
 
-// captureStandardLog redirects the standard logger for the duration of run and
-// returns everything written to it. Flags are zeroed so an assertion sees the
-// message alone, without a timestamp prefix in front of it.
-func captureStandardLog(t *testing.T, run func()) string {
-	t.Helper()
-
-	previousWriter := log.Writer()
-	previousFlags := log.Flags()
-	t.Cleanup(func() {
-		log.SetOutput(previousWriter)
-		log.SetFlags(previousFlags)
-	})
-
+// captureLog hands run a JSON logger and returns everything it wrote.
+func captureLog(run func(logger *slog.Logger)) string {
 	var captured bytes.Buffer
-	log.SetOutput(&captured)
-	log.SetFlags(0)
-
-	run()
-
+	run(logging.NewJSONLogger(&captured))
 	return captured.String()
+}
+
+func discardLogger() *slog.Logger {
+	return slog.New(slog.DiscardHandler)
 }
 
 func TestServeWithPanicRecoveryReturns500(t *testing.T) {
@@ -39,7 +31,7 @@ func TestServeWithPanicRecoveryReturns500(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/boom", nil)
 
 	// A panicking handler must not propagate — it becomes a clean 500.
-	serveWithPanicRecovery(recorder, request, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+	serveWithPanicRecovery(discardLogger(), recorder, request, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		panic("boom")
 	}))
 
@@ -67,8 +59,8 @@ func TestServeWithPanicRecoveryDoesNotLogThePanicValue(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/sync/blob", nil)
 
-	logged := captureStandardLog(t, func() {
-		serveWithPanicRecovery(recorder, request, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+	logged := captureLog(func(logger *slog.Logger) {
+		serveWithPanicRecovery(logger, recorder, request, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 			panic(errors.New(panicMessage))
 		}))
 	})
@@ -81,17 +73,27 @@ func TestServeWithPanicRecoveryDoesNotLogThePanicValue(t *testing.T) {
 	}
 
 	// What must survive: the request line, the panic's shape, and the stack.
-	if !strings.Contains(logged, "recovered panic serving POST /sync/blob") {
-		t.Fatalf("expected a recovery log line, got %q", logged)
+	if strings.Count(strings.TrimRight(logged, "\n"), "\n") != 0 {
+		t.Fatalf("a recovered panic must be one line, got %q", logged)
 	}
-	if !strings.Contains(logged, "panic_type=*errors.errorString") {
+	var entry map[string]any
+	if err := json.Unmarshal([]byte(logged), &entry); err != nil {
+		t.Fatalf("recovery entry is not JSON: %v: %q", err, logged)
+	}
+	if entry["msg"] != "recovered_panic" || entry["method"] != "POST" || entry["route"] != "unrouted" {
+		t.Fatalf("expected a recovery entry for POST /sync/blob, got %q", logged)
+	}
+	if entry["panic_type"] != "*errors.errorString" {
 		t.Fatalf("expected the panic value's type in the log, got %q", logged)
 	}
-	if wantLen := fmt.Sprintf("panic_len=%d", len(panicMessage)); !strings.Contains(logged, wantLen) {
-		t.Fatalf("expected %q in the log, got %q", wantLen, logged)
+	if entry["panic_len"] != float64(len(panicMessage)) {
+		t.Fatalf("expected panic_len %d in the log, got %q", len(panicMessage), logged)
 	}
-	if !strings.Contains(logged, "api.serveWithPanicRecovery") {
+	if stack, _ := entry["stack"].(string); !strings.Contains(stack, "api.serveWithPanicRecovery") {
 		t.Fatalf("expected a stack trace in the log, got %q", logged)
+	}
+	if timestamp, _ := entry["time"].(string); !strings.HasSuffix(timestamp, "Z") {
+		t.Fatalf("expected a UTC timestamp with an explicit zone, got %q", timestamp)
 	}
 
 	if recorder.Code != http.StatusInternalServerError {
@@ -114,29 +116,30 @@ func TestServeWithPanicRecoverySanitizesRequestTextInTheLogEntry(t *testing.T) {
 	request.Method = "G\x1b[2JET"
 	request.URL.Path = "/a\nforged entry\r\u009b\xe2\x80\xaeb\xe2\x80\xa8c\x7f"
 
-	logged := captureStandardLog(t, func() {
-		serveWithPanicRecovery(recorder, request, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+	logged := captureLog(func(logger *slog.Logger) {
+		serveWithPanicRecovery(logger, recorder, request, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 			panic("boom")
 		}))
 	})
 
-	const want = "recovered panic serving G[2JET /aforged entrybc: "
-	if !strings.HasPrefix(logged, want) {
-		t.Fatalf("recovery entry must start with the sanitized request line %q, got %q", want, firstLine(logged))
+	var entry map[string]any
+	if err := json.Unmarshal([]byte(logged), &entry); err != nil {
+		t.Fatalf("recovery entry is not one JSON object: %v: %q", err, logged)
 	}
-	head := strings.SplitN(logged, "\n", 2)[0]
-	for _, r := range head {
+	if entry["method"] != "G[2JET" || entry["route"] != "unrouted" {
+		t.Fatalf("recovery entry must carry the sanitized method and the route, got %q", logged)
+	}
+	if strings.Contains(logged, "forged entry") {
+		t.Fatalf("recovery entry must not carry the request path, got %q", logged)
+	}
+	for _, r := range fmt.Sprint(entry["method"]) {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == 0x2028 || r == 0x2029 {
-			t.Fatalf("request line still carries %U: %q", r, head)
+			t.Fatalf("request line still carries %U: %q", r, logged)
 		}
 	}
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("expected 500, got %d", recorder.Code)
 	}
-}
-
-func firstLine(s string) string {
-	return strings.SplitN(s, "\n", 2)[0]
 }
 
 // TestPanicValueSummaryDescribesShapeOnly covers the value kinds a handler
@@ -286,7 +289,7 @@ func TestServeWithPanicRecoveryPassesThroughNormalResponse(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/ok", nil)
 
-	serveWithPanicRecovery(recorder, request, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	serveWithPanicRecovery(discardLogger(), recorder, request, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	}))
 
