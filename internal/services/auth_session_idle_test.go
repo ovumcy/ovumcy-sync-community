@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ovumcy/ovumcy-sync-community/internal/models"
 	"github.com/ovumcy/ovumcy-sync-community/internal/security"
 )
 
@@ -80,6 +81,29 @@ func TestAuthenticateRetriesNeverReviveAnIdleSession(t *testing.T) {
 	}
 	if !session.LastSeenAt.Equal(start) {
 		t.Fatalf("a refused request must not move last_seen_at, got %s want %s", session.LastSeenAt, start)
+	}
+}
+
+// sessionIdle is Authenticate's own check, which still refuses an idle
+// session when the last_seen_at write fails for a reason other than a
+// vanished row; the store's touch refusal is the second line, not the only.
+func TestSessionIdleBoundary(t *testing.T) {
+	seen := time.Now().UTC()
+	session := models.Session{LastSeenAt: seen}
+	for _, test := range []struct {
+		name string
+		idle time.Duration
+		now  time.Time
+		want bool
+	}{
+		{name: "inside", idle: time.Hour, now: seen.Add(59 * time.Minute), want: false},
+		{name: "at the bound", idle: time.Hour, now: seen.Add(time.Hour), want: true},
+		{name: "past", idle: time.Hour, now: seen.Add(2 * time.Hour), want: true},
+		{name: "disabled", idle: 0, now: seen.Add(1000 * time.Hour), want: false},
+	} {
+		if got := sessionIdle(session, test.idle, test.now); got != test.want {
+			t.Errorf("%s: sessionIdle = %v, want %v", test.name, got, test.want)
+		}
 	}
 }
 
