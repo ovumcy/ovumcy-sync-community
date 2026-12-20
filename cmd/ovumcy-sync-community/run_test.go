@@ -121,8 +121,10 @@ func TestRunRejectsUnknownCommandMentionsPurgeLapsedAccounts(t *testing.T) {
 func TestServerErrorLogDropsThePeerAddress(t *testing.T) {
 	var out strings.Builder
 	logger := newHTTPServer(config.Config{}, nil).ErrorLog
+	if logger.Flags() != 0 {
+		t.Fatalf("server error log flags = %d, want 0 (the JSON entry carries the time)", logger.Flags())
+	}
 	logger.SetOutput(peerAddressStripper{&out})
-	logger.SetFlags(0)
 	logger.Printf("http: TLS handshake error from 198.51.100.7:52114: tls: client didn't provide a certificate")
 	logger.Printf("http: TLS handshake error from [2001:db8::1]:443: EOF")
 	logger.Printf("http: panic serving 198.51.100.7:52114: boom")
