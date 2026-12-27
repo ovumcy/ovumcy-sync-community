@@ -138,7 +138,9 @@ the variable and never its value. Check them before pulling the new image:
   re-enroll after the key is replaced.
 - `FIELD_ENCRYPTION_KEY` with fewer than 16 distinct byte values, refused by `serve` only and only
   while no account has a stored TOTP secret: generate a new one. With a stored secret the server
-  starts and warns; rotate the key as described in [self-hosting.md](self-hosting.md).
+  starts and warns; rotate the key as described in [self-hosting.md](self-hosting.md). Do not leave
+  it: once the last stored secret is gone (2FA switched off, a reset, a deleted account), the next
+  start is refused.
 - `PASSWORD_RESET_TOTP_DELAY` outside `24h` to `720h`.
 - `MANAGED_BRIDGE_TOKEN` / `METRICS_BEARER_TOKEN` with fewer than 8 distinct characters or a
   placeholder word (`changeme`, `example`, `placeholder`, `replace-me`).
