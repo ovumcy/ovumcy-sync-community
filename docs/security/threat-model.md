@@ -173,6 +173,9 @@ this schedule, counted from when it is known to affect a released image:
 - **High**: a patched release within 30 days.
 - **Medium and lower**: the next regular release.
 
+An ordinary update, one that fixes no known vulnerability, is taken within 90 days of the module's
+release, or the reason for staying on the older version is recorded in the update's pull request.
+
 A finding in a module the binary does not link (test or CI tooling) is handled in the next regular
 dependency update. Each release image is rebuilt from the updated modules, so the fix reaches
 operators by pulling the new image; the release notes name any security-relevant dependency bump.

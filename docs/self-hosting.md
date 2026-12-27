@@ -70,6 +70,8 @@ secrets:
 
 Leave the plain variable empty (as the base compose does) when using the `_FILE` form.
 
+Keep each secret file, and `TLS_KEY_FILE`, closed to other users. Compose mounts a `file:` secret with the owner and mode it has on the host, and the container runs as uid 65532, so on the host: `sudo chown 65532 secrets/* && sudo chmod 0400 secrets/*`. In Swarm, set `uid: "65532"` and `mode: 0400` on the service's secret, whose default mode is 0444. At startup `serve` logs a `WARNING` naming the variable when its file is accessible to every user; it still starts, and it does not check this on Windows.
+
 ### Rotation Schedule
 
 - **Bridge and metrics tokens:** rotate at least every 90 days, and at once when a host, backup or operator account that could read them is lost. Generate a new value, update the server and its one caller (the managed service, or your scraper), and restart; the old value stops working at the restart.

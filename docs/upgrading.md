@@ -180,5 +180,12 @@ backup as described below.
   serves and writes on a schema it does not know. Rolling back to v0.3.0 always means restoring
   the pre-upgrade backup first; never start it on the migrated volume.
 - Restore `FIELD_ENCRYPTION_KEY` to the value that matches the restored data.
+- **A restore also undoes security changes made since the backup.** Sessions signed out or revoked
+  since then work again until they expire, and a changed password, recovery code or 2FA setup is back
+  to its old value; an account deleted since then is back too. Before you start the server on the
+  restored file, end every session with the statement in
+  [auth-policy-and-rate-limits.md](security/auth-policy-and-rate-limits.md) ("every session on the
+  server"), and tell account owners to repeat any password or 2FA change they made after the backup,
+  first of all one made because a credential had leaked.
 
 Symptoms during an upgrade are covered in [troubleshooting.md](troubleshooting.md).
