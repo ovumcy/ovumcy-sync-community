@@ -228,13 +228,10 @@ func TestBridgeInstantRefusesAnImpossibleDate(t *testing.T) {
 
 func TestHasExactKeysRefusesMalformedObjects(t *testing.T) {
 	allowed := map[string]struct{}{"as_of": {}}
-	for _, raw := range []string{`}`, `x`, `{1:2}`, `{"as_of"`, `{"as_of":}`} {
+	for _, raw := range []string{`}`, `x`, `{1:2}`, `{"as_of"`, `{"as_of":}`, `[1]`, `null`} {
 		if hasExactKeys([]byte(raw), allowed) {
 			t.Fatalf("%q: accepted", raw)
 		}
-	}
-	if !hasExactKeys([]byte(`[1]`), allowed) {
-		t.Fatal("a non-object body must pass to the full decode")
 	}
 }
 

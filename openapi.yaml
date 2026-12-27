@@ -45,13 +45,14 @@ info:
     on each body-taking operation); the one exception is
     `POST /managed/accounts/{account_id}/sessions/revoke`, where an empty body
     answers `400 invalid_managed_instant`. Managed-bridge bodies are also held
-    to exact keys (a case-folded or repeated key is `400 invalid_json`) and
-    their instants to strict RFC 3339 (`T` and `Z` upper-case, a `.` before
-    any fraction). A request with a body that is not declared
+    to one JSON object with exact keys (`null`, a case-folded or a repeated
+    key is `400 invalid_json`) and their instants to strict RFC 3339 (`T` and
+    `Z` upper-case, a `.` before any fraction, no JSON escapes); only space,
+    tab, CR and LF count as blank in them. A request with a body that is not declared
     `Content-Type: application/json` answers `415 unsupported_media_type` on
     any route, including routes that read no body, before any rate limiter; on
-    a `/managed/` route an explicit non-JSON type answers 415 even with no
-    body.
+    a `/managed/` route an explicit non-JSON type, or a `Content-Type` header
+    with an empty value, answers 415 even with no body.
 
     `PUT /sync/blob`, `GET /sync/blob` and `PUT /sync/rekey` share a server-wide limit of 4
     transfers in progress. A further transfer waits for a free slot before its
@@ -2696,7 +2697,7 @@ components:
       properties:
         active:
           type: boolean
-          description: 'false records an entitlement lapse (clears premium_active, revokes sessions); true reactivates after one (clears the marker without touching premium_active or sessions). Required; a body without it (including `{}` and `null`) is refused with 400 `invalid_entitlement_signal`.'
+          description: 'false records an entitlement lapse (clears premium_active, revokes sessions); true reactivates after one (clears the marker without touching premium_active or sessions). Required; a body without it (`{}` included) is refused with 400 `invalid_entitlement_signal`, a `null` body with 400 `invalid_json`.'
         as_of:
           type: string
           format: date-time
