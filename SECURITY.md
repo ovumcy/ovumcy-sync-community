@@ -90,13 +90,15 @@ snapshot.
   lost or written. Accepted: on a host open to
   strangers, `REGISTRATION_ENABLED=false` keeps the accounts that can do this
   to the ones the operator created.
-- **One client can hold the open connections.** The server serves at most 1000
-  connections at once and counts them together, not per address. Past the cap a
-  new connection waits until an open one ends, so a flood costs waiting time
-  instead of memory or file descriptors. A connection that sends no request is
-  dropped after 5 seconds and one idle between requests after 60, but a client
-  that keeps reopening them can still make others wait. Accepted: a limit per
-  address belongs in the reverse proxy, which sees the real client address.
+- **One client can hold the open connections.** The server keeps at most 1000
+  client connections open and counts them together, not per address; one past
+  the cap is closed at once. That bounds memory and file descriptors, but a
+  client that opens 1000 and sends a cheap request on each within the 60-second
+  idle window keeps other clients out for as long as it goes on. Connections
+  over loopback have 1000 slots of their own, so the container healthcheck still
+  answers and the server is not restarted for it. Accepted: a limit per address
+  belongs in the reverse proxy, which sees the real client address; set one
+  when the server is open to strangers.
 - **The session cap evicts by age, not by owner.** A successful sign-in
   refunds the per-address and per-login slots, but each session it issues
   (password login without TOTP, TOTP-challenge completion) draws on a
@@ -535,7 +537,7 @@ on the account's next successful login.
 | Startup refuses a `METRICS_BEARER_TOKEN` shorter than 32 bytes, since `/metrics` is not rate-limited, without echoing the token | `TestValidateRejectsShortMetricsBearerToken` in [internal/config/config_test.go](internal/config/config_test.go) |
 | `MANAGED_BRIDGE_TOKEN`, `METRICS_BEARER_TOKEN`, `FIELD_ENCRYPTION_KEY` and `FIELD_ENCRYPTION_KEY_PREVIOUS` can be read from `*_FILE` files (trailing newline dropped); a variable and its `_FILE` set together, or an unreadable or empty file, stops startup, and no error carries the value | `TestLoadReadsSecretsFromFilesAndTrimsTheTrailingNewline`, `TestLoadRefusesASecretSetBothDirectlyAndByFile`, `TestLoadRefusesAnUnreadableOrEmptySecretFile`, `TestSecretFileContentIsNeverEchoedByAValidationError` in [internal/config/transport_secrets_test.go](internal/config/transport_secrets_test.go); `TestLoadReadsPreviousFieldKeysFromAFile` in [internal/config/previous_field_key_test.go](internal/config/previous_field_key_test.go) |
 | Startup warns, naming the variable and never the path or the content, when a `*_FILE` secret or `TLS_KEY_FILE` is accessible to every user of the host (group access is not reported, and Windows is not checked) | `TestExposedSecretFilesWarningNamesOnlyTheVariables`, `TestExposedSecretFilesWarningIsEmptyWithoutSecretFiles`, `TestOpenToEveryUserReadsTheOtherBits` in [internal/config/secret_file_mode_test.go](internal/config/secret_file_mode_test.go) |
-| The listener serves at most 1000 connections at once; a further one waits until an open one ends, and shutdown is not held up by the cap | `TestListenerServesNoMoreThanItsCap`, `TestCappedConnectionFreesItsSlotOnce` in [cmd/ovumcy-sync-community/listener_cap_test.go](cmd/ovumcy-sync-community/listener_cap_test.go) |
+| The listener keeps at most 1000 client connections open and closes a further one at once; loopback connections (the container healthcheck) have slots of their own | `TestListenerServesNoMoreThanItsCap`, `TestCappedConnectionFreesItsSlotOnce`, `TestIsLoopbackAddr` in [cmd/ovumcy-sync-community/listener_cap_test.go](cmd/ovumcy-sync-community/listener_cap_test.go) |
 | The optional TLS listener (`TLS_CERT_FILE` + `TLS_KEY_FILE`, both or neither) serves TLS 1.2 and newer, refuses plain HTTP, requires a client certificate when `TLS_CLIENT_CA_FILE` is set, and an unreadable file stops startup before the database opens | `TestValidateRefusesHalfAConfiguredTLSListener`, `TestTLSConfigRefusesUnreadableFiles` in [internal/config/transport_secrets_test.go](internal/config/transport_secrets_test.go); `TestTLSListenerServesHTTPSAndRefusesTLS11AndPlainHTTP`, `TestTLSListenerWithAClientCARequiresAClientCertificate`, `TestRunServeRefusesUnreadableTLSFilesBeforeOpeningTheDatabase` in [cmd/ovumcy-sync-community/tls_listener_test.go](cmd/ovumcy-sync-community/tls_listener_test.go) |
 | The TLS listener serves a renewed certificate to every client, including one that connects by IP address without SNI, over HTTP/1.1 only; the client CA is read at startup, so changing it needs a restart | `TestTLSCertificateIsReloadedAfterRenewalAndKeptOnABrokenOne` in [internal/config/transport_secrets_test.go](internal/config/transport_secrets_test.go); `TestTLSListenerServesTheRenewedCertificateToAClientWithoutSNI`, `TestTLSListenerDoesNotNegotiateHTTP2` in [cmd/ovumcy-sync-community/tls_listener_test.go](cmd/ovumcy-sync-community/tls_listener_test.go) |
 | `Strict-Transport-Security` is sent only when `HSTS_MAX_AGE` is set, and startup refuses it unless TLS is served or stated upstream (`TLS_TERMINATED_UPSTREAM=true`) | `TestStrictTransportSecurityFollowsHSTSMaxAge` in [internal/api/hsts_test.go](internal/api/hsts_test.go); `TestHSTSMaxAgeNeedsTLSOrAnUpstreamStatement` in [internal/config/transport_secrets_test.go](internal/config/transport_secrets_test.go) |
