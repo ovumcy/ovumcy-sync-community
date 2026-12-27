@@ -5,48 +5,56 @@ import (
 	"sync"
 )
 
-// maxOpenConnections bounds the client connections served at once, so a flood
-// of them cannot exhaust file descriptors or memory. Past it a new connection
-// waits in the kernel's backlog until an open one ends.
+// maxOpenConnections bounds the client connections open at once, so a flood of
+// them cannot exhaust file descriptors or memory. A connection past it is
+// closed at once.
 const maxOpenConnections = 1000
 
-// cappedListener accepts at most cap(slots) connections at a time.
+// cappedListener closes connections past its cap. Connections from the host
+// itself are counted apart, so clients that hold every slot cannot starve the
+// container healthcheck, which probes over loopback. It closes rather than
+// waits for a slot: Accept has to keep running to see the probe at all.
 type cappedListener struct {
 	net.Listener
-	slots     chan struct{}
-	closed    chan struct{}
-	closeOnce sync.Once
+	clients, local chan struct{}
+	isLocal        func(net.Addr) bool
 }
 
-func listenCapped(addr string, limit int) (net.Listener, error) {
+func listenCapped(addr string, limit int) (*cappedListener, error) {
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, err
 	}
 	return &cappedListener{
 		Listener: listener,
-		slots:    make(chan struct{}, limit),
-		closed:   make(chan struct{}),
+		clients:  make(chan struct{}, limit),
+		local:    make(chan struct{}, limit),
+		isLocal:  isLoopbackAddr,
 	}, nil
 }
 
-func (l *cappedListener) Accept() (net.Conn, error) {
-	select {
-	case l.slots <- struct{}{}:
-	case <-l.closed:
-		return nil, net.ErrClosed
-	}
-	conn, err := l.Listener.Accept()
-	if err != nil {
-		<-l.slots
-		return nil, err
-	}
-	return &cappedConn{TCPConn: conn.(*net.TCPConn), release: func() { <-l.slots }}, nil
+func isLoopbackAddr(addr net.Addr) bool {
+	tcp, ok := addr.(*net.TCPAddr)
+	return ok && tcp.IP.IsLoopback()
 }
 
-func (l *cappedListener) Close() error {
-	l.closeOnce.Do(func() { close(l.closed) })
-	return l.Listener.Close()
+func (l *cappedListener) Accept() (net.Conn, error) {
+	for {
+		conn, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		slots := l.clients
+		if l.isLocal(conn.RemoteAddr()) {
+			slots = l.local
+		}
+		select {
+		case slots <- struct{}{}:
+			return &cappedConn{TCPConn: conn.(*net.TCPConn), release: func() { <-slots }}, nil
+		default:
+			_ = conn.Close()
+		}
+	}
 }
 
 // cappedConn embeds the concrete type: net/http looks for CloseWrite on the
