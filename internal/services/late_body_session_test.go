@@ -38,7 +38,7 @@ func TestLateBodyWritesFromARevokedSessionChangeNothing(t *testing.T) {
 	if _, err := syncService.AttachDeviceForSession(ctx, registered.AccountID, security.HashToken(other.SessionToken), "device-a", "phone"); err != nil {
 		t.Fatalf("attach device: %v", err)
 	}
-	if err := auth.RevokeSession(ctx, registered.SessionToken); err != nil {
+	if _, err := auth.RevokeSession(ctx, registered.SessionToken); err != nil {
 		t.Fatalf("revoke: %v", err)
 	}
 	revoked := ownerStepUp(registered)
@@ -109,7 +109,7 @@ func TestCompleteEnrollmentFromARevokedSessionEnablesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode secret: %v", err)
 	}
-	if err := auth.RevokeSession(ctx, registered.SessionToken); err != nil {
+	if _, err := auth.RevokeSession(ctx, registered.SessionToken); err != nil {
 		t.Fatalf("revoke: %v", err)
 	}
 

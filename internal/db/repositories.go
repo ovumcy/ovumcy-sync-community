@@ -2286,25 +2286,25 @@ func (s *Store) InsertManagedRecoveryKeyPackageIfAbsent(ctx context.Context, rec
 	return nil
 }
 
-func (s *Store) DeleteSessionByTokenHash(ctx context.Context, tokenHash string) error {
-	result, err := s.db.ExecContext(
+// DeleteSessionByTokenHash deletes the session and returns the deleted row's
+// account and instants. The row is gone by the time they are read, so an
+// unreadable instant stays zero instead of failing a delete that happened.
+func (s *Store) DeleteSessionByTokenHash(ctx context.Context, tokenHash string) (models.Session, error) {
+	var session models.Session
+	var lastSeenAt, expiresAt string
+	if err := s.db.QueryRowContext(
 		ctx,
-		`DELETE FROM sessions WHERE token_hash = ?`,
+		`DELETE FROM sessions WHERE token_hash = ? RETURNING account_id, last_seen_at, expires_at`,
 		tokenHash,
-	)
-	if err != nil {
-		return fmt.Errorf("delete session: %w", err)
+	).Scan(&session.AccountID, &lastSeenAt, &expiresAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return models.Session{}, ErrNotFound
+		}
+		return models.Session{}, fmt.Errorf("delete session: %w", err)
 	}
-
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("delete session rows: %w", err) // codecov:ignore -- modernc sqlite's Result.RowsAffected cannot fail once Exec succeeded (value captured at exec time); needs a fake driver, the same deviation documented for UpsertEncryptedBlob's RowsAffected branch in fault_injection_test.go.
-	}
-	if affected == 0 {
-		return ErrNotFound
-	}
-
-	return nil
+	session.LastSeenAt, _ = parseStoredTime(lastSeenAt)
+	session.ExpiresAt, _ = parseStoredTime(expiresAt)
+	return session, nil
 }
 
 // CountSelfHostedAccounts counts the accounts MAX_ACCOUNTS caps: every

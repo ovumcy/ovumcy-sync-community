@@ -123,7 +123,7 @@ func TestAuthServiceRevokesSession(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 
-	if err := service.RevokeSession(context.Background(), result.SessionToken); err != nil {
+	if _, err := service.RevokeSession(context.Background(), result.SessionToken); err != nil {
 		t.Fatalf("revoke session: %v", err)
 	}
 

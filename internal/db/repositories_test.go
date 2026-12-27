@@ -121,7 +121,7 @@ func TestSessionRepositoryLifecycleAndNotFound(t *testing.T) {
 		t.Fatalf("expected updated last seen time, got %#v", touched)
 	}
 
-	if err := store.DeleteSessionByTokenHash(context.Background(), session.TokenHash); err != nil {
+	if _, err := store.DeleteSessionByTokenHash(context.Background(), session.TokenHash); err != nil {
 		t.Fatalf("delete session: %v", err)
 	}
 
@@ -131,7 +131,7 @@ func TestSessionRepositoryLifecycleAndNotFound(t *testing.T) {
 	if err := store.TouchSession(context.Background(), "missing-session", now); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound for missing touch, got %v", err)
 	}
-	if err := store.DeleteSessionByTokenHash(context.Background(), "missing-hash"); !errors.Is(err, ErrNotFound) {
+	if _, err := store.DeleteSessionByTokenHash(context.Background(), "missing-hash"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound for missing delete, got %v", err)
 	}
 }

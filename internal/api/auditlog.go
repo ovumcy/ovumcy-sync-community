@@ -54,7 +54,7 @@ var auditTOTPCodeRoutes = map[string]bool{
 
 // auditRouteEvents names the routes whose every outcome is an event. Any other
 // route logs only its gate refusals (a bad bearer, a 429, a host or origin
-// refusal) and its 500s.
+// refusal), input it refused (400, 413, 415) and its 500s.
 var auditRouteEvents = map[string]string{
 	"POST /auth/register":                                 "register",
 	"POST /auth/login":                                    "login",
@@ -87,6 +87,9 @@ type auditState struct {
 	// pendingResetApplied: this request applied the account's held
 	// recovery-code reset (TOTP removed, sessions revoked).
 	pendingResetApplied bool
+	// sessionState: "idle" or "expired" when a sign-out ended a session that
+	// was already dead.
+	sessionState string
 }
 
 // auditWriter records the status and the error key of a response. It is the
@@ -183,8 +186,12 @@ func noteAuditGateRefused(writer http.ResponseWriter, gate string) {
 	}
 }
 
-// noteAuditOutcome replaces the result word for a success that is not a plain
-// success (a password check that stops at a second factor).
+func noteAuditSessionState(writer http.ResponseWriter, state string) {
+	if audit := auditOf(writer); audit != nil {
+		audit.state.sessionState = state
+	}
+}
+
 // withPendingResetAudit is the request context with an observer that marks
 // this request's entry when a sign-in or forgot-password applies the
 // account's held reset, naming the account: the apply strips the second
@@ -198,6 +205,8 @@ func withPendingResetAudit(writer http.ResponseWriter, request *http.Request) co
 	})
 }
 
+// noteAuditOutcome replaces the result word for a success that is not a plain
+// success (a password check that stops at a second factor).
 func noteAuditOutcome(writer http.ResponseWriter, outcome string) {
 	if audit := auditOf(writer); audit != nil {
 		audit.state.outcome = outcome
@@ -253,6 +262,11 @@ func auditEvent(pattern string, status int, key string, gate string) (event stri
 			return routeEvent, auditResultError, true
 		}
 		return "internal_error", auditResultError, true
+	case status == http.StatusUnsupportedMediaType,
+		!isRoute && (status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge):
+		// The content-type gate answers ahead of the route, so its 415 is never
+		// the route's own outcome.
+		return "input_refused", auditResultRefused, true
 	case status == http.StatusUnauthorized && !isRoute:
 		// A 401 no token gate wrote, on a route without its own event: the
 		// account or session went away between authentication and the work.
@@ -304,6 +318,9 @@ func (s *Server) logSecurityEvent(audit *auditWriter, request *http.Request) {
 	}
 	if audit.state.pendingResetApplied {
 		attrs = append(attrs, slog.String("pending_reset", "applied"))
+	}
+	if audit.state.sessionState != "" {
+		attrs = append(attrs, slog.String("session_state", audit.state.sessionState))
 	}
 	if s.logClientIP {
 		// The same value the rate limiter keys on: the socket peer, or the
