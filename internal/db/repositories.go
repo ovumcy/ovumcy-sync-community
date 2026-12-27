@@ -2333,6 +2333,20 @@ func (s *Store) CountSelfHostedAccountsInManagedNamespace(ctx context.Context) (
 	return count, nil
 }
 
+// CountAccountsWithTOTPSecret counts accounts that hold an encrypted TOTP
+// secret, a pending enrollment's included.
+func (s *Store) CountAccountsWithTOTPSecret(ctx context.Context) (int, error) {
+	var count int
+	if err := s.db.QueryRowContext(
+		ctx,
+		`SELECT COUNT(1) FROM accounts WHERE totp_secret_encrypted <> ''`,
+	).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count accounts with a TOTP secret: %w", err)
+	}
+
+	return count, nil
+}
+
 func (s *Store) CountDevicesForAccount(ctx context.Context, accountID string) (int, error) {
 	var count int
 	if err := s.db.QueryRowContext(

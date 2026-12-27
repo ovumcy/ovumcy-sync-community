@@ -185,6 +185,9 @@ func runServe(cfg config.Config) error {
 	if !ready {
 		return fmt.Errorf("database schema is not initialized; run `ovumcy-sync-community migrate` first")
 	}
+	if err := checkFieldKeyStrength(readyCtx, store, cfg); err != nil {
+		return err
+	}
 	warnReservedNamespaceAccounts(readyCtx, store) // codecov:ignore -- process wiring reached only by a full serve; the function is covered by its own tests.
 
 	authService := newAuthService(store, cfg) // codecov:ignore -- process wiring reached only by a full serve; newAuthService itself is covered by TestNewAuthServiceAppliesTheConfiguredSessionCap.
