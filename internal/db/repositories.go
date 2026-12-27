@@ -2677,7 +2677,7 @@ func writeEncryptedBlob(
 		return advanceEncryptedBlobAboveCeiling(ctx, tx, generationCeiling, blob, expectedGeneration)
 	}
 	updatedAt := blob.UpdatedAt.UTC().Format(time.RFC3339Nano)
-	legacyFloor := legacyRowFloor(generationCeiling)
+	legacyFloor := LegacyRowFloor(generationCeiling)
 	query := upsertEncryptedBlobSQL
 	args := []any{
 		blob.AccountID,
@@ -2730,8 +2730,9 @@ func writeEncryptedBlob(
 // the step cannot open it to an older write (SYNC-29 L11-2).
 const legacyRowMargin = int64(365 * 24 * time.Hour / time.Millisecond)
 
-// legacyRowFloor is generationCeiling + legacyRowMargin, saturating.
-func legacyRowFloor(generationCeiling int64) int64 {
+// LegacyRowFloor is generationCeiling + legacyRowMargin, saturating: only a
+// stored generation above it may be replaced by one that does not advance it.
+func LegacyRowFloor(generationCeiling int64) int64 {
 	if generationCeiling > math.MaxInt64-legacyRowMargin {
 		return math.MaxInt64
 	}
@@ -2760,7 +2761,7 @@ WHERE excluded.generation > encrypted_blobs.generation
 
 // replaceEncryptedBlobAtGenerationSQL's "generation < ?2" (the new
 // generation) keeps the strictly-greater rule alongside the expected match;
-// "generation > ?9" (legacyRowFloor of the ceiling) waives only the advance
+// "generation > ?9" (LegacyRowFloor of the ceiling) waives only the advance
 // for a pre-upgrade row, never the expected match.
 const replaceEncryptedBlobAtGenerationSQL = `
 UPDATE encrypted_blobs SET

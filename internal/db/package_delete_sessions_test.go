@@ -10,6 +10,62 @@ import (
 	"testing"
 )
 
+// packageRemoval matches a statement that can remove recovery_key_packages
+// rows, under any schema prefix and quoting and with comments between tokens.
+// A table rebuild shows as its DROP or as the RENAME of the old table.
+var packageRemoval = func() *regexp.Regexp {
+	const (
+		gap    = `(?:\s|/\*.*?\*/|--[^\n]*\n)`
+		schema = `(?:["'\x60\[]?\w+["'\x60\]]?` + gap + `*\.` + gap + `*)?`
+		table  = gap + `+` + schema + `["'\x60\[]?recovery_key_packages\b["'\x60\]]?`
+	)
+	words := func(list ...string) string { return strings.Join(list, gap+`+`) }
+	return regexp.MustCompile(`(?is)` + strings.Join([]string{
+		`(?:` + strings.Join([]string{
+			words(`DELETE`, `FROM`),
+			words(`REPLACE`, `INTO`),
+			words(`UPDATE`, `OR`, `REPLACE`),
+			words(`DROP`, `TABLE`) + `(?:` + gap + `+` + words(`IF`, `EXISTS`) + `)?`,
+		}, `|`) + `)` + table,
+		words(`ALTER`, `TABLE`) + table + gap + `+RENAME` + gap + `+TO\b`,
+		words(`CREATE`, `TABLE`) + `[^;]*recovery_key_packages[^;]*` + words(`ON`, `CONFLICT`, `REPLACE`),
+	}, `|`))
+}()
+
+func TestPackageRemovalPatternSeesEverySpelling(t *testing.T) {
+	for _, statement := range []string{
+		`DELETE FROM recovery_key_packages`,
+		"delete\n  from main.recovery_key_packages where account_id = ?",
+		`DELETE FROM "main"."recovery_key_packages"`,
+		"DELETE FROM [main] . [recovery_key_packages]",
+		`DELETE /* old rows */ FROM recovery_key_packages`,
+		"DELETE FROM -- old rows\n recovery_key_packages",
+		`INSERT OR REPLACE INTO recovery_key_packages (account_id) VALUES (?)`,
+		`REPLACE INTO recovery_key_packages (account_id) VALUES (?)`,
+		`UPDATE OR REPLACE recovery_key_packages SET account_id = ?`,
+		`DROP TABLE recovery_key_packages`,
+		`DROP TABLE IF EXISTS main.recovery_key_packages`,
+		`ALTER TABLE recovery_key_packages RENAME TO recovery_key_packages_old`,
+		`CREATE TABLE recovery_key_packages (account_id TEXT PRIMARY KEY ON CONFLICT REPLACE)`,
+	} {
+		if !packageRemoval.MatchString(statement) {
+			t.Errorf("not recognised: %q", statement)
+		}
+	}
+	for _, statement := range []string{
+		`SELECT 1 FROM recovery_key_packages`,
+		`INSERT INTO recovery_key_packages (account_id) VALUES (?)`,
+		`UPDATE recovery_key_packages SET updated_at = ?`,
+		`ALTER TABLE recovery_key_packages ADD COLUMN note TEXT`,
+		`DELETE FROM recovery_key_packages_archive`,
+		"DELETE FROM sessions;\nSELECT 1 FROM recovery_key_packages",
+	} {
+		if match := packageRemoval.FindString(statement); match != "" {
+			t.Errorf("wrongly matched %q in %q", match, statement)
+		}
+	}
+}
+
 // A session's expected_phrase_fingerprint_hex is a mint-time snapshot of the
 // account's package. It stays sound only while no path removes a package row
 // and leaves that account's sessions live: the only removals are the
@@ -29,7 +85,6 @@ func TestEveryPackageDeleteAlsoDeletesSessions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list migrations: %v", err)
 	}
-	removal := regexp.MustCompile(`(?is)(DELETE\s+FROM|REPLACE\s+INTO|INSERT\s+OR\s+REPLACE\s+INTO)\s+(main\.)?["'\x60\[]?recovery_key_packages\b|CREATE\s+TABLE[^;]*recovery_key_packages[^;]*ON\s+CONFLICT\s+REPLACE`)
 	quotedName := 0
 	for _, source := range append(sources, migrations...) {
 		if strings.HasSuffix(source, "_test.go") {
@@ -39,7 +94,7 @@ func TestEveryPackageDeleteAlsoDeletesSessions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", source, err)
 		}
-		if match := removal.Find(body); match != nil {
+		if match := packageRemoval.Find(body); match != nil {
 			t.Errorf("%s removes package rows directly (%q): delete them through deleteAccountChildRows so sessions go too", source, match)
 		}
 		if strings.HasSuffix(source, ".go") {

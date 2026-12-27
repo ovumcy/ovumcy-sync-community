@@ -3,9 +3,12 @@ package services
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ovumcy/ovumcy-sync-community/internal/models"
 )
 
 // On a TOTP-enrolled account a differing package needs a current code; a
@@ -70,6 +73,43 @@ func TestRekeyOnTOTPAccountRefusesBeforeSpendingTheCode(t *testing.T) {
 		ExpectedGeneration: expectGeneration(base),
 	}); err != nil {
 		t.Fatalf("the code must still be usable after the refusals: %v", err)
+	}
+}
+
+// A stored generation a little above the ceiling (the server clock stepped
+// back) still refuses a write that does not advance it, so that refusal too
+// comes before the code is spent.
+func TestRekeyAboveTheCeilingRefusesBeforeSpendingTheCode(t *testing.T) {
+	f := newStepUpCodeFixture(t)
+	ctx := context.Background()
+	base := f.sync.now().UTC().UnixMilli()
+	stored := maxAcceptableBlobGeneration(f.sync.now()) + time.Hour.Milliseconds()
+	seed := rekeyBlobInput("written-before-the-step-back", stored)
+	if _, err := f.sync.store.UpsertEncryptedBlob(ctx, f.stepUp("").SessionTokenHash, math.MaxInt64, models.EncryptedBlob{
+		AccountID:      f.accountID,
+		SchemaVersion:  seed.SchemaVersion,
+		Generation:     seed.Generation,
+		ChecksumSHA256: seed.ChecksumSHA256,
+		Ciphertext:     seed.Ciphertext,
+		CiphertextSize: len(seed.Ciphertext),
+		UpdatedAt:      f.sync.now().UTC(),
+	}); err != nil {
+		t.Fatalf("seed blob: %v", err)
+	}
+	rekey := func(generation int64) error {
+		_, _, err := f.sync.Rekey(ctx, f.accountID, f.stepUp(f.code()), RekeyInput{
+			RecoveryKey:        validRecoveryKeyInput(strings.Repeat("c", 16)),
+			Blob:               rekeyBlobInput("k1", generation),
+			ExpectedGeneration: expectGeneration(stored),
+		})
+		return err
+	}
+
+	if err := rekey(base); !errors.Is(err, ErrStaleGeneration) {
+		t.Fatalf("a rekey below the stored generation: expected ErrStaleGeneration, got %v", err)
+	}
+	if err := rekey(stored + 1); err != nil {
+		t.Fatalf("the code must still be usable after the refusal: %v", err)
 	}
 }
 
