@@ -77,6 +77,9 @@ func TestSignOutEntryNamesTheAccountAndADeadSession(t *testing.T) {
 		{name: "live"},
 		{name: "idle", query: `UPDATE sessions SET last_seen_at = ?`, at: past(2 * time.Hour), want: "idle"},
 		{name: "expired", query: `UPDATE sessions SET expires_at = ?`, at: past(time.Minute), want: "expired"},
+		// The row is deleted before its instants are read, so an unreadable one
+		// must not turn the finished logout into an error.
+		{name: "unreadable expiry", query: `UPDATE sessions SET expires_at = ?`, at: "not an instant", want: "expired"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			var sink bytes.Buffer
