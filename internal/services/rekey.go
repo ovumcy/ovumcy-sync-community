@@ -96,7 +96,7 @@ func (s *SyncService) precheckRekeyGeneration(ctx context.Context, accountID str
 	switch {
 	case expected == 0 && found,
 		expected > 0 && (!found || stored != expected),
-		found && stored >= generation && stored <= ceiling:
+		found && stored >= generation && stored <= db.LegacyRowFloor(ceiling):
 		return ErrStaleGeneration
 	}
 	return nil
