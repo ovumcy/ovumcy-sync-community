@@ -18,6 +18,11 @@ var ErrInvalidCredentials = errors.New("invalid_credentials")
 var ErrUnauthorized = errors.New("unauthorized")
 var ErrInvalidCurrentPassword = errors.New("invalid_current_password")
 
+// ErrRecoveryCodeChanged: the recovery code or the password moved while a
+// regeneration was in flight and the caller's session is still live, so the
+// regeneration wrote nothing.
+var ErrRecoveryCodeChanged = errors.New("recovery_code_changed")
+
 // ErrAccountLimitReached: MAX_ACCOUNTS self-hosted accounts already exist.
 var ErrAccountLimitReached = errors.New("account_limit_reached")
 
@@ -596,24 +601,39 @@ func (s *AuthService) ChangePassword(
 	// all. A reset, another change, a regeneration or a TOTP enable landing
 	// during bcrypt wins (ErrInvalidCurrentPassword: the verification is
 	// stale); a revoked session or deleted account answers ErrUnauthorized.
-	if err := s.store.ChangeAccountPassword(
-		ctx,
-		accountID,
-		account.PasswordHash,
-		account.RecoveryCodeHash,
-		newHash,
-		recoveryHash,
-		currentSessionTokenHash,
-	); err != nil {
-		switch {
-		case errors.Is(err, db.ErrConflict):
-			return "", ErrInvalidCurrentPassword
-		case errors.Is(err, db.ErrNotFound):
-			return "", ErrUnauthorized
-		}
-		return "", err
+	change := func(verifiedHash string) error {
+		return s.store.ChangeAccountPassword(
+			ctx,
+			accountID,
+			verifiedHash,
+			account.RecoveryCodeHash,
+			newHash,
+			recoveryHash,
+			currentSessionTokenHash,
+		)
 	}
-	return plainRecovery, nil
+	err = change(account.PasswordHash)
+	if errors.Is(err, db.ErrConflict) {
+		// A sign-in's rehash moves the hash without changing the password, so
+		// a miss on a hash the password still matches is retried once. A moved
+		// recovery code misses again.
+		current, findErr := s.store.FindAccountByID(ctx, accountID)
+		switch {
+		case findErr != nil:
+			err = findErr // codecov:ignore -- the transaction above just read the same row; a failure isolated to this read needs a delete in between or a fake driver (as in disableConflict).
+		case security.ComparePasswordHash(current.PasswordHash, currentPassword) == nil:
+			err = change(current.PasswordHash)
+		}
+	}
+	switch {
+	case err == nil:
+		return plainRecovery, nil
+	case errors.Is(err, db.ErrConflict):
+		return "", ErrInvalidCurrentPassword
+	case errors.Is(err, db.ErrNotFound):
+		return "", ErrUnauthorized
+	}
+	return "", err
 }
 
 // ForgotPassword verifies an account-level recovery code and issues a
@@ -857,11 +877,9 @@ func (s *AuthService) RegenerateRecoveryCode(
 	}
 
 	// ErrSessionRevoked: the caller's session was revoked while the body was
-	// in flight. ErrConflict: the code or the password changed since the read
-	// above (a TOTP enable, a reset, a password change, or a concurrent
-	// regeneration). The first three from another session have revoked this
-	// one; a concurrent regeneration has not, and gets the same 401 — rare,
-	// and never a code landed on credentials that are no longer current.
+	// in flight. ErrConflict: the session is live, but the code or the
+	// password hash changed since the read above — a concurrent regeneration,
+	// a sign-in's rehash, or a credential change by this same session.
 	err = s.store.UpdateAccountRecoveryCodeHash(
 		ctx, accountID, stepUp.SessionTokenHash, account.RecoveryCodeHash, account.PasswordHash, recoveryHash,
 	)
@@ -870,15 +888,16 @@ func (s *AuthService) RegenerateRecoveryCode(
 		return plainRecovery, nil
 	case errors.Is(err, db.ErrSessionRevoked):
 		return "", ErrUnauthorized
+	case errors.Is(err, db.ErrConflict):
+		return "", ErrRecoveryCodeChanged
 	// codecov:ignore:start -- the branches below need the account row or the
 	// accounts table to fail specifically for THIS write, after the
 	// FindAccountByID lookup above has already succeeded against the same
-	// table within this one synchronous call: ErrNotFound and ErrConflict are
-	// TOCTOUs (same class as the managed_bridge_service.go precedents) and the
-	// generic case needs a fake driver (same same-table-multi-step limitation
-	// as the RowsAffected/COMMIT deviations in
-	// internal/db/fault_injection_test.go).
-	case errors.Is(err, db.ErrNotFound), errors.Is(err, db.ErrConflict):
+	// table within this one synchronous call: ErrNotFound is a TOCTOU (same
+	// class as the managed_bridge_service.go precedents) and the generic case
+	// needs a fake driver (same same-table-multi-step limitation as the
+	// RowsAffected/COMMIT deviations in internal/db/fault_injection_test.go).
+	case errors.Is(err, db.ErrNotFound):
 		return "", ErrUnauthorized
 	}
 	return "", err
