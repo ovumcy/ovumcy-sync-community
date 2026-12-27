@@ -136,6 +136,9 @@ the variable and never its value. Check them before pulling the new image:
   snippet): generate one with `openssl rand -hex 32`. Changing the key makes already-enrolled TOTP
   secrets unreadable, so an account that enrolled under such a key must disable 2FA first, or
   re-enroll after the key is replaced.
+- `FIELD_ENCRYPTION_KEY` with fewer than 16 distinct byte values, refused by `serve` only and only
+  while no account has a stored TOTP secret: generate a new one. With a stored secret the server
+  starts and warns; rotate the key as described in [self-hosting.md](self-hosting.md).
 - `PASSWORD_RESET_TOTP_DELAY` outside `24h` to `720h`.
 - `MANAGED_BRIDGE_TOKEN` / `METRICS_BEARER_TOKEN` with fewer than 8 distinct characters or a
   placeholder word (`changeme`, `example`, `placeholder`, `replace-me`).

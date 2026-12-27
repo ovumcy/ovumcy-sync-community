@@ -841,15 +841,7 @@ var placeholderTokenMarkers = []string{"changeme", "change-me", "change_me", "pl
 // weakBearerToken reports a token that clears the length floor yet is a
 // placeholder: too few distinct bytes ("aaaa…", "abab…") or a marker word.
 func weakBearerToken(token string) bool {
-	var seen [256]bool
-	distinct := 0
-	for i := range len(token) {
-		if !seen[token[i]] {
-			seen[token[i]] = true
-			distinct++
-		}
-	}
-	if distinct < minBearerTokenDistinctBytes {
+	if distinctBytes(token) < minBearerTokenDistinctBytes {
 		return true
 	}
 	lower := strings.ToLower(token)
@@ -916,6 +908,30 @@ func (c Config) DevPlaceholderSecretsWarning() string {
 		return "ALLOW_DEV_PLACEHOLDER_SECRETS is true but no published placeholder is in use; unset it"
 	}
 	return "ALLOW_DEV_PLACEHOLDER_SECRETS is true and " + strings.Join(inUse, ", ") + " run on a public dev-overlay default; never on a deployment"
+}
+
+// minFieldKeyDistinctBytes is the fewest distinct byte values a field key may
+// carry; 32 random bytes hold about 30, and fewer than 16 less than once in
+// 10^16 keys.
+const minFieldKeyDistinctBytes = 16
+
+// WeakFieldKey reports a key typed by hand rather than generated. It is not
+// part of Validate: whether a weak key may still run depends on the secrets
+// the database already holds under it.
+func WeakFieldKey(key []byte) bool {
+	return distinctBytes(key) < minFieldKeyDistinctBytes
+}
+
+func distinctBytes[T string | []byte](value T) int {
+	var seen [256]bool
+	distinct := 0
+	for i := range len(value) {
+		if !seen[value[i]] {
+			seen[value[i]] = true
+			distinct++
+		}
+	}
+	return distinct
 }
 
 func allZeroBytes(b []byte) bool {
