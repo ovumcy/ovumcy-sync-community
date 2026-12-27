@@ -90,6 +90,9 @@ func run(args []string) error {
 		if warning := cfg.DevPlaceholderSecretsWarning(); warning != "" {
 			log.Printf("WARNING: %s", warning)
 		}
+		if warning := config.ExposedSecretFilesWarning(); warning != "" {
+			log.Printf("WARNING: %s", warning) // codecov:ignore -- the warning's text is covered in internal/config; this line only prints it.
+		}
 		return runServe(cfg)
 	case "migrate":
 		return runMigrate(cfg)
@@ -292,14 +295,18 @@ func runServe(cfg config.Config) error {
 		)
 	}()
 
+	listener, err := listenCapped(cfg.BindAddr, maxOpenConnections)
+	if err != nil {
+		return fmt.Errorf("serve: %w", err)
+	}
 	var serveErr error
 	if tlsConfig != nil {
 		log.Printf("ovumcy-sync-community listening on %s (TLS)", cfg.BindAddr)
 		// The certificate is already in server.TLSConfig.
-		serveErr = server.ListenAndServeTLS("", "")
+		serveErr = server.ServeTLS(listener, "", "")
 	} else {
 		log.Printf("ovumcy-sync-community listening on %s", cfg.BindAddr)
-		serveErr = server.ListenAndServe()
+		serveErr = server.Serve(listener)
 	}
 	if serveErr != nil && serveErr != http.ErrServerClosed {
 		return fmt.Errorf("serve: %w", serveErr)

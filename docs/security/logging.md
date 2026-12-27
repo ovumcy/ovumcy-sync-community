@@ -70,6 +70,7 @@ or route event with `error_class` `panic:<type>`.
 | Event | Content | Source |
 | --- | --- | --- |
 | Startup | Database path, "applied database migrations", listen address | `main.go` |
+| Exposed secret file | A `WARNING` naming the `*_FILE` or `TLS_KEY_FILE` variable whose file every user can access; never the path or the content | `main.go` |
 | Database close failure | The close error | `main.go` |
 | Fatal startup error | The configuration or startup error | `main.go` |
 | Lapsed-account sweep | Counts examined and deleted; one `account_id=<id>` line per deleted account; the sweep error, if any; a notice when the in-process sweep is disabled | `main.go` |
