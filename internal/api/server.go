@@ -292,11 +292,12 @@ func (s *Server) ServeHTTP(rawWriter http.ResponseWriter, request *http.Request)
 	// refuses.
 	// The type is checked first so a JSON request is never peeked: the peek
 	// would wait on the client ahead of the limiters.
-	// A bridge route also refuses an explicit non-JSON type on an empty body:
-	// a bodiless revoke still deletes, and only managed calls the bridge.
-	contentType := request.Header.Get("Content-Type")
-	if !isJSONMediaType(contentType) &&
-		((contentType != "" && strings.HasPrefix(request.URL.Path, "/managed/")) || requestHasBody(request)) {
+	// A bridge route also refuses an explicit non-JSON type, an empty header
+	// value included, on an empty body: a bodiless revoke still deletes, and
+	// only managed calls the bridge.
+	_, typeDeclared := request.Header["Content-Type"]
+	if !isJSONMediaType(request.Header.Get("Content-Type")) &&
+		((typeDeclared && strings.HasPrefix(request.URL.Path, "/managed/")) || requestHasBody(request)) {
 		// The mux has not run yet, so the entry's route is looked up here.
 		_, request.Pattern = s.mux.Handler(request)
 		writeError(writer, http.StatusUnsupportedMediaType, "unsupported_media_type")

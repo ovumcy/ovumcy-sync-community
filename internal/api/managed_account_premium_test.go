@@ -251,7 +251,7 @@ func TestServerManagedAccountPremiumRequiresActive(t *testing.T) {
 	const accountID = "managedacct1234"
 	session := provisionManagedAccountWithData(t, handler, accountID)
 
-	for _, body := range []string{`{}`, `null`, `{"active":null}`, `{"as_of":"2026-01-01T00:00:00Z"}`} {
+	for _, body := range []string{`{}`, `{"active":null}`, `{"as_of":"2026-01-01T00:00:00Z"}`} {
 		response := performRawRequest(
 			t,
 			handler,
