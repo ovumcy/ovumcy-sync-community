@@ -182,10 +182,19 @@ backup as described below.
 - Restore `FIELD_ENCRYPTION_KEY` to the value that matches the restored data.
 - **A restore also undoes security changes made since the backup.** Sessions signed out or revoked
   since then work again until they expire, and a changed password, recovery code or 2FA setup is back
-  to its old value; an account deleted since then is back too. Before you start the server on the
-  restored file, end every session with the statement in
-  [auth-policy-and-rate-limits.md](security/auth-policy-and-rate-limits.md) ("every session on the
-  server"), and tell account owners to repeat any password or 2FA change they made after the backup,
-  first of all one made because a credential had leaked.
+  to its old value; an account deleted since then is back too, and so is a recovery-code reset the
+  owner has cancelled, which would then complete at a later sign-in and remove 2FA. After `migrate`
+  and before you start the server on the restored file, end every session and drop every waiting
+  reset:
+
+  ```sh
+  sqlite3 ./data/ovumcy-sync-community.sqlite "DELETE FROM sessions; DELETE FROM password_reset_tokens;"
+  sqlite3 ./data/ovumcy-sync-community.sqlite "DELETE FROM pending_password_resets;"
+  ```
+
+  A build without held resets has no such table, so the second command then reports
+  `no such table` and there is nothing to drop. Tell account owners to repeat any password,
+  recovery-code or 2FA change they made after the backup, first of all one made because a
+  credential had leaked.
 
 Symptoms during an upgrade are covered in [troubleshooting.md](troubleshooting.md).
