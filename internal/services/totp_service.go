@@ -615,7 +615,9 @@ func (s *TOTPService) IssueChallengeForVerifiedPassword(
 // claims the matching TOTP step, deletes the challenge, and creates a fresh
 // session for the account. Errors are deliberately specific enough to drive
 // retry vs. restart UX (invalid_code is retryable in-place; challenge_invalid
-// means the caller must start over).
+// means the caller must start over). Once the challenge row is found, an error
+// comes with a result that holds only its AccountID, for the security log; the
+// caller never sends it.
 func (s *TOTPService) VerifyChallenge(
 	ctx context.Context,
 	challengeID string,
@@ -634,6 +636,19 @@ func (s *TOTPService) VerifyChallenge(
 		return AuthResult{}, err
 	}
 
+	result, err := s.verifyFoundChallenge(ctx, challenge, challengeID, code)
+	if err != nil {
+		return AuthResult{AccountID: challenge.AccountID}, err
+	}
+	return result, nil
+}
+
+func (s *TOTPService) verifyFoundChallenge(
+	ctx context.Context,
+	challenge models.TOTPChallenge,
+	challengeID string,
+	code string,
+) (AuthResult, error) {
 	now := s.now().UTC()
 	if !challenge.ExpiresAt.After(now) || challenge.FailedAttempts >= maxTOTPChallengeFailedAttempts {
 		// An exhausted challenge whose best-effort burn failed is dead too:

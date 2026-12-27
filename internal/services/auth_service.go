@@ -885,19 +885,37 @@ func (s *AuthService) RegenerateRecoveryCode(
 	// codecov:ignore:end
 }
 
-func (s *AuthService) RevokeSession(ctx context.Context, sessionToken string) error {
+// RevokedSession describes the session a sign-out ended, for the security log.
+type RevokedSession struct {
+	AccountID string
+	// DeadState is "expired" or "idle" when the session was already past that
+	// bound and signed nobody in; empty for a live one.
+	DeadState string
+}
+
+// RevokeSession deletes the session sessionToken names, a dead one included.
+func (s *AuthService) RevokeSession(ctx context.Context, sessionToken string) (RevokedSession, error) {
 	if sessionToken == "" {
-		return ErrUnauthorized
+		return RevokedSession{}, ErrUnauthorized
 	}
 
-	if err := s.store.DeleteSessionByTokenHash(ctx, security.HashToken(sessionToken)); err != nil {
+	session, err := s.store.DeleteSessionByTokenHash(ctx, security.HashToken(sessionToken))
+	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			return ErrUnauthorized
+			return RevokedSession{}, ErrUnauthorized
 		}
-		return err
+		return RevokedSession{}, err
 	}
 
-	return nil
+	revoked := RevokedSession{AccountID: session.AccountID}
+	now := s.now().UTC()
+	switch {
+	case !session.ExpiresAt.After(now):
+		revoked.DeadState = "expired"
+	case sessionIdle(session, s.store.SessionIdleTTL(), now):
+		revoked.DeadState = "idle"
+	}
+	return revoked, nil
 }
 
 // DeleteAccount permanently erases every row this server holds for

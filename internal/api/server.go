@@ -297,6 +297,8 @@ func (s *Server) ServeHTTP(rawWriter http.ResponseWriter, request *http.Request)
 	contentType := request.Header.Get("Content-Type")
 	if !isJSONMediaType(contentType) &&
 		((contentType != "" && strings.HasPrefix(request.URL.Path, "/managed/")) || requestHasBody(request)) {
+		// The mux has not run yet, so the entry's route is looked up here.
+		_, request.Pattern = s.mux.Handler(request)
 		writeError(writer, http.StatusUnsupportedMediaType, "unsupported_media_type")
 		return
 	}
@@ -1058,6 +1060,7 @@ func (s *Server) handleTOTPChallenge(writer http.ResponseWriter, request *http.R
 
 	result, err := s.totp.VerifyChallenge(request.Context(), payload.ChallengeID, payload.Code)
 	if err != nil {
+		noteAuditAccount(writer, result.AccountID)
 		mapTOTPError(writer, err)
 		return
 	}
@@ -1130,7 +1133,8 @@ func (s *Server) handleLogout(writer http.ResponseWriter, request *http.Request)
 		return
 	}
 
-	if err := s.auth.RevokeSession(request.Context(), bearerTokenFromRequest(request)); err != nil {
+	revoked, err := s.auth.RevokeSession(request.Context(), bearerTokenFromRequest(request))
+	if err != nil {
 		if errors.Is(err, services.ErrUnauthorized) {
 			noteAuditGateRefused(writer, auditGateBearer)
 			writeError(writer, http.StatusUnauthorized, "unauthorized")
@@ -1147,6 +1151,8 @@ func (s *Server) handleLogout(writer http.ResponseWriter, request *http.Request)
 	// shared address would otherwise run out of successful logouts.
 	s.authLimiter.Refund(slot)
 
+	noteAuditAccount(writer, revoked.AccountID)
+	noteAuditSessionState(writer, revoked.DeadState)
 	writeJSON(writer, http.StatusOK, map[string]string{"status": "revoked"})
 }
 

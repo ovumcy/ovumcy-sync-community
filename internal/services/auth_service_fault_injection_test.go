@@ -289,7 +289,7 @@ func TestChangePasswordRefusesAfterTheCallersSessionWasRevoked(t *testing.T) {
 		t.Fatalf("login: %v", err)
 	}
 	service.hashPassword = func(p string) (string, error) {
-		if err := store.DeleteSessionByTokenHash(ctx, security.HashToken(attacker.SessionToken)); err != nil {
+		if _, err := store.DeleteSessionByTokenHash(ctx, security.HashToken(attacker.SessionToken)); err != nil {
 			t.Fatalf("revoke the caller's session: %v", err)
 		}
 		return security.HashPassword(p)
@@ -589,7 +589,7 @@ func TestRevokeSessionSurfacesStoreError(t *testing.T) {
 	service := NewAuthService(store, 24*time.Hour)
 	dropTable(t, dbPath, "sessions")
 
-	err := service.RevokeSession(context.Background(), "any-session-token")
+	_, err := service.RevokeSession(context.Background(), "any-session-token")
 	if err == nil || errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("expected a store-failure error, not ErrUnauthorized, got %v", err)
 	}

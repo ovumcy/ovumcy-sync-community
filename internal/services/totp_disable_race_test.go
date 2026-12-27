@@ -167,7 +167,7 @@ func TestDisableRefusesACallerSessionRevokedMidRequest(t *testing.T) {
 	totp.now = func() time.Time {
 		if !revoked {
 			revoked = true
-			if err := auth.store.DeleteSessionByTokenHash(ctx, security.HashToken(token)); err != nil {
+			if _, err := auth.store.DeleteSessionByTokenHash(ctx, security.HashToken(token)); err != nil {
 				t.Fatalf("revoke session: %v", err)
 			}
 		}

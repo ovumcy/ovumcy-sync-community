@@ -956,7 +956,7 @@ func TestDeviceAndSessionQueriesReturnErrorWhenTablesAreDropped(t *testing.T) {
 	} else if errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected a store-failure error, not ErrNotFound, got %v", err)
 	}
-	if err := store.DeleteSessionByTokenHash(ctx, "token-hash"); err == nil {
+	if _, err := store.DeleteSessionByTokenHash(ctx, "token-hash"); err == nil {
 		t.Fatal("expected error deleting session after sessions table is dropped")
 	} else if errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected a store-failure error, not ErrNotFound, got %v", err)

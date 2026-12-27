@@ -129,7 +129,7 @@ func TestStepUpWritesRefuseARevokedCallerSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
-	if err := store.DeleteSessionByTokenHash(ctx, security.HashToken(caller.SessionToken)); err != nil {
+	if _, err := store.DeleteSessionByTokenHash(ctx, security.HashToken(caller.SessionToken)); err != nil {
 		t.Fatalf("revoke the caller's session: %v", err)
 	}
 
