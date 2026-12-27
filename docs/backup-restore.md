@@ -95,13 +95,18 @@ docker compose run --rm ovumcy-sync-community migrate
    newer schema without complaint — so before starting one of them, make sure
    the file you restored is the backup taken before the upgrade.
 
-4. Start the service again:
+4. End the sessions and waiting password resets the backup brought back. The
+   restore undoes every sign-out, revoke and credential change made since the
+   backup; the commands and what to tell account owners are in
+   [upgrading.md](upgrading.md) ("Rollback limits").
+
+5. Start the service again:
 
 ```bash
 docker compose up --build
 ```
 
-5. Verify:
+6. Verify:
    - `GET /readyz` returns `200`
    - account login still works
    - `GET /sync/blob` and `GET /sync/recovery-key` still work for a known test account
