@@ -622,6 +622,13 @@ paths:
                   value: { error: totp_replayed }
                 unauthorized:
                   value: { error: unauthorized }
+        "409":
+          description: The recovery code or the password changed while this request was in flight and the session is still live. Nothing was written; a code issued by another request meanwhile is the valid one. Generating again is safe.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example: { error: recovery_code_changed }
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
         "429":

@@ -733,18 +733,21 @@ func (s *TOTPService) verifyFoundChallenge(
 		s.observeChallengeCompletion("replayed")
 		return AuthResult{}, ErrTOTPReplayed
 	}
-	budget.succeedSignIn(reservation)
 	if underPrevious && claimedOn == account.TOTPSecretEncrypted {
 		s.reencryptSecret(ctx, account.ID, account.TOTPSecretEncrypted, rawSecret)
 	}
 
 	result, err := s.auth.createSessionConsumingChallenge(ctx, account.ID, security.HashToken(challengeID))
 	if err != nil {
+		// A right code is not a spent guess, but without a session it is no
+		// sign-in either: the client's earlier failures stay counted.
+		budget.limiter.refund(reservation)
 		if errors.Is(err, ErrTOTPChallengeInvalid) {
 			s.observeChallengeCompletion("challenge_invalid")
 		}
 		return AuthResult{}, err
 	}
+	budget.succeedSignIn(reservation)
 
 	s.observeChallengeCompletion("ok")
 	return result, nil

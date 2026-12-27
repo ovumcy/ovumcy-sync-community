@@ -1090,6 +1090,8 @@ func mapTOTPError(writer http.ResponseWriter, err error) {
 		writeError(writer, http.StatusConflict, "totp_enrollment_not_started")
 	case errors.Is(err, services.ErrTOTPEnrollmentDiscarded):
 		writeError(writer, http.StatusConflict, "totp_enrollment_discarded")
+	case errors.Is(err, services.ErrRecoveryCodeChanged):
+		writeError(writer, http.StatusConflict, "recovery_code_changed")
 	case errors.Is(err, services.ErrInvalidCurrentPassword),
 		errors.Is(err, services.ErrCurrentPasswordMissing):
 		writeError(writer, http.StatusUnauthorized, "invalid_current_password")
