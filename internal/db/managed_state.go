@@ -183,6 +183,37 @@ WHERE account_id = ? AND token_hash = ? AND operation = ? AND recovery_key_id = 
 	return nil
 }
 
+// EndManagedSessions deletes every session of every managed account and every
+// state permission, and returns the number of sessions. `serve` runs it before
+// it listens: a database restored from a backup would accept the sessions of
+// its time again. Self-hosted sessions stay.
+func (s *Store) EndManagedSessions(ctx context.Context) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin end managed sessions: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+
+	result, err := tx.ExecContext(ctx,
+		`DELETE FROM sessions WHERE account_id IN (SELECT id FROM accounts WHERE mode = 'managed')`)
+	if err != nil {
+		return 0, fmt.Errorf("delete managed sessions: %w", err)
+	}
+	ended, err := result.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count deleted managed sessions: %w", err) // codecov:ignore -- modernc sqlite's Result.RowsAffected cannot fail once Exec succeeded; needs a fake driver.
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM managed_state_permissions`); err != nil {
+		return 0, fmt.Errorf("delete state permissions: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit end managed sessions: %w", err) // codecov:ignore -- COMMIT on a transaction whose statements all succeeded needs a fake driver, the same deviation documented for DeleteManagedAccount's COMMIT branch in fault_injection_test.go.
+	}
+	return ended, nil
+}
+
 // permitOperation names the permission a managed write needs, "" for none. A
 // write that brings the outstanding entry back needs none for what it holds up
 // to that entry, be it a phrase change or, in a start-over, another scope: the

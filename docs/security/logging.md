@@ -75,7 +75,7 @@ or route event with `error_class` `panic:<type>`.
 
 | Event | Content | Source |
 | --- | --- | --- |
-| Startup | Database path, "applied database migrations", listen address | `main.go` |
+| Startup | Database path, "applied database migrations", the number of managed accounts' sessions `serve` ended, listen address | `main.go` |
 | Exposed secret file | A `WARNING` naming the `*_FILE` or `TLS_KEY_FILE` variable whose file every user can access; never the path or the content | `main.go` |
 | Weak field key | A `WARNING` naming `FIELD_ENCRYPTION_KEY` or `FIELD_ENCRYPTION_KEY_PREVIOUS` with the rotation steps; never the key | `field_key_strength.go` |
 | Database close failure | The close error | `main.go` |

@@ -324,6 +324,52 @@ func TestEndingManagedAccessDropsThePermission(t *testing.T) {
 	}
 }
 
+func TestEndManagedSessionsKeepsSelfHostedOnes(t *testing.T) {
+	ctx := context.Background()
+	store := seedManagedState(t)
+	seedFaultInjectionAccount(t, store, "self-hosted")
+	seedChangePasswordSession(t, store, "self-hosted", "kept")
+	before := dumpState(t, store)
+
+	// A mint between two calls: each call ends what it finds.
+	for start, want := range []int64{1, 0, 2} {
+		if start == 2 {
+			seedChangePasswordSession(t, store, stateAccount, "minted")
+			seedChangePasswordSession(t, store, stateAccount, "minted-too")
+		}
+		ended, err := store.EndManagedSessions(ctx)
+		if err != nil || ended != want {
+			t.Fatalf("start %d ended %d sessions, error %v; want %d", start, ended, err, want)
+		}
+		if countStateRows(t, store, "sessions") != 1 || countStateRows(t, store, "managed_state_permissions") != 0 {
+			t.Fatalf("start %d left a managed session or a permission, or ended a self-hosted session", start)
+		}
+		if _, err := store.FindSessionByTokenHash(ctx, "kept"); err != nil {
+			t.Fatalf("start %d: the self-hosted session is gone: %v", start, err)
+		}
+	}
+	if dumpState(t, store) != before || countStateRows(t, store, "managed_expected_entries") != 1 {
+		t.Fatal("ending sessions changed what the account stores")
+	}
+}
+
+func TestAFailedEndOfManagedSessionsEndsNone(t *testing.T) {
+	for _, table := range []string{"sessions", "managed_state_permissions"} {
+		t.Run(table, func(t *testing.T) {
+			store := seedManagedState(t)
+			if _, err := store.db.Exec(`CREATE TRIGGER fault BEFORE DELETE ON ` + table + ` BEGIN SELECT RAISE(ABORT, 'injected'); END`); err != nil { // #nosec G202 -- fixed table names
+				t.Fatalf("install fault: %v", err)
+			}
+			if _, err := store.EndManagedSessions(context.Background()); err == nil || !strings.Contains(err.Error(), "injected") {
+				t.Fatalf("got %v, want the injected fault", err)
+			}
+			if countStateRows(t, store, "sessions") != 1 || countStateRows(t, store, "managed_state_permissions") != 1 {
+				t.Fatal("a failed end of managed sessions was half done")
+			}
+		})
+	}
+}
+
 func TestAGrantDropsExpiredPermissions(t *testing.T) {
 	store := seedManagedState(t)
 	if _, err := store.db.Exec(`
@@ -372,6 +418,11 @@ func TestManagedStateSurfacesStoreFaults(t *testing.T) {
 		"blob":                  {`DROP TABLE managed_expected_entries`, blob},
 		"protocol 1 write":      {`DROP TABLE managed_expected_entries`, listed},
 		"grant on a closed one": {"", func(store *Store) error { _ = store.Close(); return grant(store) }},
+		"end on a closed one": {"", func(store *Store) error {
+			_ = store.Close()
+			_, err := store.EndManagedSessions(ctx)
+			return err
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			store := seedManagedState(t)
