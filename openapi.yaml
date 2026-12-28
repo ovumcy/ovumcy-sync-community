@@ -1166,7 +1166,8 @@ paths:
         recovery key, so that the managed service can remember them. A mint
         with `state_permissions: true` says that the service issues
         permissions (`POST /managed/accounts/{account_id}/state-permission`);
-        from then on the account can use sync protocol 2. Such a mint may also
+        the account can then use sync protocol 2. The latest mint decides, but
+        an account that has a registry stays open. Such a mint may also
         name the newest entry the service remembers
         (`expected_newest_entry`). While the stored registry does not contain
         that entry (a restored or emptied database), the answer has
@@ -3038,7 +3039,7 @@ components:
           description: Optional (null reads as absent). The account's current recovery-phrase fingerprint as the managed service last saw it, 16 hex characters (trimmed and lowercased; anything else answers 400 `invalid_recovery_package`). Bound to the minted session; while no package is stored, a first package stored through that session with another `phrase_fingerprint_hex` answers 409 `recovery_key_conflict`. A server older than this field rejects the body as `400 invalid_json` (unknown field).
         state_permissions:
           type: boolean
-          description: Optional. True says that the managed service issues state permissions, which opens sync protocol 2 for the account and is remembered; a later mint without it changes nothing. A server older than this field rejects the body as `400 invalid_json`.
+          description: Optional. True says that the managed service issues state permissions, which opens sync protocol 2 for the account. A later mint without it closes protocol 2 again while the account has no registry, and changes nothing once it has one. A server older than this field rejects the body as `400 invalid_json`.
         expected_newest_entry:
           description: Optional (null reads as absent); needs `state_permissions` true. The newest registry entry the managed service remembers for the account.
           oneOf:

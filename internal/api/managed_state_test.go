@@ -75,7 +75,7 @@ func (f *stateFixture) named(t *testing.T, newest registry.Entry) mintAnswer {
 
 func TestAMintReportsTheStoredRegistry(t *testing.T) {
 	f := newManagedStateFixture(t, serverTestOptions{})
-	empty := mintManaged(t, f.handler, managedStateAccount, nil)
+	empty := mintManaged(t, f.handler, managedStateAccount, map[string]any{"state_permissions": true})
 	if empty.RecoveryKeyID != nil || empty.NewestEntry != nil || empty.NamedEntryMissing {
 		t.Fatalf("an empty account answers %+v", empty)
 	}
@@ -96,7 +96,7 @@ func TestAMintReportsTheStoredRegistry(t *testing.T) {
 }
 
 // An older ovumcy-managed sends neither new field: its accounts stay on
-// protocol 1. One mint that issues permissions opens them for good.
+// protocol 1. Without a registry the latest mint decides.
 func TestProtocolTwoOpensWithTheBridgesPermissions(t *testing.T) {
 	handler := newTestServer(t)
 	protocols := func(token string) []int {
@@ -113,11 +113,52 @@ func TestProtocolTwoOpensWithTheBridgesPermissions(t *testing.T) {
 		{nil, []int{1}},
 		{map[string]any{"state_permissions": false}, []int{1}},
 		{map[string]any{"state_permissions": true}, []int{1, 2}},
-		{nil, []int{1, 2}},
+		{nil, []int{1}},
 	} {
 		if got := protocols(mintManaged(t, handler, managedStateAccount, step.members).SessionToken); !slices.Equal(got, step.want) {
 			t.Fatalf("after a mint with %v: protocols %v, want %v", step.members, got, step.want)
 		}
+	}
+}
+
+// A managed service that went back to a build without permissions must not cut
+// off the uploads of an account that has a registry, a lost one included.
+func TestAMintWithoutPermissionsKeepsARegistryOpen(t *testing.T) {
+	f := newManagedStateFixture(t, serverTestOptions{}).setUp(t)
+	f.owner.SessionToken = mintManaged(t, f.handler, managedStateAccount, nil).SessionToken
+	performJSONRequest(t, f.handler, http.MethodPut, "/sync/blob",
+		with(blobJSON(6, 2, f.ledger.Envelope(f.device, 2)), map[string]any{"expected_generation": 1}), f.owner.SessionToken, http.StatusOK)
+	head := f.ledger.Newest().HashHex()
+	entry := f.ledger.AddDevice(f.device, registrytest.NewDevice())
+	f.post(t, map[string]any{"operation": "append", "entries": signedJSON(entry), "expected_registry_hash": head, "expected_generation": 2}, http.StatusOK)
+
+	f.loseSyncState(t)
+	f.named(t, f.ledger.Newest())
+	f.owner.SessionToken = mintManaged(t, f.handler, managedStateAccount, nil).SessionToken
+	requireStored(t, f, f.post(t, stateChange(f.ledger, f.device, 1, f.ledger.Entries...), http.StatusOK), 1)
+}
+
+// A database restored to before a start-over holds the replaced chain and no
+// record of its replacement: the entry the bridge remembers is missing, which
+// is the safe side, and another permitted start-over ends the wait.
+func TestADatabaseFromBeforeAStartOverMissesTheNewEntry(t *testing.T) {
+	f := newManagedStateFixture(t, serverTestOptions{}).setUp(t)
+	restarted := registrytest.NewLedger(registrytest.NewPhrase(), f.device)
+	if !f.named(t, restarted.Newest()).NamedEntryMissing {
+		t.Fatal("an entry of the later scope is not missed")
+	}
+	head := f.ledger.Newest().HashHex()
+	entry := f.ledger.AddDevice(f.device, registrytest.NewDevice())
+	f.refuse(t, http.MethodPost, "/sync/state", map[string]any{
+		"operation": "append", "entries": signedJSON(entry), "expected_registry_hash": head, "expected_generation": 1,
+	}, http.StatusConflict, "named_entry_missing")
+
+	f.ledger = restarted
+	again := startOver(stateChange(restarted, f.device, 1, restarted.Entries...), head, 1, "")
+	again["permission"] = permit(t, f.handler, managedStateAccount, "start_over", restarted.Phrase)
+	requireStored(t, f, f.post(t, again, http.StatusOK), 1)
+	if f.named(t, restarted.Newest()).NamedEntryMissing {
+		t.Fatal("the entry that came back is still missing")
 	}
 }
 
@@ -166,19 +207,25 @@ func TestAManagedAccountSpendsPermissions(t *testing.T) {
 	change["permission"] = permit(t, f.handler, managedStateAccount, "phrase_change", phrase)
 	requireStored(t, f, f.post(t, change, http.StatusOK), 2)
 
+	before := f.ledger
 	head = f.ledger.Newest().HashHex()
 	f.ledger = registrytest.NewLedger(registrytest.NewPhrase(), f.device)
 	restart := startOver(stateChange(f.ledger, f.device, 1, f.ledger.Entries...), head, 2, "")
 	restart["permission"] = permit(t, f.handler, managedStateAccount, "start_over", f.ledger.Phrase)
 	requireStored(t, f, f.post(t, restart, http.StatusOK), 1)
 
-	// The bridge still names an entry that the start-over replaced.
-	replaced := mintManaged(t, f.handler, managedStateAccount, map[string]any{
-		"state_permissions": true, "expected_newest_entry": map[string]any{"seq": 2, "entry_hash": head},
-	})
-	if replaced.NamedEntryMissing || replaced.NewestEntry == nil || replaced.NewestEntry.EntryHash != f.ledger.Newest().HashHex() {
-		t.Fatalf("a mint naming a replaced entry answers %+v", replaced)
+	// The bridge still names an entry that the start-over replaced, the newest
+	// or an older one, and the account goes on.
+	for length := range before.Entries {
+		named := (&registrytest.Ledger{Entries: before.Entries[:length+1]}).Newest()
+		replaced := f.named(t, named)
+		if replaced.NamedEntryMissing || replaced.NewestEntry == nil || replaced.NewestEntry.EntryHash != f.ledger.Newest().HashHex() {
+			t.Fatalf("a mint naming replaced entry %d answers %+v", named.Seq, replaced)
+		}
 	}
+	head = f.ledger.Newest().HashHex()
+	entry = f.ledger.AddDevice(f.device, registrytest.NewDevice())
+	f.post(t, map[string]any{"operation": "append", "entries": signedJSON(entry), "expected_registry_hash": head, "expected_generation": 1}, http.StatusOK)
 }
 
 func TestAPermissionCoversOneChangeOnly(t *testing.T) {

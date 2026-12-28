@@ -199,9 +199,11 @@ three empty tables, `managed_expected_entries`, `replaced_registry_entries` and
 `managed_state_permissions`. Without `MANAGED_BRIDGE_TOKEN` nothing else changes.
 
 A managed account keeps protocol 1 only (`protocol_versions` `[1]`) until its managed service sends
-`state_permissions: true` with a session mint. Upgrade this server before the managed service: an
-older server answers `400 invalid_json` to the new mint fields, while an older managed service works
-with this server as before.
+`state_permissions: true` with a session mint. If the managed service is rolled back, accounts without
+a signed device registry return to protocol 1 at their next mint; the others keep protocol 2, but
+cannot change the recovery phrase or start over until it is back. Upgrade this server before the
+managed service: an older server answers `400 invalid_json` to the new mint fields, while an older
+managed service works with this server as before.
 
 An older image refuses the migrated database, so rolling back means restoring the backup taken
 before `migrate`.
