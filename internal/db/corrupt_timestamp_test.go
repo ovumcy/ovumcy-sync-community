@@ -62,7 +62,7 @@ func newCorruptTimestampFixture(t *testing.T) corruptTimestampFixture {
 	}, "not-a-real-hash"); err != nil {
 		t.Fatalf("upsert reset token: %v", err)
 	}
-	if _, err := store.UpsertDevice(ctx, models.Device{
+	if _, err := upsertDevice(ctx, store.db, models.Device{
 		DeviceID:    "corrupt-device",
 		AccountID:   "corrupt-acct",
 		DeviceLabel: "fixture",

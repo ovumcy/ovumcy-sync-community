@@ -49,6 +49,11 @@ itself, and an operator can still withhold the newest entries or show an older r
 keys are sealed with X-Wing, a combined X25519 and ML-KEM-768 method that is an Internet-Draft; its
 implementation is in the client, and this server only checks that a listed public key is usable.
 
+For an account with a registry, the rows of `devices` do not say who may read the backup. They tie
+sessions to a device, so that removing it ends them. A listed phone may have no row, a row may name a
+device the registry does not list, and an operator can write either. Reading the backup takes a key
+sealed to a listed device or to the phrase.
+
 ## Assets
 
 | Asset | Where it lives | Notes |
@@ -57,7 +62,7 @@ implementation is in the client, and this server only checks that a listed publi
 | Recovery-key packages | `recovery_key_packages` | Wrapped master key, nonce, fingerprint |
 | Signed device registry | `device_registry_entries` | Device ids, public keys and encrypted names, with signatures; its integrity rests on the signatures, not on the server |
 | Sealed epoch keys | `epoch_key_deliveries`, `recovery_packages_v2` | The backup key sealed to each device and to the recovery phrase's public key; the server holds none of the private keys |
-| Account, session, device metadata | `accounts`, `sessions`, `devices` | Linkable usage metadata |
+| Account, session, device metadata | `accounts`, `sessions`, `devices` | Linkable usage metadata; a device row serves sessions and is no proof that the device belongs to the account |
 | Password and recovery-code hashes | `accounts.password_hash`, `accounts.recovery_code_hash` | bcrypt cost 12 |
 | Session, reset and challenge token hashes | `sessions.token_hash`, `password_reset_tokens.token_hash`, `totp_challenges.challenge_id_hash` | 32-byte random tokens, SHA-256 at rest |
 | TOTP secrets | `accounts.totp_secret_encrypted` | AES-256-GCM, key from `FIELD_ENCRYPTION_KEY` (read also under `FIELD_ENCRYPTION_KEY_PREVIOUS` during a rotation) via HKDF-SHA256, AAD bound to the account id (`internal/security/field_crypto.go`, `internal/services/totp_service.go`) |

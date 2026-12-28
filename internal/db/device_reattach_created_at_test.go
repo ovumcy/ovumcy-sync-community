@@ -19,7 +19,7 @@ func TestUpsertDeviceReattachReturnsTheStoredCreatedAt(t *testing.T) {
 	first := time.Now().UTC().Add(-48 * time.Hour).Truncate(time.Second)
 	later := first.Add(24 * time.Hour)
 
-	if _, err := store.UpsertDevice(ctx, models.Device{
+	if _, err := upsertDevice(ctx, store.db, models.Device{
 		DeviceID: "d1", AccountID: "reattach-account", DeviceLabel: "old",
 		CreatedAt: first, LastSeenAt: first,
 	}, 1); err != nil {
@@ -27,7 +27,7 @@ func TestUpsertDeviceReattachReturnsTheStoredCreatedAt(t *testing.T) {
 	}
 
 	// At the ceiling (1 of 1): a re-attach is still allowed.
-	got, err := store.UpsertDevice(ctx, models.Device{
+	got, err := upsertDevice(ctx, store.db, models.Device{
 		DeviceID: "d1", AccountID: "reattach-account", DeviceLabel: "new",
 		CreatedAt: later, LastSeenAt: later,
 	}, 1)
@@ -49,7 +49,7 @@ func TestUpsertDeviceReattachReturnsTheStoredCreatedAt(t *testing.T) {
 		t.Fatalf("returned created_at %v differs from stored %v", got.CreatedAt, stored.CreatedAt)
 	}
 
-	if _, err := store.UpsertDevice(ctx, models.Device{
+	if _, err := upsertDevice(ctx, store.db, models.Device{
 		DeviceID: "d2", AccountID: "reattach-account", DeviceLabel: "x",
 		CreatedAt: later, LastSeenAt: later,
 	}, 1); !errors.Is(err, ErrDeviceLimitReached) {

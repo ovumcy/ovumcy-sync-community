@@ -38,7 +38,7 @@ func bindingDevice(accountID, deviceID string) models.Device {
 
 func seedBindingDevice(t *testing.T, store *Store, accountID, deviceID string) {
 	t.Helper()
-	if _, err := store.UpsertDevice(context.Background(), bindingDevice(accountID, deviceID), 10); err != nil {
+	if _, err := upsertDevice(context.Background(), store.db, bindingDevice(accountID, deviceID), 10); err != nil {
 		t.Fatalf("upsert device: %v", err)
 	}
 }

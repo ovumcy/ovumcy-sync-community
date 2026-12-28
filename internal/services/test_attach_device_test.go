@@ -2,24 +2,35 @@ package services
 
 import (
 	"context"
+	"time"
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/models"
+	"github.com/ovumcy/ovumcy-sync-community/internal/security"
 )
 
-// AttachDevice attaches a device with no session binding. Production attaches
-// only through AttachDeviceForSession, which binds the calling session in the
-// same transaction; this unbound variant stays in test builds only, as a seed
-// helper, so an exported writer without the session guard never ships.
+// AttachDevice seeds a device that no session is bound to: it attaches through
+// a throwaway session, as every attach needs one, and deletes that session.
 func (s *SyncService) AttachDevice(
 	ctx context.Context,
 	accountID string,
 	deviceID string,
 	deviceLabel string,
 ) (models.Device, error) {
-	device, err := s.newDeviceRow(accountID, deviceID, deviceLabel)
-	if err != nil {
+	now := time.Now().UTC()
+	tokenHash := security.HashToken("seed:" + accountID + ":" + deviceID)
+	if _, err := s.store.CreateSession(ctx, models.Session{
+		ID:         tokenHash,
+		AccountID:  accountID,
+		TokenHash:  tokenHash,
+		CreatedAt:  now,
+		LastSeenAt: now,
+		ExpiresAt:  now.Add(time.Hour),
+	}); err != nil {
 		return models.Device{}, err
 	}
-	// Atomic ceiling in the repository, same as the session-bound attach.
-	return mapAttachError(s.store.UpsertDevice(ctx, device, s.maxDevices))
+	device, attachErr := s.AttachDeviceForSession(ctx, accountID, tokenHash, deviceID, deviceLabel)
+	if _, err := s.store.DeleteSessionByTokenHash(ctx, tokenHash); err != nil {
+		return models.Device{}, err
+	}
+	return device, attachErr
 }

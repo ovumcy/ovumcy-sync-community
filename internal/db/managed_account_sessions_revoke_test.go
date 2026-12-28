@@ -48,7 +48,7 @@ func seedSessionRevokeAccount(t *testing.T, store *Store, accountID string, mode
 			t.Fatalf("create session for %s: %v", accountID, err)
 		}
 	}
-	if _, err := store.UpsertDevice(ctx, models.Device{
+	if _, err := upsertDevice(ctx, store.db, models.Device{
 		DeviceID:    accountID + "-device",
 		AccountID:   accountID,
 		DeviceLabel: "Test Device",

@@ -1702,7 +1702,7 @@ paths:
       tags: [sync]
       operationId: attachDevice
       summary: Register or refresh a device for this account
-      description: Upserts a device row scoped to the caller's account and binds the calling session to it if the session is not bound yet. One device per session — a session already bound to a different device is refused with `409 session_device_bound` and nothing is attached; re-attaching its own device refreshes it. Rejected once the account is at its configured device ceiling and the device is not already known.
+      description: Upserts a device row scoped to the caller's account and binds the calling session to it if the session is not bound yet. One device per session — a session already bound to a different device is refused with `409 session_device_bound` and nothing is attached; re-attaching its own device refreshes it. Rejected once the account is at its configured device ceiling and the device is not already known, except on an account with a signed device registry (`GET /sync/registry`), where the device unused for longest makes room and the sessions bound to it are revoked.
       security:
         - sessionBearerAuth: []
       requestBody:
@@ -1734,7 +1734,7 @@ paths:
         "403":
           $ref: "#/components/responses/SyncDisabled"
         "409":
-          description: "`session_device_bound` — the calling session is already bound to a different device (log in again to attach another one); checked first. `too_many_devices` — the account is already at its configured device ceiling and this device is not already registered."
+          description: "`session_device_bound` — the calling session is already bound to a different device (log in again to attach another one); checked first. `too_many_devices` — the account is already at its configured device ceiling and this device is not already registered; never returned for an account with a signed device registry."
           content:
             application/json:
               schema:
@@ -1754,7 +1754,7 @@ paths:
       tags: [sync]
       operationId: listDevices
       summary: List the account's devices
-      description: Returns every device attached to the caller's account, account-scoped so one account can never see another's devices.
+      description: Returns every device attached to the caller's account, account-scoped so one account can never see another's devices. These are the devices sessions are bound to. For an account with a signed device registry, only the registry says which devices belong to the account.
       security:
         - sessionBearerAuth: []
       responses:
@@ -1781,7 +1781,7 @@ paths:
       description: |
         Detaches a device from the caller's account, freeing a slot. The delete is scoped to the authenticated account in the query, so a caller can only ever remove its own devices. Every session bound to the device is revoked in the same transaction — removing the caller's own device ends the calling session too. Sessions never bound (no `POST /sync/devices` yet) are unaffected.
 
-        On a TOTP-enrolled account removal is a step-up: the body must carry the current password and a current TOTP `code` (password checked first; the code is single-use and counted toward the step-up TOTP budget, a missing code is not), so a stolen session alone can neither evict the owner's devices nor spend the step-up TOTP budget. On an enrolled account wrong passwords draw on the shared step-up bucket (429 once it is spent). An account without TOTP may omit the body and never touches that bucket.
+        On a TOTP-enrolled account removal is a step-up: the body must carry the current password and a current TOTP `code` (password checked first; the code is single-use and counted toward the step-up TOTP budget, a missing code is not), so a stolen session alone can neither remove a device through this route nor spend the step-up TOTP budget. On an enrolled account wrong passwords draw on the shared step-up bucket (429 once it is spent). An account without TOTP may omit the body and never touches that bucket.
       security:
         - sessionBearerAuth: []
       parameters:

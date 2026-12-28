@@ -90,7 +90,7 @@ func TestInactiveSweepListsOnlyIdleSelfHostedAccounts(t *testing.T) {
 		t.Fatalf("create session: %v", err)
 	}
 	seedRetentionAccount(t, store, "recent-device", "self_hosted", old)
-	if _, err := store.UpsertDevice(ctx, models.Device{
+	if _, err := upsertDevice(ctx, store.db, models.Device{
 		DeviceID: "d", AccountID: "recent-device", DeviceLabel: "Phone", CreatedAt: old, LastSeenAt: now,
 	}, 5); err != nil {
 		t.Fatalf("create device: %v", err)
