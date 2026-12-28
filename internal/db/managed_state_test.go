@@ -18,7 +18,7 @@ func seedManagedState(t *testing.T) *Store {
 	t.Helper()
 	store := seedFullState(t)
 	for _, statement := range []string{
-		`UPDATE accounts SET mode = 'managed'`,
+		`UPDATE accounts SET mode = 'managed', bridge_state_writes = 1`,
 		`INSERT INTO managed_expected_entries VALUES ('` + stateAccount + `', 5, 'lost', 100)`,
 	} {
 		if _, err := store.db.Exec(statement); err != nil {
@@ -122,6 +122,22 @@ func TestWritersReCheckTheOutstandingEntry(t *testing.T) {
 	}
 	if _, err := store.InsertRecoveryKeyPackageForSession(ctx, stepUpTestPackage(stateAccount), "caller"); !errors.Is(err, ErrRegistryExists) {
 		t.Fatalf("package got %v", err)
+	}
+}
+
+// A mint without permissions that commits while a write is being judged must
+// not leave a registry its owner cannot start over from.
+func TestAStateWriteAfterAClosingMintStoresNothing(t *testing.T) {
+	store := seedManagedState(t)
+	if _, err := store.db.Exec(`UPDATE accounts SET bridge_state_writes = 0`); err != nil {
+		t.Fatal(err)
+	}
+	before := dumpState(t, store)
+	if err := store.WriteState(context.Background(), managedStartOver(), managedCaller); !errors.Is(err, ErrStateWritesClosed) {
+		t.Fatalf("got %v", err)
+	}
+	if dumpState(t, store) != before || countStateRows(t, store, "managed_state_permissions") != 1 {
+		t.Fatal("a refused write changed the state")
 	}
 }
 
