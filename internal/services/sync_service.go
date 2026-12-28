@@ -149,9 +149,7 @@ func (s *SyncService) CapabilitiesForAccount(account models.Account) models.Capa
 			AtomicRekey:        true,
 			BlobCreateIfAbsent: true,
 			LoginDeviceID:      true,
-			// Without a password a managed account can neither change its
-			// phrase nor start over, so protocol 2 is not complete for it.
-			ProtocolVersions:   []int{1},
+			ProtocolVersions:   []int{1}, // no password: no phrase change, no start-over
 			Features:           []string{},
 		}
 	}
