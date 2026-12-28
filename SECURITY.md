@@ -258,9 +258,11 @@ snapshot.
   sessions. A stolen session that is not bound to a device yet can cause this
   once, without the password or code that `DELETE /sync/devices/{device_id}`
   asks for on a TOTP-enrolled account; it drops more than one row only when
-  `MAX_DEVICES` was lowered below the rows stored. The dropped device signs in
-  and attaches again, and until then its id no longer opens the separate device
-  sign-in budget. The registry, the backup and the sealed keys do not change.
+  `MAX_DEVICES` was lowered below the rows stored. Its own row then holds a place
+  while that session is in use, so when the owner uses `MAX_DEVICES` phones they
+  sign each other out in turn until the owner removes the unknown device or
+  changes the password. The dropped device signs in and attaches again, and
+  until then its id no longer opens the separate device sign-in budget. The registry, the backup and the sealed keys do not change.
   Accepted: refusing instead would lock a recovering owner out behind rows of
   phones they no longer have. No route writes a registry yet, so no account
   behaves this way today.
