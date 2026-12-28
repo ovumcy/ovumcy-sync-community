@@ -136,6 +136,12 @@ func (s *SyncService) Capabilities() models.CapabilityDocument {
 
 func (s *SyncService) CapabilitiesForAccount(account models.Account) models.CapabilityDocument {
 	if account.Mode == "managed" {
+		// Without permissions from the bridge the account has no way to change
+		// its phrase or start over.
+		protocols := []int{1}
+		if account.BridgeStateWrites {
+			protocols = []int{1, 2}
+		}
 		return models.CapabilityDocument{
 			Mode:               "managed",
 			SyncEnabled:        account.PremiumActive,
@@ -149,7 +155,7 @@ func (s *SyncService) CapabilitiesForAccount(account models.Account) models.Capa
 			AtomicRekey:        true,
 			BlobCreateIfAbsent: true,
 			LoginDeviceID:      true,
-			ProtocolVersions:   []int{1}, // no password: no phrase change, no start-over
+			ProtocolVersions:   protocols,
 			Features:           []string{},
 		}
 	}

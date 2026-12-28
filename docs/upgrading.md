@@ -181,7 +181,7 @@ backup as described below.
 
 Migration 0020 adds three empty tables, `device_registry_entries`, `epoch_key_deliveries` and
 `recovery_packages_v2`, and changes no existing row. `GET /sync/capabilities` gains
-`protocol_versions` (`[1, 2]`, or `[1]` for a managed account) and `features` (`[]`).
+`protocol_versions` (`[1, 2]`; for a managed account see the next section) and `features` (`[]`).
 
 An account changes only when its app stores a signed device registry with the new `POST /sync/state`.
 Until then every route answers as before. From then on the account takes protocol 2 writes only: an
@@ -191,6 +191,20 @@ that phone is updated.
 An older image refuses the migrated database at startup, so rolling back means restoring the backup
 taken before `migrate`. Everything stored since that backup is lost with it, device registries
 included. A phone that still holds its own copy sends its registry and backup again to the server.
+
+## Upgrading the managed bridge to sync protocol 2 (migration 0021)
+
+Migration 0021 adds the column `accounts.bridge_state_writes` (0 for every existing account) and
+three empty tables, `managed_expected_entries`, `replaced_registry_entries` and
+`managed_state_permissions`. Without `MANAGED_BRIDGE_TOKEN` nothing else changes.
+
+A managed account keeps protocol 1 only (`protocol_versions` `[1]`) until its managed service sends
+`state_permissions: true` with a session mint. Upgrade this server before the managed service: an
+older server answers `400 invalid_json` to the new mint fields, while an older managed service works
+with this server as before.
+
+An older image refuses the migrated database, so rolling back means restoring the backup taken
+before `migrate`.
 
 ## Rollback limits
 

@@ -109,6 +109,10 @@ func TestMigration0020CreatesTheRegistryTables(t *testing.T) {
 		{"device_registry_entries", []string{"account_id", "seq", "epoch", "entry_hash", "sig", "cosig", "body"}, []string{"account_id", "seq"}},
 		{"epoch_key_deliveries", []string{"account_id", "recipient_id", "epoch", "sig", "body"}, []string{"account_id", "recipient_id"}},
 		{"recovery_packages_v2", []string{"account_id", "recovery_key_id", "epoch", "sig", "body"}, []string{"account_id"}},
+		// Migration 0021 adds what the managed bridge says about them.
+		{"managed_expected_entries", []string{"account_id", "seq", "entry_hash", "named_as_of"}, []string{"account_id"}},
+		{"replaced_registry_entries", []string{"account_id", "entry_hash"}, []string{"account_id", "entry_hash"}},
+		{"managed_state_permissions", []string{"account_id", "token_hash", "operation", "recovery_key_id", "valid_until"}, []string{"account_id"}},
 	} {
 		rows, err := store.db.QueryContext(ctx, `SELECT name, pk FROM pragma_table_info(?) ORDER BY cid`, tc.table)
 		if err != nil {
@@ -170,9 +174,9 @@ func TestMigration0020KeepsAPopulatedPreviousSchema(t *testing.T) {
 		}
 	}
 
-	now := time.Now().UTC()
-	if err := store.CreateAccountWithSession(ctx,
-		models.Account{ID: "old", Login: "old@example.com", PasswordHash: "hash", Mode: "self_hosted", CreatedAt: now},
+	now := time.Now().UTC().Round(0)
+	account := models.Account{ID: "old", Login: "old@example.com", PasswordHash: "hash", Mode: "self_hosted", CreatedAt: now}
+	if err := store.CreateAccountWithSession(ctx, account,
 		models.Session{ID: "old-session", AccountID: "old", TokenHash: "old-token", CreatedAt: now, LastSeenAt: now, ExpiresAt: now.Add(time.Hour)},
 	); err != nil {
 		t.Fatalf("create account: %v", err)
@@ -191,10 +195,6 @@ func TestMigration0020KeepsAPopulatedPreviousSchema(t *testing.T) {
 	}
 	if _, err := store.UpsertRecoveryKeyPackage(ctx, v1Package); err != nil {
 		t.Fatalf("store recovery key package: %v", err)
-	}
-	account, err := store.FindAccountByID(ctx, "old")
-	if err != nil {
-		t.Fatalf("find account: %v", err)
 	}
 
 	if err := store.ApplyMigrations(ctx); err != nil {

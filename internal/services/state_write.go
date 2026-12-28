@@ -7,6 +7,7 @@ import (
 	"github.com/ovumcy/ovumcy-sync-community/internal/db"
 	"github.com/ovumcy/ovumcy-sync-community/internal/models"
 	"github.com/ovumcy/ovumcy-sync-community/internal/registry"
+	"github.com/ovumcy/ovumcy-sync-community/internal/security"
 )
 
 var (
@@ -54,12 +55,16 @@ type StateWriteInput struct {
 	Blob                    *PutBlobInput
 	ExpectedRegistryHashHex *string
 	ExpectedGeneration      *int64
+	// Permission is a managed account's state permission token, ignored where
+	// none is needed.
+	Permission string
 }
 
 // NeedsStepUp reports whether the write asks for the account's password and
 // code beside the device signatures: a start-over, and a change of the recovery
 // phrase, which is the one entry that carries a co-signature. The transport
-// charges the step-up bucket on the same verdict.
+// charges the step-up bucket on the same verdict. A managed account, which has
+// no password, brings a permission instead (WriteState).
 func (input StateWriteInput) NeedsStepUp() bool {
 	return input.Operation == StateStartOver || input.ChangesPhrase()
 }
@@ -95,22 +100,31 @@ func (input StateWriteInput) checkShape() error {
 // judges the objects and the code after, so a refused write spends no code
 // step.
 //
-// A managed account is refused every write (ErrManagedStepUp): it has no
-// password to start over with, so a registry that a stolen session stored on it
-// would shut its owner out for good.
+// A managed account has no password. It spends a permission from the bridge for
+// the same two changes, in the write's own transaction, so a refused write
+// spends none (ErrStatePermissionRequired). Until ovumcy-managed says that it
+// issues permissions the account is refused every write (ErrManagedStepUp): a
+// registry that a stolen session stored there would shut its owner out for
+// good.
 func (s *SyncService) WriteState(
 	ctx context.Context,
 	account models.Account,
 	stepUp StepUp,
 	input StateWriteInput,
 ) (models.RegistryHead, int64, error) {
-	if account.Mode == "managed" {
+	managed := account.Mode == "managed"
+	if managed && !account.BridgeStateWrites {
 		return models.RegistryHead{}, 0, ErrManagedStepUp
 	}
 	if err := input.checkShape(); err != nil {
 		return models.RegistryHead{}, 0, err
 	}
-	guard := db.StateGuard{SessionTokenHash: stepUp.SessionTokenHash, StepUp: input.NeedsStepUp()}
+	guard := db.StateGuard{
+		SessionTokenHash: stepUp.SessionTokenHash,
+		StepUp:           !managed && input.NeedsStepUp(),
+		Managed:          managed,
+		PermissionHash:   security.HashToken(input.Permission),
+	}
 	if guard.StepUp {
 		var err error
 		if account, err = verifyStepUp(ctx, s.store, account.ID, stepUp.CurrentPassword); err != nil {
@@ -180,8 +194,12 @@ func (s *SyncService) judgeStateWrite(ctx context.Context, accountID string, inp
 			CosigHex:     signed.Cosig,
 		})
 	}
+	if err := write.BringsExpectedEntry(head); err != nil {
+		return db.StateWrite{}, err
+	}
 	newest, _ := chain.Newest()
 	write.Epoch = int64(newest.Epoch)
+	write.RecoveryKeyID = registry.RecoveryKeyID(newest.RecoveryKEMPK)
 	if write.StartOver && sameScope(head.NewestBody, newest) {
 		return db.StateWrite{}, ErrInvalidRegistryEntry
 	}
@@ -199,7 +217,7 @@ func (s *SyncService) judgeStateWrite(ctx context.Context, accountID string, inp
 			return db.StateWrite{}, ErrInvalidRecoveryPackage
 		}
 		write.RecoveryPackage = &models.RecoveryPackageV2{
-			RecoveryKeyID: registry.RecoveryKeyID(newest.RecoveryKEMPK),
+			RecoveryKeyID: write.RecoveryKeyID,
 			Epoch:         write.Epoch,
 			Body:          input.RecoveryPackage.Body,
 			SigHex:        input.RecoveryPackage.Sig,
@@ -301,14 +319,18 @@ func verifyListedBlob(newest registry.Entry, blob models.EncryptedBlob) error {
 
 // blobRegistryHash returns the hash of the registry entry a PUT /sync/blob was
 // checked against, empty for an account without a registry, whose blob stays
-// opaque to the server.
+// opaque to the server. While the chain lacks the entry ovumcy-managed
+// remembers, it takes no blob: only POST /sync/state can bring the entry back.
 func (s *SyncService) blobRegistryHash(ctx context.Context, blob models.EncryptedBlob) (string, error) {
 	head, err := s.store.ReadStateHead(ctx, blob.AccountID)
-	if err != nil || head.RegistryHashHex == "" {
+	if err != nil || head.RegistryHashHex == "" && head.ExpectedEntry == nil {
 		return "", err
 	}
 	if blob.SchemaVersion < minProtocol2SchemaVersion {
 		return "", ErrProtocol2Required
+	}
+	if head.ExpectedEntry != nil {
+		return "", ErrNamedEntryMissing
 	}
 	newest, err := registry.ParseEntry(head.NewestBody)
 	if err != nil {
@@ -336,6 +358,10 @@ func stateWriteError(err error) error {
 		return ErrStaleGeneration
 	case errors.Is(err, db.ErrStartOverRequired):
 		return ErrStartOverRequired
+	case errors.Is(err, db.ErrNamedEntryMissing):
+		return ErrNamedEntryMissing
+	case errors.Is(err, db.ErrStatePermissionRequired):
+		return ErrStatePermissionRequired
 	}
 	return stepUpWriteError(err)
 }

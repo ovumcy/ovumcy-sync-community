@@ -188,6 +188,7 @@ func NewServer(
 //   - POST /managed/session, DELETE /managed/accounts/{account_id},
 //     POST /managed/accounts/{account_id}/premium,
 //     POST /managed/accounts/{account_id}/sessions/revoke,
+//     POST /managed/accounts/{account_id}/state-permission,
 //     PUT /managed/accounts/{account_id}/recovery-key — the machine-to-machine
 //     bridge, disabled unless MANAGED_BRIDGE_TOKEN is set (503 otherwise) and
 //     unreachable without that operator-held secret. Its one legitimate caller
@@ -218,6 +219,7 @@ func (s *Server) routes() {
 	s.handleRoute("POST /managed/accounts/{account_id}/premium", "managed_account_premium", s.withManagedBridge(s.handleManagedAccountPremium))
 	s.handleRoute("POST /managed/accounts/{account_id}/sessions/revoke", "managed_account_sessions_revoke", s.withManagedBridge(s.handleManagedAccountSessionsRevoke))
 	s.handleRoute("PUT /managed/accounts/{account_id}/recovery-key", "managed_account_recovery_key", s.withManagedBridge(s.handleManagedAccountRecoveryKey))
+	s.handleRoute("POST /managed/accounts/{account_id}/state-permission", "managed_account_state_permission", s.withManagedBridge(s.handleManagedStatePermission))
 	s.handleRoute("GET /sync/capabilities", "sync_capabilities", s.withAuth(s.handleCapabilities))
 	s.handleRoute("POST /sync/devices", "sync_devices", s.withAuth(s.requireSyncEnabled(s.allowSyncRequestForAccount, s.handleAttachDevice)))
 	s.handleRoute("GET /sync/devices", "sync_devices_list", s.withAuth(s.requireSyncEnabled(s.allowSessionReadRequestForAccount, s.handleListDevices)))
@@ -1259,9 +1261,17 @@ func (s *Server) handleManagedSession(writer http.ResponseWriter, request *http.
 	}
 	noteAuditManagedAccount(writer, payload.AccountID)
 
-	result, err := s.managedBridge.CreateManagedSessionExpecting(request.Context(), payload.AccountID, payload.AuthorizedAt.timePtr(), payload.ExpectedPhraseFingerprintHex)
+	result, err := s.managedBridge.CreateManagedSessionExpecting(request.Context(), services.ManagedMintInput{
+		AccountID:           payload.AccountID,
+		AuthorizedAt:        payload.AuthorizedAt.timePtr(),
+		ExpectedFingerprint: payload.ExpectedPhraseFingerprintHex,
+		StatePermissions:    payload.StatePermissions,
+		ExpectedEntry:       payload.ExpectedNewestEntry.head(),
+	})
 	if err != nil {
 		switch {
+		case errors.Is(err, services.ErrInvalidExpectedEntry):
+			writeError(writer, http.StatusBadRequest, "invalid_expected_entry")
 		case errors.Is(err, services.ErrInvalidManagedAccount):
 			writeError(writer, http.StatusBadRequest, "invalid_managed_account")
 		case errors.Is(err, services.ErrInvalidRecoveryPackage):
@@ -1278,7 +1288,7 @@ func (s *Server) handleManagedSession(writer http.ResponseWriter, request *http.
 		return
 	}
 
-	writeJSON(writer, http.StatusOK, result)
+	writeJSON(writer, http.StatusOK, newManagedSessionResponse(result))
 }
 
 // handleManagedAccountPurge implements DELETE /managed/accounts/{account_id}:
@@ -2546,10 +2556,14 @@ type totpChallengeRequest struct {
 // managed service authorized this sign-in. ExpectedPhraseFingerprintHex
 // (optional) is the account's current recovery-phrase fingerprint as
 // ovumcy-managed last saw it; it binds the minted session's first package.
+// StatePermissions and ExpectedNewestEntry (both optional) are
+// services.ManagedMintInput's.
 type managedSessionRequest struct {
-	AccountID                    string         `json:"account_id"`
-	AuthorizedAt                 *bridgeInstant `json:"authorized_at"`
-	ExpectedPhraseFingerprintHex *string        `json:"expected_phrase_fingerprint_hex"`
+	AccountID                    string                `json:"account_id"`
+	AuthorizedAt                 *bridgeInstant        `json:"authorized_at"`
+	ExpectedPhraseFingerprintHex *string               `json:"expected_phrase_fingerprint_hex"`
+	StatePermissions             bool                  `json:"state_permissions"`
+	ExpectedNewestEntry          *expectedEntryRequest `json:"expected_newest_entry"`
 }
 
 // managedSessionsRevokeRequest is the POST /managed/accounts/

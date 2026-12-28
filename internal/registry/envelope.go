@@ -13,13 +13,13 @@ const (
 	envelopeFormat = 5
 	envelopeSuite  = 1
 
-	scopeOffset      = 2
-	epochOffset      = scopeOffset + idBytes
-	counterOffset    = epochOffset + 4
-	registrySeqBytes = 8
-	authorOffset     = counterOffset + 8 + registrySeqBytes + hashBytes
-	headerBytes      = authorOffset + idBytes
-	nonceBytes       = 24
+	scopeOffset       = 2
+	epochOffset       = scopeOffset + idBytes
+	counterOffset     = epochOffset + 4
+	registrySeqOffset = counterOffset + 8
+	authorOffset      = registrySeqOffset + 8 + hashBytes
+	headerBytes       = authorOffset + idBytes
+	nonceBytes        = 24
 	// The plaintext starts with its 4-byte length, and the cipher adds a tag.
 	minCiphertextBytes = 4 + 16
 	minEnvelopeBytes   = headerBytes + nonceBytes + minCiphertextBytes + signatureBytes
@@ -33,10 +33,11 @@ var (
 )
 
 // VerifyEnvelope checks a v5 blob against the newest entry and the generation
-// it is stored under: scope, epoch, counter, a listed author and that author's
-// signature. It reads the public header and hashes the ciphertext; it neither
-// has nor needs a key that opens it. registry_seq and prev_head are left to
-// the reading device.
+// it is stored under: scope, epoch, counter, a listed author, a registry_seq
+// the chain has reached and the author's signature. A higher registry_seq means
+// that the author has verified entries this server lacks (ErrEnvelopeState). It
+// reads the public header and hashes the ciphertext; it neither has nor needs a
+// key that opens it. prev_head is left to the reading device.
 func VerifyEnvelope(newest Entry, envelope []byte, generation int64) error {
 	if len(envelope) < minEnvelopeBytes || envelope[0] != envelopeFormat || envelope[1] != envelopeSuite {
 		return ErrEnvelope
@@ -47,7 +48,8 @@ func VerifyEnvelope(newest Entry, envelope []byte, generation int64) error {
 	}
 	author, listed := findDevice(newest.Devices, hex.EncodeToString(envelope[authorOffset:headerBytes]))
 	if !listed || hex.EncodeToString(envelope[scopeOffset:epochOffset]) != newest.ScopeID ||
-		binary.BigEndian.Uint32(envelope[epochOffset:]) != newest.Epoch {
+		binary.BigEndian.Uint32(envelope[epochOffset:]) != newest.Epoch ||
+		binary.BigEndian.Uint64(envelope[registrySeqOffset:]) > uint64(newest.Seq) { // #nosec G115 -- a parsed entry's seq is never negative
 		return ErrEnvelopeState
 	}
 	signed, signature := envelope[:len(envelope)-signatureBytes], envelope[len(envelope)-signatureBytes:]

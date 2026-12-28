@@ -228,7 +228,7 @@ WHERE accounts.lapsed_at IS NULL AND accounts.mode = 'managed'
 func (s *Store) FindAccountByLogin(ctx context.Context, login string) (models.Account, error) {
 	row := s.db.QueryRowContext(
 		ctx,
-		`SELECT id, login, password_hash, recovery_code_hash, mode, premium_active, created_at, totp_secret_encrypted, totp_enabled, totp_last_used_step FROM accounts WHERE login = ?`,
+		`SELECT id, login, password_hash, recovery_code_hash, mode, premium_active, created_at, totp_secret_encrypted, totp_enabled, totp_last_used_step, bridge_state_writes FROM accounts WHERE login = ?`,
 		login,
 	)
 
@@ -238,7 +238,7 @@ func (s *Store) FindAccountByLogin(ctx context.Context, login string) (models.Ac
 func (s *Store) FindAccountByID(ctx context.Context, accountID string) (models.Account, error) {
 	row := s.db.QueryRowContext(
 		ctx,
-		`SELECT id, login, password_hash, recovery_code_hash, mode, premium_active, created_at, totp_secret_encrypted, totp_enabled, totp_last_used_step FROM accounts WHERE id = ?`,
+		`SELECT id, login, password_hash, recovery_code_hash, mode, premium_active, created_at, totp_secret_encrypted, totp_enabled, totp_last_used_step, bridge_state_writes FROM accounts WHERE id = ?`,
 		accountID,
 	)
 
@@ -653,6 +653,9 @@ var accountChildTables = [...]string{
 	"device_registry_entries",
 	"epoch_key_deliveries",
 	"recovery_packages_v2",
+	"managed_expected_entries",
+	"replaced_registry_entries",
+	"managed_state_permissions",
 }
 
 // deleteAccountChildRows deletes accountID's rows from every accountChildTables
@@ -918,6 +921,9 @@ func (s *Store) ApplyEntitlementSignal(ctx context.Context, accountID string, si
 		if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE account_id = ?`, accountID); err != nil {
 			return fmt.Errorf("revoke lapsed account sessions: %w", err)
 		}
+		if err := deleteStatePermission(ctx, tx, accountID); err != nil {
+			return err
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -1181,17 +1187,19 @@ func (s *Store) mintCappedSession(
 // left by a revoke that arrived before the account existed), else
 // ErrManagedAuthorizationRevoked: a revoke that commits first refuses a mint
 // it outranks, one that commits after deletes the session. The account's
-// oldest sessions past maxSessions are revoked in the same transaction. It
-// returns the account's stored package fingerprint (nil when none), read in
-// that transaction too: a read after the commit could fail with the session
-// already live and its token never handed out.
-func (s *Store) CreateSessionForUnlapsedManagedAccount(ctx context.Context, session models.Session, maxSessions int, authorizedAt *time.Time) (*string, error) {
+// oldest sessions past maxSessions are revoked in the same transaction. What
+// the mint says about the account's registry is recorded there too
+// (applyManagedMint), and the state it returns is read there: a read after the
+// commit could fail with the session already live and its token never handed
+// out.
+func (s *Store) CreateSessionForUnlapsedManagedAccount(ctx context.Context, mint ManagedMint) (models.ManagedState, error) {
+	session, authorizedAt := mint.Session, mint.AuthorizedAt
 	var authorizedAtNanos any
 	if authorizedAt != nil {
 		authorizedAtNanos = authorizedAt.UnixNano()
 	}
-	var storedFingerprint *string
-	err := s.mintCappedSession(ctx, "insert session for unlapsed managed account", session, maxSessions, func(tx *sql.Tx) error {
+	var state models.ManagedState
+	err := s.mintCappedSession(ctx, "insert session for unlapsed managed account", session, mint.MaxSessions, func(tx *sql.Tx) error {
 		var expectedFingerprint any
 		if session.ExpectedPhraseFingerprintHex != "" {
 			expectedFingerprint = session.ExpectedPhraseFingerprintHex
@@ -1220,22 +1228,13 @@ func (s *Store) CreateSessionForUnlapsedManagedAccount(ctx context.Context, sess
 		if err != nil {
 			return err
 		}
-		var fingerprint string
-		err = tx.QueryRowContext(ctx,
-			`SELECT phrase_fingerprint_hex FROM recovery_key_packages WHERE account_id = ?`, session.AccountID,
-		).Scan(&fingerprint)
-		switch {
-		case err == nil:
-			storedFingerprint = &fingerprint
-		case !errors.Is(err, sql.ErrNoRows):
-			return fmt.Errorf("read stored package fingerprint: %w", err)
-		}
-		return nil
+		state, err = applyManagedMint(ctx, tx, mint)
+		return err
 	})
 	if err != nil {
-		return nil, err
+		return models.ManagedState{}, err
 	}
-	return storedFingerprint, nil
+	return state, nil
 }
 
 // revokedAsOfSQL is the newest stamped revoke for the accounts row in scope:
@@ -2139,8 +2138,8 @@ func (s *Store) DeleteAllSessionsForAccount(ctx context.Context, accountID strin
 // mode predicate rides in the delete itself, so a self-hosted account whose id
 // matches keeps its sessions whatever the caller checked. An absent account,
 // a self-hosted one, and a managed one with no sessions all delete nothing and
-// return nil alike, so the caller cannot tell them apart. Sessions only — the
-// blob, devices, recovery-key package and lapse state stay as they are. A
+// return nil alike, so the caller cannot tell them apart. Sessions and an open
+// state permission only — the blob, devices, recovery-key package and lapse state stay as they are. A
 // non-nil asOf (the managed service's revoke instant) is recorded in the same
 // transaction as sessions_revoked_as_of, which never moves backwards, so a
 // mint authorized at or before it is refused afterwards. For an id with no
@@ -2183,6 +2182,9 @@ func (s *Store) DeleteManagedAccountSessions(ctx context.Context, accountID stri
 		accountID,
 	); err != nil {
 		return fmt.Errorf("delete managed account sessions: %w", err)
+	}
+	if err := deleteStatePermission(ctx, tx, accountID); err != nil {
+		return err
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -2743,7 +2745,8 @@ func (s *Store) UpsertEncryptedBlobExpecting(
 // whose author was checked against the registry entry registryHashHex (empty
 // for an account without a registry). When another entry is the newest by the
 // time of the write, a device removed meanwhile included, it stores nothing:
-// ErrRegistryConflict.
+// ErrRegistryConflict. So it does while the chain lacks the entry the managed
+// service remembers: ErrNamedEntryMissing.
 func (s *Store) UpsertEncryptedBlobAtRegistry(
 	ctx context.Context,
 	sessionTokenHash string,
@@ -2769,6 +2772,9 @@ func (s *Store) UpsertEncryptedBlobAtRegistry(
 	}
 	if newest != registryHashHex {
 		return models.EncryptedBlob{}, ErrRegistryConflict
+	}
+	if err := requireNoExpectedEntry(ctx, tx, blob.AccountID); err != nil {
+		return models.EncryptedBlob{}, err
 	}
 	if err := writeEncryptedBlob(ctx, tx, generationCeiling, blob, expectedGeneration); err != nil {
 		return models.EncryptedBlob{}, err
@@ -3092,6 +3098,7 @@ func scanAccount(row interface{ Scan(dest ...any) error }) (models.Account, erro
 		&account.TOTPSecretEncrypted,
 		&totpEnabled,
 		&account.TOTPLastUsedStep,
+		&account.BridgeStateWrites,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return models.Account{}, ErrNotFound

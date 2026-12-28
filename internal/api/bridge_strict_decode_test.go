@@ -46,6 +46,7 @@ func TestBridgeRefusesANonJSONContentTypeBeforeTheTokenCheck(t *testing.T) {
 		{http.MethodPost, "/managed/session"},
 		{http.MethodPost, "/managed/accounts/" + accountID + "/premium"},
 		{http.MethodPut, managedRecoveryKeyPath(accountID)},
+		{http.MethodPost, statePermissionPath(accountID)},
 	}
 	for _, route := range routes {
 		for _, bearer := range []string{bridgeToken, "wrong-bridge-token", ""} {

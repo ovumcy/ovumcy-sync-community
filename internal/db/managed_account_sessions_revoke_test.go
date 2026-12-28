@@ -102,6 +102,7 @@ func seedSessionRevokeAccount(t *testing.T, store *Store, accountID string, mode
 	seedRevokeTombstone(t, store, accountID, now.UnixNano())
 	seedPendingPasswordReset(t, store, accountID, now)
 	seedRegistryState(t, store, accountID)
+	seedManagedStateRows(t, store, accountID)
 }
 
 // seedRevokeTombstone writes a managed_revoke_tombstones row directly: the
@@ -133,7 +134,7 @@ func seedPendingPasswordReset(t *testing.T, store *Store, accountID string, now 
 
 // accountStateSnapshot is everything the session revoke must leave alone: the
 // account row's lapse state and the row count of every per-account table
-// other than sessions.
+// other than sessions and the state permission, which end with them.
 func accountStateSnapshot(t *testing.T, store *Store, accountID string) map[string]any {
 	t.Helper()
 	snapshot := map[string]any{}
@@ -149,7 +150,7 @@ func accountStateSnapshot(t *testing.T, store *Store, accountID string) map[stri
 	snapshot["lapsed_at"] = lapsedAt
 	snapshot["entitlement_signal_as_of"] = signalAsOf
 	for _, table := range accountChildTables {
-		if table == "sessions" {
+		if table == "sessions" || table == "managed_state_permissions" {
 			continue
 		}
 		rows := countAccountRows(t, store, table, accountID)

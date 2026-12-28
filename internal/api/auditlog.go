@@ -76,6 +76,8 @@ var auditRouteEvents = map[string]string{
 	"PUT /managed/accounts/{account_id}/recovery-key":     "managed_recovery_key",
 	"POST /managed/accounts/{account_id}/premium":         "managed_premium",
 	"POST /sync/state":                                    "state_write",
+
+	"POST /managed/accounts/{account_id}/state-permission": "managed_state_permission",
 }
 
 // auditState is what one request's handlers and gates add to its entry.

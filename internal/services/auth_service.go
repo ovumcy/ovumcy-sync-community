@@ -986,31 +986,33 @@ func (s *AuthService) DeleteAccount(ctx context.Context, accountID string, stepU
 // session it produced. An authorizedAt not later than the account's newest
 // stamped revoke refuses it (ErrManagedAuthorizationRevoked); the store skips
 // that check for nil, so the only caller, the bridge mint, refuses nil first.
-// It also binds expectedFingerprint (already validated; "" for none) to the
-// minted session.
-func (s *AuthService) createSessionForUnlapsedManagedAccount(
-	ctx context.Context,
-	accountID string,
-	authorizedAt *time.Time,
-	expectedFingerprint string,
-) (AuthResult, error) {
-	session, result, err := s.newSession(accountID, s.now().UTC())
+// input is already normalized; its fingerprint is bound to the minted session.
+func (s *AuthService) createSessionForUnlapsedManagedAccount(ctx context.Context, input ManagedMintInput) (ManagedSession, error) {
+	session, result, err := s.newSession(input.AccountID, s.now().UTC())
 	if err != nil {
-		return AuthResult{}, err // codecov:ignore -- newSession fails only on a crypto-primitive error that cannot occur in practice (see its own codecov:ignore annotations).
+		return ManagedSession{}, err // codecov:ignore -- newSession fails only on a crypto-primitive error that cannot occur in practice (see its own codecov:ignore annotations).
 	}
-	session.ExpectedPhraseFingerprintHex = expectedFingerprint
-	storedFingerprint, err := s.store.CreateSessionForUnlapsedManagedAccount(ctx, session, s.maxSessions, authorizedAt)
+	if input.ExpectedFingerprint != nil {
+		session.ExpectedPhraseFingerprintHex = *input.ExpectedFingerprint
+	}
+	state, err := s.store.CreateSessionForUnlapsedManagedAccount(ctx, db.ManagedMint{
+		Session:       session,
+		MaxSessions:   s.maxSessions,
+		AuthorizedAt:  input.AuthorizedAt,
+		StateWrites:   input.StatePermissions,
+		ExpectedEntry: input.ExpectedEntry,
+	})
 	if err != nil {
 		if errors.Is(err, db.ErrManagedAuthorizationRevoked) {
-			return AuthResult{}, ErrManagedAuthorizationRevoked
+			return ManagedSession{}, ErrManagedAuthorizationRevoked
 		}
 		if errors.Is(err, db.ErrNotFound) {
-			return AuthResult{}, ErrManagedAccountLapsed
+			return ManagedSession{}, ErrManagedAccountLapsed
 		}
-		return AuthResult{}, err
+		return ManagedSession{}, err
 	}
-	result.PhraseFingerprintHex = storedFingerprint
-	return result, nil
+	result.PhraseFingerprintHex = state.PhraseFingerprintHex
+	return ManagedSession{AuthResult: result, State: state}, nil
 }
 
 // createSessionForVerifiedPassword mints the session only while the stored

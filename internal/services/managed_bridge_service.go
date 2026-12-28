@@ -104,44 +104,31 @@ func (s *ManagedBridgeService) CreateManagedSessionAuthorizedAt(
 	accountID string,
 	authorizedAt *time.Time,
 ) (AuthResult, error) {
-	return s.CreateManagedSessionExpecting(ctx, accountID, authorizedAt, nil)
+	session, err := s.CreateManagedSessionExpecting(ctx, ManagedMintInput{AccountID: accountID, AuthorizedAt: authorizedAt})
+	return session.AuthResult, err
 }
 
-// CreateManagedSessionExpecting is CreateManagedSessionAuthorizedAt that also
-// binds expectedFingerprint (ovumcy-managed's record of the account's current
-// recovery-phrase fingerprint; normalized and checked like a package's
-// phrase_fingerprint_hex, else ErrInvalidRecoveryPackage) to the minted
-// session: a first package stored through it must carry that fingerprint.
-// nil binds nothing. The result reports the stored package's fingerprint, if
-// any, so ovumcy-managed can reconcile its record with this server's.
-func (s *ManagedBridgeService) CreateManagedSessionExpecting(
-	ctx context.Context,
-	accountID string,
-	authorizedAt *time.Time,
-	expectedFingerprint *string,
-) (AuthResult, error) {
-	accountID, err := NormalizeManagedAccountID(accountID)
-	if err != nil {
-		return AuthResult{}, err
-	}
-	expected := ""
-	if expectedFingerprint != nil {
-		expected = strings.TrimSpace(strings.ToLower(*expectedFingerprint))
-		if len(expected) != 16 || !lowercaseHexPattern.MatchString(expected) {
-			return AuthResult{}, ErrInvalidRecoveryPackage
-		}
-	}
+// CreateManagedSessionExpecting is CreateManagedSessionAuthorizedAt with what
+// ovumcy-managed says about the account beside it (ManagedMintInput). Its
+// fingerprint, checked like a package's phrase_fingerprint_hex
+// (ErrInvalidRecoveryPackage), is bound to the minted session; the entry it
+// remembers (ErrInvalidExpectedEntry) holds the account's writes until the
+// chain contains it. The result reports what is stored, so ovumcy-managed can
+// reconcile its record with this server's.
+func (s *ManagedBridgeService) CreateManagedSessionExpecting(ctx context.Context, input ManagedMintInput) (ManagedSession, error) {
 	now := s.now().UTC()
-	if !validManagedInstant(authorizedAt, now) || authorizedAt != nil && authorizedAt.Before(now.Add(-ManagedAuthorizationMaxAge)) {
-		return AuthResult{}, ErrInvalidManagedInstant
+	input, err := input.normalized(now)
+	if err != nil {
+		return ManagedSession{}, err
 	}
+	accountID := input.AccountID
 
 	existingAccount, err := s.store.FindAccountByID(ctx, accountID)
 	if err != nil && !errors.Is(err, db.ErrNotFound) {
-		return AuthResult{}, err
+		return ManagedSession{}, err
 	}
 	if err == nil && existingAccount.Mode != "managed" {
-		return AuthResult{}, ErrInvalidManagedAccount
+		return ManagedSession{}, ErrInvalidManagedAccount
 	}
 
 	_, err = s.store.UpsertManagedAccount(ctx, models.Account{
@@ -154,15 +141,15 @@ func (s *ManagedBridgeService) CreateManagedSessionExpecting(
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrConflict) {
-			return AuthResult{}, ErrInvalidManagedAccount
+			return ManagedSession{}, ErrInvalidManagedAccount
 		}
 		if errors.Is(err, db.ErrAccountLapsed) {
-			return AuthResult{}, ErrManagedAccountLapsed
+			return ManagedSession{}, ErrManagedAccountLapsed
 		}
-		return AuthResult{}, err // codecov:ignore -- UpsertManagedAccount's generic ExecContext-error branch needs the accounts table gone or otherwise faulted, but the FindAccountByID lookup just above already touches accounts as this function's first store call, so isolating a second, later accounts-table failure needs a fake driver (same same-table-multi-step limitation as the RowsAffected/COMMIT deviations in internal/db/fault_injection_test.go).
+		return ManagedSession{}, err // codecov:ignore -- UpsertManagedAccount's generic ExecContext-error branch needs the accounts table gone or otherwise faulted, but the FindAccountByID lookup just above already touches accounts as this function's first store call, so isolating a second, later accounts-table failure needs a fake driver (same same-table-multi-step limitation as the RowsAffected/COMMIT deviations in internal/db/fault_injection_test.go).
 	}
 
-	return s.auth.createSessionForUnlapsedManagedAccount(ctx, accountID, authorizedAt, expected)
+	return s.auth.createSessionForUnlapsedManagedAccount(ctx, input)
 }
 
 // PurgeManagedAccount permanently erases the managed account and every row

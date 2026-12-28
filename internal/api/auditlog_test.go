@@ -499,6 +499,7 @@ func TestBridgeEntriesCarryTheNormalizedAccountID(t *testing.T) {
 	for _, call := range []struct{ method, path, body string }{
 		{http.MethodPost, "/managed/session", `{"account_id":"` + rawID + `","authorized_at":"` + stamp + `"}`},
 		{http.MethodPut, "/managed/accounts/" + rawID + "/recovery-key", `{}`},
+		{http.MethodPost, "/managed/accounts/" + rawID + "/state-permission", `{}`},
 		{http.MethodPost, "/managed/accounts/" + rawID + "/premium", `{"active":false,"as_of":"` + stamp + `"}`},
 		{http.MethodPost, "/managed/accounts/" + rawID + "/sessions/revoke", `{"as_of":"` + stamp + `"}`},
 		{http.MethodDelete, "/managed/accounts/" + rawID, ""},
@@ -512,7 +513,7 @@ func TestBridgeEntriesCarryTheNormalizedAccountID(t *testing.T) {
 	sendBridgeRaw(handler, http.MethodDelete, "/managed/accounts/bad!", "", "", bridge)
 
 	entries := auditEntries(t, sink.String())
-	for _, event := range []string{"managed_session", "managed_recovery_key", "managed_premium", "session_revoke", "managed_account_purge"} {
+	for _, event := range []string{"managed_session", "managed_recovery_key", "managed_state_permission", "managed_premium", "session_revoke", "managed_account_purge"} {
 		entry := findAuditEntry(entries, event)
 		if entry == nil || entry["account_id"] != wantID {
 			t.Fatalf("expected %s to carry account_id %q, got %s", event, wantID, sink.String())

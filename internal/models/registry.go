@@ -1,5 +1,7 @@
 package models
 
+import "time"
+
 // RegistryEntry is one stored entry of an account's signed device registry.
 // Body is the exact bytes the client signed. CosigHex is empty unless the
 // entry changes the recovery keys.
@@ -16,6 +18,26 @@ type RegistryEntry struct {
 type RegistryHead struct {
 	Seq          int64
 	EntryHashHex string
+}
+
+// ManagedState is what a bridge mint reads of a managed account's keys and
+// registry; nil fields mean that nothing of the kind is stored.
+type ManagedState struct {
+	PhraseFingerprintHex *string
+	RecoveryKeyID        *string
+	NewestEntry          *RegistryHead
+	// NamedEntryMissing: the chain lacks the entry the managed service named.
+	NamedEntryMissing bool
+}
+
+// StatePermission lets a managed account make one phrase change or start-over
+// that ends in RecoveryKeyID. Only the token's hash is stored.
+type StatePermission struct {
+	AccountID     string
+	TokenHash     string
+	Operation     string
+	RecoveryKeyID string
+	ExpiresAt     time.Time
 }
 
 // RegistryPage is a run of entries in seq order beside the newest entry's

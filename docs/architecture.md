@@ -125,7 +125,7 @@ detected and refused (`internal/db/migrations_schema_ahead_test.go`).
 
 | Table | Introduced | Purpose |
 | --- | --- | --- |
-| `accounts` | 0001 | Account id, normalized login, password hash; later columns: `recovery_code_hash` (0004), `mode` and `premium_active` (0003), `totp_secret_encrypted`, `totp_enabled`, `totp_last_used_step` (0005), `lapsed_at` (0008), `entitlement_signal_as_of` (0011), `sessions_revoked_as_of` (0014) |
+| `accounts` | 0001 | Account id, normalized login, password hash; later columns: `recovery_code_hash` (0004), `mode` and `premium_active` (0003), `totp_secret_encrypted`, `totp_enabled`, `totp_last_used_step` (0005), `lapsed_at` (0008), `entitlement_signal_as_of` (0011), `sessions_revoked_as_of` (0014), `bridge_state_writes` (0021) |
 | `sessions` | 0001 | Hashed session token, created / last seen / expiry times; `device_id` (bound device, nullable) added in 0010 |
 | `devices` | 0001 | Per-account device id and label, which sessions are bound to; the signed list of devices is `device_registry_entries` |
 | `encrypted_blobs` | 0001 | One ciphertext blob per account: schema version, generation, SHA-256 checksum, size |
@@ -137,6 +137,9 @@ detected and refused (`internal/db/migrations_schema_ahead_test.go`).
 | `device_registry_entries` | 0020 | Signed device registry of sync protocol 2, append-only by `seq`; exact signed bytes. `POST /sync/state` writes the three 0020 tables and the blob in one transaction |
 | `epoch_key_deliveries` | 0020 | The current epoch key sealed to each listed device |
 | `recovery_packages_v2` | 0020 | The current epoch key sealed to the recovery key |
+| `managed_expected_entries` | 0021 | The registry entry the managed service remembers while the stored registry lacks it |
+| `replaced_registry_entries` | 0021 | Hashes of the entries a managed account's start-over replaced |
+| `managed_state_permissions` | 0021 | One hashed, short-lived permission per managed account for a phrase change or start-over |
 
 Every child table except `managed_revoke_tombstones` references `accounts(id)` with `ON DELETE CASCADE`; an erase still deletes each table explicitly (`accountChildTables`) and then keeps one tombstone for a stamped managed account.
 
