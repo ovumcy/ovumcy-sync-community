@@ -597,29 +597,36 @@ func TestReadingAnEntryTakesItsStepsInOrder(t *testing.T) {
 }
 
 // Members that are passed over leave nothing behind, so a small request cannot
-// take many times its size in memory.
+// take many times its size in memory. Whoever keeps them pays for each name of
+// its own and only once for a repeated one; a build with the race detector
+// takes more for both, so the two are compared and not measured against a number.
 func TestUnknownMembersAreNotKept(t *testing.T) {
 	const members = 100_000
-	var object bytes.Buffer
-	object.WriteString(`{"sig":"00"`)
-	for i := range members {
-		fmt.Fprintf(&object, `,"%x":1`, i)
-	}
-	object.WriteString(`}`)
+	perMember := func(name func(i int) int) uint64 {
+		var object bytes.Buffer
+		object.WriteString(`{"sig":"00"`)
+		for i := range members {
+			fmt.Fprintf(&object, `,"%05x":1`, name(i))
+		}
+		object.WriteString(`}`)
 
-	var signed Signed
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	if err := signed.UnmarshalJSON(object.Bytes()); err != nil {
-		t.Fatalf("decode: %v", err)
+		var signed Signed
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		if err := signed.UnmarshalJSON(object.Bytes()); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		runtime.ReadMemStats(&after)
+		if signed.Sig != "00" {
+			t.Fatalf("got signature %q", signed.Sig)
+		}
+		return (after.TotalAlloc - before.TotalAlloc) / members
 	}
-	runtime.ReadMemStats(&after)
-	if signed.Sig != "00" {
-		t.Fatalf("got signature %q", signed.Sig)
-	}
-	// A map of the members takes over 100 bytes for each.
-	if perMember := (after.TotalAlloc - before.TotalAlloc) / members; perMember > 80 {
-		t.Fatalf("a member that is passed over takes %d bytes", perMember)
+	repeated := perMember(func(int) int { return 0 })
+	distinct := perMember(func(i int) int { return i })
+	t.Logf("bytes for a member: %d under one name, %d under names of their own", repeated, distinct)
+	if distinct > repeated+repeated/2 {
+		t.Fatalf("members that are passed over are kept: %d bytes each, %d under one name", distinct, repeated)
 	}
 }
 
