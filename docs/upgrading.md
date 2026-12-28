@@ -142,6 +142,10 @@ the variable and never its value. Check them before pulling the new image:
   it: once the last stored secret is gone (2FA switched off, a reset, a deleted account), the next
   start is refused.
 - `PASSWORD_RESET_TOTP_DELAY` outside `24h` to `720h`.
+- `INACTIVE_ACCOUNT_RETENTION` under `720h` (other than `0`) or not a duration (`90d`; write
+  `2160h`). The stock `docker-compose.yml` did not pass this variable at first, so a value left in
+  your `.env` takes effect now: a valid one permanently erases accounts unused for that long. Unset
+  it if you do not want that.
 - `MANAGED_BRIDGE_TOKEN` / `METRICS_BEARER_TOKEN` with fewer than 8 distinct characters or a
   placeholder word (`changeme`, `example`, `placeholder`, `replace-me`).
 
