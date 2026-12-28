@@ -200,10 +200,13 @@ func runServe(cfg config.Config) error {
 	if err := checkFieldKeyStrength(readyCtx, store, cfg); err != nil {
 		return err
 	}
-	if err := endManagedSessions(readyCtx, store); err != nil {
+	warnReservedNamespaceAccounts(readyCtx, store)
+	// No deadline: a delete cut short rolls back, and every later start would
+	// meet the same rows. The lock wait is bounded by busy_timeout, and until
+	// the server listens a signal still ends the process at once.
+	if err := endManagedSessions(context.Background(), store); err != nil {
 		return err
 	}
-	warnReservedNamespaceAccounts(readyCtx, store) // codecov:ignore -- process wiring reached only by a full serve; the function is covered by its own tests.
 
 	authService := newAuthService(store, cfg) // codecov:ignore -- process wiring reached only by a full serve; newAuthService itself is covered by TestNewAuthServiceAppliesTheConfiguredSessionCap.
 	syncService := services.NewSyncService(store, services.SyncOptions{
