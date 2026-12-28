@@ -41,3 +41,9 @@ linters:
     - intrange
     - misspell
     - unconvert
+
+# gofmt expects LF: a checkout with CRLF line endings (core.autocrlf=true)
+# reports every file, so run it there on a clone with core.autocrlf=false.
+formatters:
+  enable:
+    - gofmt
