@@ -220,6 +220,9 @@ in; `migrate` and the other commands end nothing.
   when few people sync.
 - Run one `serve` per database. If a second one starts while the first still runs, it ends the
   sessions the first has just issued, and those clients get a `401` once more.
+- The start takes longer the more managed sessions are stored: 200,000 took 10 to 25 seconds on a
+  busy desktop. The step has no time limit of its own. Whatever supervises the server must not
+  stop it meanwhile: a step cut short ends nothing, and the next start begins it again.
 - If the step fails, for example because another process holds the database's write lock or the disk
   is full, `serve` exits with `end managed sessions: ...` and ends nothing. Fix the cause and start it
   again.
