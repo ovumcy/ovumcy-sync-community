@@ -24,9 +24,9 @@ func (s *Store) UpsertRecoveryKeyPackage(
 }
 
 // mintManagedSession is CreateSessionForUnlapsedManagedAccount for tests that
-// do not read the stored fingerprint.
+// do not read the stored state.
 func (s *Store) mintManagedSession(ctx context.Context, session models.Session, maxSessions int, authorizedAt *time.Time) error {
-	_, err := s.CreateSessionForUnlapsedManagedAccount(ctx, session, maxSessions, authorizedAt)
+	_, err := s.CreateSessionForUnlapsedManagedAccount(ctx, ManagedMint{Session: session, MaxSessions: maxSessions, AuthorizedAt: authorizedAt})
 	return err
 }
 

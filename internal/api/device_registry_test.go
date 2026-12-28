@@ -190,7 +190,8 @@ func TestRegistryReadStoreFailuresAreInternal(t *testing.T) {
 }
 
 // A managed account has no password to change its phrase or start over with, so
-// it is not told protocol 2.
+// it is not told protocol 2 until its bridge issues permissions
+// (TestProtocolTwoOpensWithTheBridgesPermissions).
 func TestCapabilitiesListTheProtocolsAnAccountCanUseInFull(t *testing.T) {
 	handler := newTestServer(t)
 	managed := provisionManagedAccountWithData(t, handler, "managedacct4321")

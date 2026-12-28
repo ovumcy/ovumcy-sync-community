@@ -13,6 +13,9 @@ type Account struct {
 	TOTPSecretEncrypted string
 	TOTPEnabled         bool
 	TOTPLastUsedStep    int64
+	// BridgeStateWrites: the managed service issues state permissions for this
+	// managed account, so its protocol 2 state may be written.
+	BridgeStateWrites bool
 }
 
 type PasswordResetToken struct {

@@ -17,6 +17,13 @@ func TestVerifyEnvelopeHoldsABlobToTheNewestEntry(t *testing.T) {
 	earlierEpoch := ledger.Envelope(device, generation)
 	ledger.Revoke(device, removed)
 	good := ledger.Envelope(device, generation)
+	lowered := slices.Clone(good)
+	lowered[37] = 1
+	ahead := &registrytest.Ledger{Phrase: ledger.Phrase, Entries: slices.Clone(ledger.Entries)}
+	ahead.AddDevice(device, registrytest.NewDevice())
+	if err := registry.VerifyEnvelope(ahead.Newest(), good, generation); err != nil {
+		t.Fatalf("registry_seq below the newest entry: %v", err)
+	}
 
 	flipped := func(at int) []byte {
 		envelope := slices.Clone(good)
@@ -39,7 +46,9 @@ func TestVerifyEnvelopeHoldsABlobToTheNewestEntry(t *testing.T) {
 		{"another scope", flipped(2), generation, registry.ErrEnvelopeState},
 		{"an earlier epoch", earlierEpoch, generation, registry.ErrEnvelopeState},
 		{"a removed author", ledger.Envelope(removed, generation), generation, registry.ErrEnvelopeState},
-		{"changed registry_seq", flipped(30), generation, registry.ErrEnvelope},
+		{"registry_seq above the newest entry", ahead.Envelope(device, generation), generation, registry.ErrEnvelopeState},
+		{"registry_seq past every chain", flipped(30), generation, registry.ErrEnvelopeState},
+		{"registry_seq lowered after signing", lowered, generation, registry.ErrEnvelope},
 		{"changed nonce", flipped(86), generation, registry.ErrEnvelope},
 		{"changed ciphertext", flipped(86 + 24), generation, registry.ErrEnvelope},
 		{"changed signature", flipped(-1), generation, registry.ErrEnvelope},

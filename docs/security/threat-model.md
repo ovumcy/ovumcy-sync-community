@@ -64,7 +64,7 @@ sealed to a listed device or to the phrase.
 | Sealed epoch keys | `epoch_key_deliveries`, `recovery_packages_v2` | The backup key sealed to each device and to the recovery phrase's public key; the server holds none of the private keys |
 | Account, session, device metadata | `accounts`, `sessions`, `devices` | Linkable usage metadata; a device row serves sessions and is no proof that the device belongs to the account |
 | Password and recovery-code hashes | `accounts.password_hash`, `accounts.recovery_code_hash` | bcrypt cost 12 |
-| Session, reset and challenge token hashes | `sessions.token_hash`, `password_reset_tokens.token_hash`, `totp_challenges.challenge_id_hash` | 32-byte random tokens, SHA-256 at rest |
+| Session, reset, challenge and state permission token hashes | `sessions.token_hash`, `password_reset_tokens.token_hash`, `totp_challenges.challenge_id_hash`, `managed_state_permissions.token_hash` | 32-byte random tokens, SHA-256 at rest |
 | TOTP secrets | `accounts.totp_secret_encrypted` | AES-256-GCM, key from `FIELD_ENCRYPTION_KEY` (read also under `FIELD_ENCRYPTION_KEY_PREVIOUS` during a rotation) via HKDF-SHA256, AAD bound to the account id (`internal/security/field_crypto.go`, `internal/services/totp_service.go`) |
 | `FIELD_ENCRYPTION_KEY` | Process environment | Without it, TOTP enrollment is unavailable and an already-enrolled account fails closed at login (503 `totp_not_configured`), never falling back to password-only; loss makes stored TOTP secrets unreadable |
 | `FIELD_ENCRYPTION_KEY_PREVIOUS` | Process environment (or `_FILE`) | Earlier keys, read-only, that stored TOTP secrets may still be encrypted under during a planned rotation; the same secrecy as the current key, and unsuitable after a suspected exposure (re-wrapping does not change the TOTP seed) |
@@ -114,7 +114,8 @@ sealed to a listed device or to the phrase.
   reset, TOTP enable or disable). A holder can read that account's blob and, while the account has no
   signed device registry, overwrite it. With a registry, a blob is stored only when its envelope is
   signed by a listed device, so the token alone no longer overwrites the backup, and replacing the
-  registry takes the password (and TOTP code). On an account that has stored nothing yet, a holder
+  registry takes the password (and TOTP code), or on a managed account a one-time permission from
+  the managed service. On an account that has stored nothing yet, a holder
   can store a registry of their own; the owner replaces it with a start-over (SECURITY.md).
 
 ### Other account holder (IDOR)
@@ -162,8 +163,11 @@ sealed to a listed device or to the phrase.
   signals cannot extend the grace period (`internal/services/managed_bridge_service.go`).
 - Residual: whoever holds the bridge token can set the premium flag, trigger lapse, revoke the
   sessions of, re-key the recovery-key package of, and purge managed accounts. A re-key silently
-  replaces the owner's phrase-recovery path without erasing data; the bridge never reaches a
-  self-hosted account. Treat it as a high-value secret, restrict the bridge network path, and rotate by
+  replaces the owner's phrase-recovery path without erasing data. The holder can also mint a session
+  and permit its own start-over, which replaces an account's signed device registry and backup; the
+  owner's devices do not accept a registry they are not listed in, and the holder cannot read a
+  backup. By naming an entry that never existed, the holder can stop an account's writes until a
+  permitted start-over. The bridge never reaches a self-hosted account. Treat it as a high-value secret, restrict the bridge network path, and rotate by
   restarting with a new value.
 
 ### Secrets at rest in the runtime

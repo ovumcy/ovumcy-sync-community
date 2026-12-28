@@ -282,11 +282,14 @@ snapshot.
   state the write has to name (`409`). So the owner first ends the other
   sessions by changing the password, or by a recovery-code reset when the
   password budget is spent, and then starts over. Accepted: a password at first setup would
-  ask every owner for it to protect an empty account. A managed account has no
-  password to start over with, so it can store no registry at all (`403
-  managed_account_step_up`). Pinned by `TestStartOverReplacesWhateverIsStored`
-  and `TestManagedAccountsStoreNoRegistry`
-  ([internal/api/state_write_test.go](internal/api/state_write_test.go)).
+  ask every owner for it to protect an empty account. A managed account starts
+  over with a permission that `ovumcy-managed` issues after it re-authenticated
+  the owner; until that service says it issues them, the account can store no
+  registry at all (`403 managed_account_step_up`). Pinned by
+  `TestStartOverReplacesWhateverIsStored` and `TestManagedAccountsStoreNoRegistry`
+  ([internal/api/state_write_test.go](internal/api/state_write_test.go)) and
+  `TestAManagedAccountSpendsPermissions`
+  ([internal/api/managed_state_test.go](internal/api/managed_state_test.go)).
 - **One account can hold the single slot for a whole registry sent again.** A
   `POST /sync/state` over 4 MiB beside its blob, or of undeclared size, takes a
   server-wide slot of its own for as long as its body takes to arrive, at most
@@ -555,7 +558,11 @@ them and verifies every entry itself.
 | Once an account has a registry, every protocol 1 write (`PUT /sync/recovery-key`, `PUT /sync/rekey`, the bridge's recovery-key route, a `PUT /sync/blob` with a schema version under 6) answers 409 `protocol_2_required`, checked again in the writing transaction | `TestProtocolOneWritersRefuseAnAccountWithARegistry`, `TestManagedPackageWritersRefuseAnAccountWithARegistry` in [internal/db/state_write_test.go](internal/db/state_write_test.go); `TestAStolenSessionCannotChangeAListedAccount`, `TestManagedAccountsStoreNoRegistry` in [internal/api/state_write_test.go](internal/api/state_write_test.go) |
 | A state write holds a blob transfer slot, and one large enough for a whole registry also the single slot for such requests; otherwise it answers `503 blob_transfer_busy` and keeps nothing | `TestStateWritesHoldTransferSlots` in [internal/api/state_write_test.go](internal/api/state_write_test.go) |
 | Sessions ended by a device that made room, by a device's removal or by the session cap are logged with the reason, and never with a device id, label, login or token | `TestSessionsEndedOnTheSideAreLogged` in [internal/api/state_write_test.go](internal/api/state_write_test.go); `TestMakingRoomForADeviceIsNoted`, `TestRemovingADeviceIsNoted`, `TestTheSessionCapIsNotedOnlyForLiveSessions` in [internal/db/sessions_ended_test.go](internal/db/sessions_ended_test.go) |
-| `protocol_versions` is `[1, 2]` for a self-hosted account and `[1]` for a managed one, which has no password to change its phrase or start over with | `TestCapabilitiesListTheProtocolsAnAccountCanUseInFull` in [internal/api/device_registry_test.go](internal/api/device_registry_test.go) |
+| `protocol_versions` is `[1, 2]` for a self-hosted account and `[1]` for a managed one, which has no password to change its phrase or start over with, until its managed service says at a mint that it issues permissions for that; the same mint opens the account's state writes | `TestCapabilitiesListTheProtocolsAnAccountCanUseInFull` in [internal/api/device_registry_test.go](internal/api/device_registry_test.go); `TestProtocolTwoOpensWithTheBridgesPermissions` in [internal/api/managed_state_test.go](internal/api/managed_state_test.go) |
+| A managed account's start-over or phrase change spends a permission issued over the bridge for that account, operation and new recovery key, at most 10 minutes old. Another account's, operation's or key's, an expired and a used one answer 403 `state_permission_required`; the write deletes the permission in its own transaction, so a refused or failed write does not spend it | `TestAManagedAccountSpendsPermissions`, `TestAPermissionCoversOneChangeOnly`, `TestARefusedWriteKeepsThePermissionAndAUsedOneIsGone` in [internal/api/managed_state_test.go](internal/api/managed_state_test.go); `TestAFaultInAManagedStartOverSpendsNothing` in [internal/db/managed_state_test.go](internal/db/managed_state_test.go) |
+| A permission is issued only to a live managed account and only for an authorization at most 10 minutes old and newer than the last revoke; it is stored as a SHA-256 and never logged, and a session revoke, a lapse and an account erase drop it | `TestStatePermissionRefusals`, `TestNoStatePermissionReachesTheLogOrTheDatabase` in [internal/api/managed_state_test.go](internal/api/managed_state_test.go); `TestAGrantNeedsALiveManagedAccount`, `TestEndingManagedAccessDropsThePermission` in [internal/db/managed_state_test.go](internal/db/managed_state_test.go) |
+| When the stored registry lacks the entry the managed service remembers (a restored or emptied database), the account accepts only a registry that contains it, or a permitted start-over; a shorter one from a removed device answers 409 `named_entry_missing`, and blobs are refused meanwhile | `TestALostChainComesBackWholeOrNotAtAll`, `TestAPermittedStartOverEndsTheWaitForALostEntry` in [internal/api/managed_state_test.go](internal/api/managed_state_test.go); `TestWritersReCheckTheOutstandingEntry`, `TestAPhraseChangeSpendsAPermissionUnlessItIsRemembered` in [internal/db/managed_state_test.go](internal/db/managed_state_test.go) |
+| A blob whose envelope names a registry entry later than the newest stored one answers 409 `blob_registry_mismatch`, not the 400 of a bad signature, so a device can tell that the server lost entries | `TestVerifyEnvelopeHoldsABlobToTheNewestEntry` in [internal/registry/envelope_test.go](internal/registry/envelope_test.go) |
 | Migration 0020 leaves the rows of a populated older database as they were | `TestMigration0020KeepsAPopulatedPreviousSchema` in [internal/db/device_registry_test.go](internal/db/device_registry_test.go) |
 
 ### Managed Bridge

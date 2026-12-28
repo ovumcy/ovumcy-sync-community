@@ -1161,6 +1161,19 @@ paths:
         remembered, so the first mint after it is ordered the same way; an
         erase of the account keeps its newest stamp the same way. A mint without it
         answers 400 `invalid_managed_instant` and writes nothing.
+
+        The answer names the account's newest signed registry entry and its
+        recovery key, so that the managed service can remember them. A mint
+        with `state_permissions: true` says that the service issues
+        permissions (`POST /managed/accounts/{account_id}/state-permission`);
+        from then on the account can use sync protocol 2. Such a mint may also
+        name the newest entry the service remembers
+        (`expected_newest_entry`). While the stored registry does not contain
+        that entry (a restored or emptied database), the answer has
+        `named_entry_missing: true` and the account accepts only a write
+        after which the registry contains it, or a permitted start-over. The
+        service replaces what it remembers with the answer unless
+        `named_entry_missing` is true.
       security:
         - managedBridgeAuth: []
       requestBody:
@@ -1175,9 +1188,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AuthResult"
+                $ref: "#/components/schemas/ManagedSessionResult"
         "400":
-          description: "account_id fails the managed-account id pattern, names an existing non-managed account, or the body is not acceptable JSON (`invalid_json`, see `InvalidJSON`). `invalid_managed_instant`, before anything is written: `authorized_at` is absent, null, zero, before the Unix epoch, more than 5 minutes ahead of this server's clock, or more than 30 days before it. `invalid_recovery_package`: `expected_phrase_fingerprint_hex` is not 16 hex characters."
+          description: "account_id fails the managed-account id pattern, names an existing non-managed account, or the body is not acceptable JSON (`invalid_json`, see `InvalidJSON`). `invalid_managed_instant`, before anything is written: `authorized_at` is absent, null, zero, before the Unix epoch, more than 5 minutes ahead of this server's clock, or more than 30 days before it. `invalid_recovery_package`: `expected_phrase_fingerprint_hex` is not 16 hex characters. `invalid_expected_entry`: `expected_newest_entry` is malformed or sent without `state_permissions: true`."
           content:
             application/json:
               schema:
@@ -1527,6 +1540,86 @@ paths:
               examples:
                 unauthorized:
                   value: { error: unauthorized }
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          description: MANAGED_BRIDGE_TOKEN is not configured on this server; the bridge is disabled.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                bridgeDisabled:
+                  value: { error: managed_bridge_disabled }
+
+  /managed/accounts/{account_id}/state-permission:
+    post:
+      tags: [managed-bridge]
+      operationId: grantManagedStatePermission
+      summary: Permit one phrase change or start-over of a managed account
+      description: |
+        Machine-to-machine only, behind the `MANAGED_BRIDGE_TOKEN` bearer. The
+        managed service calls it after it re-authenticated the owner, and
+        hands the returned `permission` to the owner's app, which sends it in
+        `POST /sync/state`. A permission covers one account, one operation and
+        one new recovery key. It is valid for 10 minutes and spent by the
+        write it permits, in that write's transaction, so a refused or failed
+        write leaves it usable. A new permission replaces the account's
+        earlier one. A session revoke, an entitlement lapse and an erase of
+        the account drop it. The server stores only its SHA-256.
+      security:
+        - managedBridgeAuth: []
+      parameters:
+        - name: account_id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ManagedStatePermissionRequest"
+      responses:
+        "200":
+          description: The permission, shown this once.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ManagedStatePermission"
+        "400":
+          description: "`invalid_managed_account`: account_id fails the managed-account id pattern. `invalid_state_permission`: an unknown `operation` or a malformed `recovery_key_id`. `invalid_managed_instant`: `authorized_at` is absent, more than 5 minutes ahead of this server's clock, or more than 10 minutes before it. `invalid_json`: see `InvalidJSON`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Missing/invalid MANAGED_BRIDGE_TOKEN bearer credential.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                unauthorized:
+                  value: { error: unauthorized }
+        "404":
+          description: The id names no managed account here (none at all, or a self-hosted one).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                notFound:
+                  value: { error: managed_account_not_found }
+        "409":
+          description: "`managed_account_lapsed`: the account's entitlement lapse is recorded. `managed_authorization_revoked`: `authorized_at` is at or before the account's newest stamped revoke; re-authenticate the owner rather than retry."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
         "500":
@@ -2222,7 +2315,7 @@ paths:
         "403":
           $ref: "#/components/responses/SyncDisabled"
         "409":
-          description: generation is not strictly greater than the currently stored generation (a concurrent writer already advanced it), or `expected_generation` was sent and does not equal the stored generation (or no blob is stored, or `0` was sent while one is). Nothing is written. A stored generation more than 15 minutes ahead of server time never counts as newer; only an `expected_generation` mismatch can still refuse a write over it. On an account with a signed device registry also `protocol_2_required` (a `schema_version` under 6), `blob_registry_mismatch` (made for another scope or epoch, or by a device not listed) and `registry_conflict` (the registry changed during the request).
+          description: generation is not strictly greater than the currently stored generation (a concurrent writer already advanced it), or `expected_generation` was sent and does not equal the stored generation (or no blob is stored, or `0` was sent while one is). Nothing is written. A stored generation more than 15 minutes ahead of server time never counts as newer; only an `expected_generation` mismatch can still refuse a write over it. On an account with a signed device registry also `protocol_2_required` (a `schema_version` under 6), `blob_registry_mismatch` (made for another scope or epoch, by a device not listed, or naming a registry entry later than the newest stored one), `named_entry_missing` (a managed account whose stored registry lacks the entry its managed service remembers; send the registry again with `POST /sync/state`) and `registry_conflict` (the registry changed during the request).
           content:
             application/json:
               schema:
@@ -2234,6 +2327,8 @@ paths:
                   value: { error: protocol_2_required }
                 blobRegistryMismatch:
                   value: { error: blob_registry_mismatch }
+                namedEntryMissing:
+                  value: { error: named_entry_missing }
                 registryConflict:
                   value: { error: registry_conflict }
         "415":
@@ -2279,9 +2374,14 @@ paths:
         phrase (it carries `cosig`), need `current_password`, checked before
         the objects, and on a TOTP-enrolled account a current `code`, checked
         after them, so a refused request leaves the code usable. Wrong
-        passwords draw on the account's step-up budget. A managed account has
-        no password to start over with, so every state write of it is refused
-        with `403 managed_account_step_up`.
+        passwords draw on the account's step-up budget.
+
+        A managed account has no password here: the same two changes need a
+        `permission` from its managed service instead. A phrase change up to
+        the entry that the service remembers and this server lost needs none.
+        Until the service issues permissions
+        (`state_permissions` on `POST /managed/session`), every state write of
+        the account is refused with `403 managed_account_step_up`.
       security:
         - sessionBearerAuth: []
       requestBody:
@@ -2312,13 +2412,13 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "403":
-          description: "`managed_account_step_up`: the session belongs to a managed account. `sync_disabled`: see `SyncDisabled`."
+          description: "`managed_account_step_up`: the session belongs to a managed account whose managed service issues no permissions. `state_permission_required`: a managed account's `start_over` or phrase change without a permission that fits it (absent, expired, used, or issued for another account, operation or recovery key). `sync_disabled`: see `SyncDisabled`."
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: "`registry_conflict`: `expected_registry_hash` is not the newest stored entry; read the registry again. `stale_generation`: `expected_generation` is not the stored one, or the blob's generation does not advance it. `start_over_required`: a first entry over a protocol 1 backup or package. `registry_full`: the registry holds 512 entries and only a `start_over` goes on. `blob_registry_mismatch`: the blob was made for another scope or epoch, or by a device the newest entry does not list. Nothing is written."
+          description: "`registry_conflict`: `expected_registry_hash` is not the newest stored entry; read the registry again. `stale_generation`: `expected_generation` is not the stored one, or the blob's generation does not advance it. `start_over_required`: a first entry over a protocol 1 backup or package. `registry_full`: the registry holds 512 entries and only a `start_over` goes on. `blob_registry_mismatch`: the blob was made for another scope or epoch, by a device the newest entry does not list, or names a registry entry later than the newest one. `named_entry_missing`: the registry after an `append` would still lack the entry that the account's managed service remembers; send the whole registry. Nothing is written."
           content:
             application/json:
               schema:
@@ -2835,8 +2935,8 @@ components:
     AuthResult:
       type: object
       description: |
-        Returned by register, login, the TOTP login challenge, and the
-        managed-bridge session endpoint. Either the session_token/
+        Returned by register, login and the TOTP login challenge
+        (`ManagedSessionResult` by the managed bridge). Either the session_token/
         session_expires_at pair is populated, or totp_challenge is populated
         (login only) — never both. `session_token` and `session_expires_at`
         are always emitted: on a TOTP challenge they are `""` and
@@ -2857,10 +2957,6 @@ components:
           description: Plaintext account-level recovery code. Populated only on the register response.
         totp_challenge:
           $ref: "#/components/schemas/AuthTOTPChallenge"
-        phrase_fingerprint_hex:
-          type: string
-          pattern: "^[0-9a-f]{16}$"
-          description: Managed-bridge session responses only, and only while a recovery-key package is stored; its phrase fingerprint, for the managed service to reconcile its own record.
       required: [account_id, session_token, session_expires_at]
       additionalProperties: false
 
@@ -2940,7 +3036,87 @@ components:
         expected_phrase_fingerprint_hex:
           type: [string, "null"]
           description: Optional (null reads as absent). The account's current recovery-phrase fingerprint as the managed service last saw it, 16 hex characters (trimmed and lowercased; anything else answers 400 `invalid_recovery_package`). Bound to the minted session; while no package is stored, a first package stored through that session with another `phrase_fingerprint_hex` answers 409 `recovery_key_conflict`. A server older than this field rejects the body as `400 invalid_json` (unknown field).
+        state_permissions:
+          type: boolean
+          description: Optional. True says that the managed service issues state permissions, which opens sync protocol 2 for the account and is remembered; a later mint without it changes nothing. A server older than this field rejects the body as `400 invalid_json`.
+        expected_newest_entry:
+          description: Optional (null reads as absent); needs `state_permissions` true. The newest registry entry the managed service remembers for the account.
+          oneOf:
+            - $ref: "#/components/schemas/ManagedRegistryHead"
+            - type: "null"
       required: [account_id, authorized_at]
+      additionalProperties: false
+
+    ManagedRegistryHead:
+      type: object
+      properties:
+        seq:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 511
+        entry_hash:
+          type: string
+          description: 64 lowercase hex characters.
+      required: [seq, entry_hash]
+      additionalProperties: false
+
+    ManagedSessionResult:
+      type: object
+      description: The session, then what the account holds after the mint.
+      properties:
+        account_id:
+          type: string
+        session_token:
+          type: string
+          description: "Opaque bearer token for Authorization: Bearer <token>."
+        session_expires_at:
+          type: string
+          format: date-time
+        phrase_fingerprint_hex:
+          type: string
+          pattern: "^[0-9a-f]{16}$"
+          description: Only while a recovery-key package is stored; its phrase fingerprint, for the managed service to reconcile its own record.
+        recovery_key_id:
+          type: ["string", "null"]
+          description: The recovery key of the newest registry entry, 32 lowercase hex characters; null when no registry is stored.
+        newest_entry:
+          description: The newest stored registry entry, or null.
+          oneOf:
+            - $ref: "#/components/schemas/ManagedRegistryHead"
+            - type: "null"
+        named_entry_missing:
+          type: boolean
+          description: True while the stored registry lacks an entry that a mint named and no permitted start-over replaced.
+      required: [account_id, session_token, session_expires_at, recovery_key_id, newest_entry, named_entry_missing]
+      additionalProperties: false
+
+    ManagedStatePermissionRequest:
+      type: object
+      properties:
+        operation:
+          type: string
+          enum: [phrase_change, start_over]
+        recovery_key_id:
+          type: string
+          description: The recovery key the account has after the change, 32 lowercase hex characters.
+        authorized_at:
+          type: string
+          format: date-time
+          description: When the managed service re-authenticated the owner (its clock), at most 10 minutes ago.
+      required: [operation, recovery_key_id, authorized_at]
+      additionalProperties: false
+
+    ManagedStatePermission:
+      type: object
+      properties:
+        permission:
+          type: string
+          description: Opaque token, sent as `permission` in `POST /sync/state`.
+        expires_at:
+          type: string
+          format: date-time
+      required: [permission, expires_at]
       additionalProperties: false
 
     ManagedSessionsRevokeRequest:
@@ -3002,7 +3178,7 @@ components:
           type: array
           items:
             type: integer
-          description: The sync protocol versions this account can use in full, `[1, 2]`, or `[1]` for a managed account. Absent on older servers, which speak version 1 only.
+          description: The sync protocol versions this account can use in full, `[1, 2]`, or `[1]` for a managed account whose managed service issues no state permissions. Absent on older servers, which speak version 1 only.
         features:
           type: array
           items:
@@ -3337,6 +3513,9 @@ components:
         code:
           type: string
           description: Current TOTP code; required with `current_password` on a TOTP-enrolled account.
+        permission:
+          type: string
+          description: Managed accounts only, in place of `current_password` and `code`. The token from `POST /managed/accounts/{account_id}/state-permission`.
       required: [operation, entries, expected_generation]
       additionalProperties: false
 

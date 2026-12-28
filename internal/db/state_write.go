@@ -25,6 +25,9 @@ type StateHead struct {
 	NewestBody           []byte
 	BlobGeneration       int64
 	HasRecoveryPackageV1 bool
+	// ExpectedEntry is the entry the managed service remembers while the chain
+	// lacks it; nil otherwise and on every self-hosted account.
+	ExpectedEntry *models.RegistryHead
 }
 
 const stateHeadSQL = `
@@ -32,7 +35,9 @@ SELECT
   COALESCE((SELECT entry_hash FROM device_registry_entries WHERE account_id = ?1 ORDER BY seq DESC LIMIT 1), ''),
   (SELECT body FROM device_registry_entries WHERE account_id = ?1 ORDER BY seq DESC LIMIT 1),
   COALESCE((SELECT generation FROM encrypted_blobs WHERE account_id = ?1), 0),
-  EXISTS (SELECT 1 FROM recovery_key_packages WHERE account_id = ?1)`
+  EXISTS (SELECT 1 FROM recovery_key_packages WHERE account_id = ?1),
+  (SELECT seq FROM managed_expected_entries WHERE account_id = ?1),
+  (SELECT entry_hash FROM managed_expected_entries WHERE account_id = ?1)`
 
 // ReadStateHead reads the account's state head. Outside a transaction it is
 // advisory: WriteState reads it again before it writes.
@@ -42,9 +47,14 @@ func (s *Store) ReadStateHead(ctx context.Context, accountID string) (StateHead,
 
 func readStateHead(ctx context.Context, querier rowQueryer, accountID string) (StateHead, error) {
 	var head StateHead
-	if err := querier.QueryRowContext(ctx, stateHeadSQL, accountID).
-		Scan(&head.RegistryHashHex, &head.NewestBody, &head.BlobGeneration, &head.HasRecoveryPackageV1); err != nil {
+	var expectedSeq sql.NullInt64
+	var expectedHash sql.NullString
+	if err := querier.QueryRowContext(ctx, stateHeadSQL, accountID).Scan(
+		&head.RegistryHashHex, &head.NewestBody, &head.BlobGeneration, &head.HasRecoveryPackageV1, &expectedSeq, &expectedHash); err != nil {
 		return StateHead{}, fmt.Errorf("read state head: %w", err)
+	}
+	if expectedSeq.Valid {
+		head.ExpectedEntry = &models.RegistryHead{Seq: expectedSeq.Int64, EntryHashHex: expectedHash.String}
 	}
 	return head, nil
 }
@@ -61,7 +71,9 @@ type StateWrite struct {
 	ExpectedGeneration      int64
 	Entries                 []models.RegistryEntry
 	// Epoch is the newest entry's.
-	Epoch             int64
+	Epoch int64
+	// RecoveryKeyID names the newest entry's recovery key.
+	RecoveryKeyID     string
 	Deliveries        []models.EpochDelivery
 	RecoveryPackage   *models.RecoveryPackageV2
 	Blob              *models.EncryptedBlob
@@ -70,7 +82,8 @@ type StateWrite struct {
 
 // Follows reports whether the write was made for head: ErrRegistryConflict or
 // ErrStaleGeneration when another write came first, ErrStartOverRequired when
-// a first entry meets protocol 1 state.
+// a first entry meets protocol 1 state. Entries are judged separately
+// (BringsExpectedEntry), since they are parsed only once the head is right.
 func (w StateWrite) Follows(head StateHead) error {
 	switch {
 	case head.RegistryHashHex != w.ExpectedRegistryHashHex:
@@ -83,14 +96,26 @@ func (w StateWrite) Follows(head StateHead) error {
 	return nil
 }
 
+// BringsExpectedEntry reports ErrNamedEntryMissing for a write after which the
+// chain would still lack the entry the managed service remembers.
+func (w StateWrite) BringsExpectedEntry(head StateHead) error {
+	if head.ExpectedEntry == nil || w.StartOver || w.contains(*head.ExpectedEntry) {
+		return nil
+	}
+	return ErrNamedEntryMissing
+}
+
 // StateGuard is what a state write re-checks in its transaction: the caller's
 // session, and with StepUp the password and TOTP state its credentials were
-// judged under.
+// judged under. A managed account has neither; its write spends the permission
+// of PermissionHash instead when it needs one.
 type StateGuard struct {
 	SessionTokenHash    string
 	StepUp              bool
 	VerifiedHash        string
 	VerifiedTOTPEnabled bool
+	Managed             bool
+	PermissionHash      string
 }
 
 // WriteState stores the whole write in one transaction or nothing of it. The
@@ -105,19 +130,7 @@ func (s *Store) WriteState(ctx context.Context, write StateWrite, guard StateGua
 		_ = tx.Rollback()
 	}()
 
-	if guard.StepUp {
-		err = requireStepUpState(ctx, tx, s.liveWindow(), write.AccountID, guard.VerifiedHash, guard.VerifiedTOTPEnabled, guard.SessionTokenHash)
-	} else {
-		err = requireLiveSession(ctx, tx, s.liveWindow(), write.AccountID, guard.SessionTokenHash)
-	}
-	if err != nil {
-		return err
-	}
-	head, err := readStateHead(ctx, tx, write.AccountID)
-	if err != nil {
-		return err
-	}
-	if err := write.Follows(head); err != nil {
+	if err := s.admitStateWrite(ctx, tx, write, guard); err != nil {
 		return err
 	}
 
@@ -154,6 +167,37 @@ func (s *Store) WriteState(ctx context.Context, write StateWrite, guard StateGua
 	return nil
 }
 
+// admitStateWrite runs a state write's checks inside its transaction and, on a
+// managed account, spends its permission and settles the outstanding entry.
+func (s *Store) admitStateWrite(ctx context.Context, tx *sql.Tx, write StateWrite, guard StateGuard) error {
+	var err error
+	if guard.StepUp {
+		err = requireStepUpState(ctx, tx, s.liveWindow(), write.AccountID, guard.VerifiedHash, guard.VerifiedTOTPEnabled, guard.SessionTokenHash)
+	} else {
+		err = requireLiveSession(ctx, tx, s.liveWindow(), write.AccountID, guard.SessionTokenHash)
+	}
+	if err != nil {
+		return err
+	}
+	head, err := readStateHead(ctx, tx, write.AccountID)
+	if err != nil {
+		return err
+	}
+	if err := write.Follows(head); err != nil {
+		return err
+	}
+	if err := write.BringsExpectedEntry(head); err != nil {
+		return err
+	}
+	if !guard.Managed {
+		return nil
+	}
+	if err := s.permitManagedWrite(ctx, tx, write, head, guard.PermissionHash); err != nil {
+		return err
+	}
+	return settleExpectedEntry(ctx, tx, write)
+}
+
 // deleteSyncState clears the account's registry state, its blob and its
 // protocol 1 recovery package.
 func deleteSyncState(ctx context.Context, tx *sql.Tx, accountID string) error {
@@ -169,21 +213,31 @@ func deleteSyncState(ctx context.Context, tx *sql.Tx, accountID string) error {
 	return nil
 }
 
-// HasRegistry reports whether the account's devices sign a registry. Advisory:
-// a write that depends on it re-checks in its transaction (requireNoRegistry).
+// HasRegistry reports whether the account's devices sign a registry, one that
+// the managed service remembers and this database lost included. Advisory: a
+// write that depends on it re-checks in its transaction (requireNoRegistry).
 func (s *Store) HasRegistry(ctx context.Context, accountID string) (bool, error) {
-	hash, err := newestRegistryHash(ctx, s.db, accountID)
-	return hash != "", err
+	return hasRegistry(ctx, s.db, accountID)
+}
+
+func hasRegistry(ctx context.Context, querier rowQueryer, accountID string) (bool, error) {
+	var listed bool
+	if err := querier.QueryRowContext(ctx, `
+SELECT EXISTS (SELECT 1 FROM device_registry_entries WHERE account_id = ?1)
+    OR EXISTS (SELECT 1 FROM managed_expected_entries WHERE account_id = ?1)`, accountID).Scan(&listed); err != nil {
+		return false, fmt.Errorf("registry lookup: %w", err)
+	}
+	return listed, nil
 }
 
 // requireNoRegistry holds a protocol 1 recovery-package write to an account
 // without a registry.
 func requireNoRegistry(ctx context.Context, tx *sql.Tx, accountID string) error {
-	hash, err := newestRegistryHash(ctx, tx, accountID)
+	listed, err := hasRegistry(ctx, tx, accountID)
 	if err != nil {
 		return err
 	}
-	if hash != "" {
+	if listed {
 		return ErrRegistryExists
 	}
 	return nil

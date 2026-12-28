@@ -545,8 +545,9 @@ func TestTwoStateWritesAtOnceStoreOne(t *testing.T) {
 	requireStored(t, f, responses[winner], 2)
 }
 
-// A managed account has no password to start over with, so a registry that a
-// stolen session stored there would shut its owner out: it can store none.
+// A managed account whose bridge issues no permissions has no way to start
+// over, so a registry that a stolen session stored there would shut its owner
+// out: it can store none.
 func TestManagedAccountsStoreNoRegistry(t *testing.T) {
 	store, dbPath := newFileBackedTestStore(t)
 	handler := newTestServerWithOptions(t, serverTestOptions{store: store, authRateLimitCount: 1000})

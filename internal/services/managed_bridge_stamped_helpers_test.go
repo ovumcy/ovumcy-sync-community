@@ -16,7 +16,8 @@ func (s *ManagedBridgeService) CreateManagedSession(ctx context.Context, account
 // CreateSessionForUnlapsedManagedAccount mints with no authorization instant,
 // reaching the store's lapse gate without the bridge's instant check.
 func (s *AuthService) CreateSessionForUnlapsedManagedAccount(ctx context.Context, accountID string) (AuthResult, error) {
-	return s.createSessionForUnlapsedManagedAccount(ctx, accountID, nil, "")
+	session, err := s.createSessionForUnlapsedManagedAccount(ctx, ManagedMintInput{AccountID: accountID})
+	return session.AuthResult, err
 }
 
 // RevokeManagedAccountSessions revokes stamped one second before the service

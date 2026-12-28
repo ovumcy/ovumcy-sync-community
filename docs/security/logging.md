@@ -34,7 +34,8 @@ Events: `register`, `login`, `totp_challenge`, `totp_enroll_start`, `totp_enable
 `password_change`, `password_reset_request`, `password_reset`, `password_reset_cancel` (the owner
 cancelling a held reset), `recovery_code_regenerate`, `account_delete`, `session_revoke` (client
 logout and the bridge revoke), `managed_session`, `managed_account_purge`, `managed_recovery_key`,
-`managed_premium`, `state_write` (each of these on success, failure and error); `sessions_ended` (one
+`managed_premium`, `managed_state_permission` (the bridge permits one phrase change or start-over;
+the token is never logged), `state_write` (each of these on success, failure and error); `sessions_ended` (one
 for each device row or group of sessions a request ended without naming it, beside the request's own
 entry); and, on any route,
 `step_up_failure` (a wrong current password or TOTP code on a step-up route), `bearer_invalid` (a

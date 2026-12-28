@@ -11,7 +11,9 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -109,9 +111,13 @@ func newestVectorEntry(t *testing.T, vectors []vector) Entry {
 	return newest
 }
 
+// refusedByTheChainHere name a registry entry above the newest of the file. The
+// file leaves them to a device; this server holds the chain and refuses them.
+var refusedByTheChainHere = []string{"backup-registry-seq-2-to-53", "backup-later-registry-entry"}
+
 // publicCheckRefuses marks the bad envelopes that a reader without a key can
 // refuse. The others need the epoch key, or what a device has verified before,
-// and pass here.
+// and pass here, refusedByTheChainHere aside.
 func TestVectorEnvelopesMeetThePublicCheck(t *testing.T) {
 	vectors, negative := loadVectors(t)
 	newest := newestVectorEntry(t, vectors)
@@ -137,6 +143,13 @@ func TestVectorEnvelopesMeetThePublicCheck(t *testing.T) {
 		want, marked := n["publicCheckRefuses"].(bool)
 		if !marked {
 			t.Fatalf("%s: publicCheckRefuses is missing", n.text("id"))
+		}
+		if slices.Contains(refusedByTheChainHere, n.text("id")) {
+			if err := check(n); want || !errors.Is(err, ErrEnvelopeState) {
+				t.Errorf("%s: got %v (marked %t), want ErrEnvelopeState", n.text("id"), err, want)
+			}
+			passed++
+			continue
 		}
 		if want {
 			refused++

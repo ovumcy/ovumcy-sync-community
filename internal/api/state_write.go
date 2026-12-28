@@ -52,6 +52,7 @@ type stateWriteRequest struct {
 	ExpectedGeneration   *int64                `json:"expected_generation"`
 	CurrentPassword      string                `json:"current_password"`
 	Code                 string                `json:"code"`
+	Permission           string                `json:"permission"`
 }
 
 func (r stateWriteRequest) input() (services.StateWriteInput, error) {
@@ -61,6 +62,7 @@ func (r stateWriteRequest) input() (services.StateWriteInput, error) {
 		Deliveries:              signedObjects(r.Deliveries),
 		ExpectedRegistryHashHex: r.ExpectedRegistryHash,
 		ExpectedGeneration:      r.ExpectedGeneration,
+		Permission:              r.Permission,
 	}
 	if r.RecoveryPackage != nil {
 		recoveryPackage := r.RecoveryPackage.signed()
@@ -179,6 +181,8 @@ func writeStateError(writer http.ResponseWriter, err error) {
 		writeError(writer, http.StatusBadRequest, "invalid_recovery_package")
 	case errors.Is(err, services.ErrStartOverRequired):
 		writeError(writer, http.StatusConflict, "start_over_required")
+	case errors.Is(err, services.ErrStatePermissionRequired):
+		writeError(writer, http.StatusForbidden, "state_permission_required")
 	default:
 		writeBlobPutError(writer, err)
 	}
@@ -196,6 +200,8 @@ func writeBlobPutError(writer http.ResponseWriter, err error) {
 		writeError(writer, http.StatusConflict, "registry_conflict")
 	case errors.Is(err, services.ErrStaleGeneration):
 		writeError(writer, http.StatusConflict, "stale_generation")
+	case errors.Is(err, services.ErrNamedEntryMissing):
+		writeError(writer, http.StatusConflict, "named_entry_missing")
 	default:
 		mapTOTPError(writer, err)
 	}
