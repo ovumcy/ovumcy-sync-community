@@ -58,6 +58,9 @@ func (s *Store) ReplaceRecoveryKeyAndBlobForSession(
 	}()
 
 	accountID := recoveryKeyPackage.AccountID
+	if err := requireNoRegistry(ctx, tx, accountID); err != nil {
+		return models.RecoveryKeyPackage{}, err
+	}
 	var stored models.RecoveryKeyPackage
 	switch guard.Mode {
 	case RekeyStepUp:

@@ -51,6 +51,9 @@ type Server struct {
 	trustedProxyCIDRs   []netip.Prefix
 	maxBlobRequestBytes int64
 	blobSlots           chan struct{}
+	// chainSlot admits one state write large enough for a whole chain at a
+	// time, on top of its blob slot.
+	chainSlot           chan struct{}
 	blobAccounts        sync.Map // account IDs with a blob transfer holding or awaiting a slot
 	blobSlotWait        time.Duration
 	blobBusyRetryAfter  int64
@@ -141,6 +144,7 @@ func NewServer(
 		trustedProxyCIDRs:   parseTrustedProxyCIDRs(options.TrustedProxyCIDRs),
 		maxBlobRequestBytes: encodedBlobRequestLimit(options.MaxBlobBytes),
 		blobSlots:           make(chan struct{}, maxConcurrentBlobTransfers),
+		chainSlot:           make(chan struct{}, 1),
 		blobSlotWait:        cmp.Or(options.BlobSlotWait, defaultBlobSlotWait),
 		blobBusyRetryAfter:  blobTransferBusyRetryAfter(syncCount, syncWindow),
 		readinessCheck:      options.ReadinessCheck,
@@ -227,6 +231,7 @@ func (s *Server) routes() {
 	s.handleRoute("GET /sync/recovery-package", "sync_recovery_package_get", s.withAuth(s.requireSyncEnabled(s.allowSyncRequestForAccount, s.handleGetRecoveryPackageV2)))
 	s.handleRoute("GET /sync/blob", "sync_blob_get", s.withAuth(s.requireSyncEnabled(s.allowSyncRequestForAccount, s.handleGetBlob)))
 	s.handleRoute("PUT /sync/blob", "sync_blob_put", s.withAuth(s.requireSyncEnabled(s.allowSyncRequestForAccount, s.handlePutBlob)))
+	s.handleRoute("POST /sync/state", "sync_state_post", s.withAuth(s.requireSyncEnabled(s.allowSyncRequestForAccount, s.handlePostState)))
 	s.handleRoute("PUT /sync/rekey", "sync_rekey_put", s.withAuth(s.requireSyncEnabled(s.allowSyncRequestForAccount, s.handlePutRekey)))
 }
 
@@ -306,7 +311,11 @@ func (s *Server) ServeHTTP(rawWriter http.ResponseWriter, request *http.Request)
 		writeError(writer, http.StatusUnsupportedMediaType, "unsupported_media_type")
 		return
 	}
-	request = request.WithContext(services.WithClientKey(request.Context(), s.clientIPForRateLimit(request)))
+	ctx := services.WithClientKey(request.Context(), s.clientIPForRateLimit(request))
+	ctx = services.WithSessionsEndedObserver(ctx, func(ended models.SessionsEnded) {
+		audit.state.sessionsEnded = append(audit.state.sessionsEnded, ended)
+	})
+	request = request.WithContext(ctx)
 	serveWithPanicRecovery(s.logger, writer, request, s.mux)
 }
 
@@ -1117,6 +1126,9 @@ func mapTOTPError(writer http.ResponseWriter, err error) {
 	case errors.Is(err, services.ErrManagedStepUp):
 		// A managed account has no password to confirm: a refusal, not a fault.
 		writeError(writer, http.StatusForbidden, "managed_account_step_up")
+	case errors.Is(err, services.ErrProtocol2Required):
+		// A protocol 1 write on an account whose devices sign a registry.
+		writeError(writer, http.StatusConflict, "protocol_2_required")
 	case errors.Is(err, services.ErrTOTPSecretEncrypt):
 		writeError(writer, http.StatusInternalServerError, "totp_secret_failed")
 	case errors.Is(err, services.ErrUnauthorized):
@@ -1369,6 +1381,8 @@ func (s *Server) handleManagedAccountRecoveryKey(writer http.ResponseWriter, req
 			writeError(writer, http.StatusNotFound, "managed_account_not_found")
 		case errors.Is(err, services.ErrRecoveryKeyConflict):
 			writeError(writer, http.StatusConflict, "recovery_key_conflict")
+		case errors.Is(err, services.ErrProtocol2Required):
+			writeError(writer, http.StatusConflict, "protocol_2_required")
 		default:
 			internalError(writer, err)
 		}
@@ -1615,16 +1629,7 @@ func (s *Server) handlePutBlob(
 		ExpectedGeneration: payload.ExpectedGeneration,
 	})
 	if err != nil {
-		switch {
-		case errors.Is(err, services.ErrInvalidBlob):
-			writeError(writer, http.StatusBadRequest, "invalid_blob")
-		case errors.Is(err, services.ErrStaleGeneration):
-			writeError(writer, http.StatusConflict, "stale_generation")
-		case errors.Is(err, services.ErrUnauthorized):
-			writeError(writer, http.StatusUnauthorized, "unauthorized")
-		default:
-			internalError(writer, err)
-		}
+		writeBlobPutError(writer, err)
 		return
 	}
 
@@ -1652,7 +1657,7 @@ func (s *Server) handlePutRecoveryKey(
 	// on a refusal, so a spent bucket must not stall sync.
 	unchanged, isUnchanged, err := s.sync.UnchangedRecoveryKeyPackage(request.Context(), account.ID, input)
 	if err != nil {
-		internalError(writer, err)
+		mapTOTPError(writer, err)
 		return
 	}
 	if isUnchanged {
@@ -1736,7 +1741,7 @@ func (s *Server) handlePutRekey(
 
 	_, isUnchanged, err := s.sync.UnchangedRecoveryKeyPackage(request.Context(), account.ID, input.RecoveryKey)
 	if err != nil {
-		internalError(writer, err)
+		mapTOTPError(writer, err)
 		return
 	}
 	input.KeepStoredPackage = isUnchanged

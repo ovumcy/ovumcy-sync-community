@@ -115,6 +115,8 @@ func stepUpWriteError(err error) error {
 		return ErrInvalidCurrentPassword
 	case errors.Is(err, db.ErrSessionRevoked), errors.Is(err, db.ErrNotFound):
 		return ErrUnauthorized
+	case errors.Is(err, db.ErrRegistryExists):
+		return ErrProtocol2Required
 	}
 	return err
 }
