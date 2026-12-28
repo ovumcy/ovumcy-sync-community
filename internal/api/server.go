@@ -225,7 +225,7 @@ func (s *Server) routes() {
 	s.handleRoute("GET /sync/registry", "sync_registry_get", s.withAuth(s.requireSyncEnabled(s.allowSyncRequestForAccount, s.handleGetRegistry)))
 	s.handleRoute("GET /sync/registry/delivery", "sync_registry_delivery_get", s.withAuth(s.requireSyncEnabled(s.allowSyncRequestForAccount, s.handleGetEpochDelivery)))
 	s.handleRoute("GET /sync/recovery-package", "sync_recovery_package_get", s.withAuth(s.requireSyncEnabled(s.allowSyncRequestForAccount, s.handleGetRecoveryPackageV2)))
-	s.handleRoute("GET /sync/blob", "sync_blob_get",s.withAuth(s.requireSyncEnabled(s.allowSyncRequestForAccount, s.handleGetBlob)))
+	s.handleRoute("GET /sync/blob", "sync_blob_get", s.withAuth(s.requireSyncEnabled(s.allowSyncRequestForAccount, s.handleGetBlob)))
 	s.handleRoute("PUT /sync/blob", "sync_blob_put", s.withAuth(s.requireSyncEnabled(s.allowSyncRequestForAccount, s.handlePutBlob)))
 	s.handleRoute("PUT /sync/rekey", "sync_rekey_put", s.withAuth(s.requireSyncEnabled(s.allowSyncRequestForAccount, s.handlePutRekey)))
 }
@@ -675,7 +675,7 @@ func (s *Server) handleLogin(writer http.ResponseWriter, request *http.Request) 
 		deviceID = payload.DeviceID
 	}
 
-	result, err := s.auth.LoginFromDevice(withPendingResetAudit(writer, request),payload.Login, payload.Password, deviceID)
+	result, err := s.auth.LoginFromDevice(withPendingResetAudit(writer, request), payload.Login, payload.Password, deviceID)
 	if err == nil {
 		s.authLimiter.Refund(ipSlot)
 		if result.TOTPChallenge == nil {
@@ -762,7 +762,7 @@ func (s *Server) handleForgotPassword(writer http.ResponseWriter, request *http.
 		return
 	}
 
-	result, err := s.auth.ForgotPassword(withPendingResetAudit(writer, request),payload.Login, payload.RecoveryCode)
+	result, err := s.auth.ForgotPassword(withPendingResetAudit(writer, request), payload.Login, payload.RecoveryCode)
 	if err != nil {
 		switch {
 		case errors.Is(err, services.ErrInvalidRecoveryCredentials):
@@ -2155,10 +2155,10 @@ func (s *Server) allowRemoveDeviceRequestForAccount(
 
 // sessionReadRateLimitMultiplier scales SYNC_RATE_LIMIT_COUNT into the budget
 // for the authenticated read-only account-state routes (GET /auth/session,
-// GET /sync/capabilities, GET /sync/devices). Those routes return state the
-// caller's own session already entitles it to, so the limiter there is a
-// resource ceiling, not a credential gate: it exists so a looping or hostile
-// client cannot drive unbounded session lookups and device queries against a
+// GET /account/pending-reset, GET /sync/capabilities, GET /sync/devices). Those
+// routes return state the caller's own session already entitles it to, so the
+// limiter there is a resource ceiling, not a credential gate: it exists so a
+// looping or hostile client cannot drive unbounded session lookups and device queries against a
 // single-instance server, and it must sit far above any cadence a real client
 // produces.
 //
