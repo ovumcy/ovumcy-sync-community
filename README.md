@@ -37,7 +37,8 @@ The boundary is deliberate and narrow. The server **may** hold:
 - attached device IDs and labels;
 - capability metadata (device limits, blob-size limits);
 - encrypted-blob metadata (generation, checksum, ciphertext size, timestamps);
-- the wrapped recovery-key package (opaque ciphertext).
+- the wrapped recovery-key package (opaque ciphertext);
+- the signed device registry (device IDs, public keys and encrypted device names) and the backup keys sealed to each device and to the recovery phrase's public key. No route writes these yet.
 
 The server **never** holds:
 
@@ -115,7 +116,7 @@ go run ./cmd/ovumcy-sync-community serve
 | `AUTH_RATE_LIMIT_COUNT` | `5` | Requests per window, per route, on the credential routes: anonymous auth routes count per client IP, authenticated credential routes (password change, recovery-code regeneration, TOTP, account deletion, and the shared step-up bucket) per account, and `POST /auth/login` also per login identifier across all IPs |
 | `AUTH_RATE_LIMIT_WINDOW` | `15m` | Credential rate-limit window |
 | `MAX_SESSIONS_PER_ACCOUNT` | larger of `10` and 2 × `MAX_DEVICES` | Live sessions per account. A sign-in (login, TOTP challenge, managed-bridge session) past it revokes the account's oldest sessions beyond it, whose tokens then answer `401`. Must be at least `MAX_DEVICES` |
-| `SYNC_RATE_LIMIT_COUNT` | `10` | Requests per window, per route and account, on `/sync/devices`, `/sync/recovery-key`, `/sync/blob` and `/sync/rekey`. `GET /auth/session`, `GET /sync/capabilities`, and `GET /sync/devices` get 30× this, per account |
+| `SYNC_RATE_LIMIT_COUNT` | `10` | Requests per window, per route and account, on `/sync/devices`, `/sync/recovery-key`, `/sync/registry`, `/sync/registry/delivery`, `/sync/recovery-package`, `/sync/blob` and `/sync/rekey`. `GET /auth/session`, `GET /sync/capabilities`, and `GET /sync/devices` get 30× this, per account |
 | `SYNC_RATE_LIMIT_WINDOW` | `1m` | Sync rate-limit window |
 | `METRICS_ENABLED` | `false` | Enables `GET /metrics` |
 | `LOG_CLIENT_IP` | `false` | Adds the client address (as the rate limiter resolves it) to each security event log entry; the login is never logged |
@@ -152,6 +153,7 @@ TOTP endpoints stay inactive (`503 totp_not_configured`) until `FIELD_ENCRYPTION
 - `GET /sync/capabilities`
 - `POST /sync/devices` (auth) attach · `GET /sync/devices` (auth) list · `DELETE /sync/devices/{device_id}` (auth) remove
 - `GET /sync/recovery-key` · `PUT /sync/recovery-key`
+- `GET /sync/registry` (auth) signed device registry entries from `from_seq` · `GET /sync/registry/delivery` (auth) the epoch key sealed to `device_id` · `GET /sync/recovery-package` (auth) the epoch key sealed to the recovery key. They read sync protocol 2, which no route writes yet and `protocol_versions` in `GET /sync/capabilities` does not list
 - `GET /sync/blob` · `PUT /sync/blob`
 - `PUT /sync/rekey` (auth) writes the recovery-key package and the blob in one transaction; `expected_generation` is required (`0` = no blob stored yet), a differing package needs the current password (and the TOTP code when enrolled); advertised as `atomic_rekey` in `GET /sync/capabilities`
 

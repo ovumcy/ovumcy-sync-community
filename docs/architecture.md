@@ -21,6 +21,7 @@ flowchart LR
         api[internal/api] --> services[internal/services]
         services --> db[internal/db]
         services --> security[internal/security]
+        services --> registry[internal/registry]
         api --> security
         api --> models[internal/models]
         services --> models
@@ -37,6 +38,7 @@ flowchart LR
 | db | `internal/db/` | Persistence (`repositories.go`), SQLite setup (`sqlite.go`), forward-only migrations (`migrations.go`, `migrations/*.sql`) | Grow HTTP or business decisions |
 | models | `internal/models/sync.go` | Transport-free types shared by the layers | Import another layer |
 | security | `internal/security/` | Primitives: bcrypt password and recovery-code hashing (`password.go`), opaque tokens (`token.go`), TOTP (`totp.go`), AES-256-GCM field encryption (`field_crypto.go`), the in-memory rate limiter (`rate_limiter.go`) | Know about HTTP or storage |
+| registry | `internal/registry/` | The rules of the signed device registry (sync protocol 2): the strict body reader, key checks, signatures and what a new entry may change | Know about HTTP or storage |
 
 `internal/config/config.go` reads and validates environment configuration once at startup; `cmd/ovumcy-sync-community/`
 is the only place the layers are wired together.
@@ -132,6 +134,9 @@ detected and refused (`internal/db/migrations_schema_ahead_test.go`).
 | `totp_challenges` | 0005 | Hashed login second-factor challenge ids; `failed_attempts` added in 0006 |
 | `totp_failure_windows` | 0009 | Per-account failed-TOTP count and window start (unix seconds) |
 | `managed_revoke_tombstones` | 0015 | Newest stamped managed revoke for an id with no account row when it arrived, or whose account was erased; no foreign key |
+| `device_registry_entries` | 0020 | Signed device registry of sync protocol 2, append-only by `seq`; exact signed bytes. The three 0020 tables are read by routes but no route writes them yet |
+| `epoch_key_deliveries` | 0020 | The current epoch key sealed to each listed device |
+| `recovery_packages_v2` | 0020 | The current epoch key sealed to the recovery key |
 
 Every child table except `managed_revoke_tombstones` references `accounts(id)` with `ON DELETE CASCADE`; an erase still deletes each table explicitly (`accountChildTables`) and then keeps one tombstone for a stamped managed account.
 

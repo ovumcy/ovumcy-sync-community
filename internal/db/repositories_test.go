@@ -256,6 +256,7 @@ func assertAccountEraseErasesEveryChildRow(t *testing.T, tc accountErase) {
 		}
 		seedRevokeTombstone(t, store, accountID, now.UnixNano())
 		seedPendingPasswordReset(t, store, accountID, now)
+		seedRegistryState(t, store, accountID)
 	}
 
 	for _, table := range accountChildTables {

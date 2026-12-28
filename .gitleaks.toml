@@ -40,3 +40,13 @@ useDefault = true
   condition = "AND"
   paths = ['''^internal/api/auditlog_test\.go$''']
   regexes = ['''^Sup3r-secret-pw-91827$''']
+
+[[allowlists]]
+  description = "synthetic keys of the published sync protocol 2 test vectors, made from public labels"
+  condition = "AND"
+  paths = ['''^internal/registry/testdata/crypto-vectors\.v2\.json$''']
+  regexes = [
+    '''^402c6fc5e11e470b511fc1a173ab1211a9e62c43de2d70b897732c8228a04cc9$''',
+    '''^f39c2adb8daa54899af1116606d70282f6588b5f9c8057813df8bbc3ebd6e5a9$''',
+    '''^791d92fae7388fa8e6054d982655f13d257d361cbee801814806acff8b894a1e$''',
+  ]

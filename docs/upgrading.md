@@ -173,6 +173,14 @@ held reset. Migration 0019 adds `pending_password_resets`; rolling back the imag
 unused, but a database already migrated is refused by older builds, so restore the pre-upgrade
 backup as described below.
 
+## Upgrading to the device registry storage (migration 0020)
+
+Migration 0020 adds three empty tables, `device_registry_entries`, `epoch_key_deliveries` and
+`recovery_packages_v2`, and changes no existing row. The routes that read them are new; every existing
+route answers as before, and `GET /sync/capabilities` gains `protocol_versions` (`[1]`) and `features`
+(`[]`). Nothing writes the tables yet. An older image refuses the migrated database at startup, so
+rolling back means restoring the backup taken before `migrate`.
+
 ## Rollback limits
 
 - Migrations are forward-only; there are no down-migrations.

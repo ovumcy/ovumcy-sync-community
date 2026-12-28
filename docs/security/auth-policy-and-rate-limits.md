@@ -57,6 +57,9 @@ authenticated account id; **login** is the lowercased, trimmed login from the re
 | `DELETE /sync/devices/{device_id}` | session (+ current password and TOTP code if enrolled) | sync, account (stable key `sync_devices_remove:<account>`, not the path) | 10/min | 4 KiB, optional |
 | `GET /sync/recovery-key` | session | sync, account | 10/min | none |
 | `PUT /sync/recovery-key` | session + current password (+ TOTP code if enrolled); session alone when the package equals the stored one (no write, no step-up bucket); a managed session stores only a first package, with no password and no step-up bucket | sync, account | 10/min | 8 KiB |
+| `GET /sync/registry` | session | sync, account (one bucket whatever `from_seq` is) | 10/min | none |
+| `GET /sync/registry/delivery` | session | sync, account (one bucket whatever `device_id` is) | 10/min | none |
+| `GET /sync/recovery-package` | session | sync, account | 10/min | none |
 | `GET /sync/blob` | session | sync, account | 10/min | none |
 | `PUT /sync/blob` | session | sync, account | 10/min | base64 of `MAX_BLOB_BYTES` plus 8 KiB: 22377816 bytes at the default (`encodedBlobRequestLimit`) |
 | `PUT /sync/rekey` | session + current password (+ TOTP code if enrolled) when the package differs from the stored one; session alone when it equals the stored one (no step-up bucket); a managed session stores only a first package | sync, account (its own bucket, `/sync/rekey:<account>`) | 10/min | base64 of `MAX_BLOB_BYTES` plus 16 KiB: 22386008 bytes at the default |
@@ -72,8 +75,8 @@ Notes on the table:
   the per-IP `unauthenticated:<ip>` bucket (below); per-account limiting only ever applies to a caller with
   a valid session.
 - The 30x read budget covers exactly three routes: `GET /auth/session`, `GET /sync/capabilities`,
-  `GET /sync/devices`. `GET /sync/blob` and `GET /sync/recovery-key` are not in that set and use the
-  10/min per-account sync budget.
+  `GET /sync/devices`. `GET /sync/blob`, `GET /sync/recovery-key`, `GET /sync/recovery-package` and
+  the two `GET /sync/registry` routes are not in that set and use the 10/min per-account sync budget.
 - Login carries a second ceiling keyed on the normalized login (`login_identifier:<sha256 of login>` in
   the same limiter, so a key has a fixed size and the limiter holds no login in the clear), so a distributed attacker cannot multiply the budget across source IPs. A slot is reserved
   before the password check and refunded when the login issues a session, so only failures (and
