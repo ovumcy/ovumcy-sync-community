@@ -37,7 +37,9 @@ info:
     Request bodies are JSON and capped: 4 KiB on every body-taking route
     except the two recovery-key routes (`PUT /sync/recovery-key`,
     `PUT /managed/accounts/{account_id}/recovery-key`), which allow 8 KiB, and
-    `PUT /sync/blob`, which allows base64(`MAX_BLOB_BYTES`) plus 8 KiB. A body
+    `PUT /sync/blob`, which allows base64(`MAX_BLOB_BYTES`) plus 8 KiB
+    (`POST /sync/state`: 4 MiB more than that, or 44 MiB more for one request
+    at a time server-wide). A body
     over its cap answers `413 payload_too_large` (the `PayloadTooLarge`
     response, on every body-taking operation and not repeated per operation);
     malformed JSON, an unknown field, an empty body or data after the first
@@ -54,8 +56,8 @@ info:
     a `/managed/` route an explicit non-JSON type, or a `Content-Type` header
     with an empty value, answers 415 even with no body.
 
-    `PUT /sync/blob`, `GET /sync/blob` and `PUT /sync/rekey` share a server-wide limit of 4
-    transfers in progress. A further transfer waits for a free slot before its
+    `PUT /sync/blob`, `GET /sync/blob`, `PUT /sync/rekey` and `POST /sync/state`
+    share a server-wide limit of 4 transfers in progress. A further transfer waits for a free slot before its
     body is read or its blob loaded, for at most a quarter of the shorter of the
     server's HTTP read/write timeouts and never over 2 seconds; a transfer still
     waiting then answers `503 blob_transfer_busy` with `Retry-After` (the
@@ -1653,7 +1655,7 @@ paths:
                 notFound:
                   value: { error: managed_account_not_found }
         "409":
-          description: '`expected_phrase_fingerprint_hex` was sent and the stored package carries another fingerprint, changed concurrently under the same fingerprint, or no package is stored, or `expect_absent` was true and a package is stored; in both cases the body is not the stored package. Nothing is written.'
+          description: '`expected_phrase_fingerprint_hex` was sent and the stored package carries another fingerprint, changed concurrently under the same fingerprint, or no package is stored, or `expect_absent` was true and a package is stored; in both cases the body is not the stored package (`recovery_key_conflict`). Or the account has a signed device registry (`protocol_2_required`). Nothing is written.'
           content:
             application/json:
               schema:
@@ -1972,7 +1974,7 @@ paths:
                 managedRecoveryKeyOverwrite:
                   value: { error: managed_recovery_key_overwrite }
         "409":
-          description: "`recovery_key_conflict`: a managed session whose mint bound `expected_phrase_fingerprint_hex` sent a first package with another `phrase_fingerprint_hex` while none is stored. Nothing is written."
+          description: "`recovery_key_conflict`: a managed session whose mint bound `expected_phrase_fingerprint_hex` sent a first package with another `phrase_fingerprint_hex` while none is stored. `protocol_2_required`: the account has a signed device registry; write with `POST /sync/state`. Nothing is written."
           content:
             application/json:
               schema:
@@ -2004,9 +2006,7 @@ paths:
         A page holds at most 1 MiB of entry bodies: when the last entry
         returned is older than `newest`, ask again with the next `from_seq`.
         An account without a registry answers `200` with `newest: null` and no
-        entries. No route writes a registry yet, so every account answers that
-        for now, and `protocol_versions` in the capability document does not
-        list `2`.
+        entries. `POST /sync/state` writes the registry.
       security:
         - sessionBearerAuth: []
       parameters:
@@ -2183,6 +2183,11 @@ paths:
         generation commits, so a client whose rollback floor sits on such a
         row can keep writing. A write at or below the bound with a matching
         `expected_generation` also replaces such a row.
+
+        On an account with a signed device registry the blob needs a
+        `schema_version` of at least 6 and an envelope that names the newest
+        entry's scope and epoch, counts `generation` and is signed by a listed
+        device.
       security:
         - sessionBearerAuth: []
       requestBody:
@@ -2217,7 +2222,7 @@ paths:
         "403":
           $ref: "#/components/responses/SyncDisabled"
         "409":
-          description: generation is not strictly greater than the currently stored generation (a concurrent writer already advanced it), or `expected_generation` was sent and does not equal the stored generation (or no blob is stored, or `0` was sent while one is). Nothing is written. A stored generation more than 15 minutes ahead of server time never counts as newer; only an `expected_generation` mismatch can still refuse a write over it.
+          description: generation is not strictly greater than the currently stored generation (a concurrent writer already advanced it), or `expected_generation` was sent and does not equal the stored generation (or no blob is stored, or `0` was sent while one is). Nothing is written. A stored generation more than 15 minutes ahead of server time never counts as newer; only an `expected_generation` mismatch can still refuse a write over it. On an account with a signed device registry also `protocol_2_required` (a `schema_version` under 6), `blob_registry_mismatch` (made for another scope or epoch, or by a device not listed) and `registry_conflict` (the registry changed during the request).
           content:
             application/json:
               schema:
@@ -2225,6 +2230,12 @@ paths:
               examples:
                 staleGeneration:
                   value: { error: stale_generation }
+                protocol2Required:
+                  value: { error: protocol_2_required }
+                blobRegistryMismatch:
+                  value: { error: blob_registry_mismatch }
+                registryConflict:
+                  value: { error: registry_conflict }
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
         "429":
@@ -2233,6 +2244,112 @@ paths:
           $ref: "#/components/responses/InternalError"
         "503":
           $ref: "#/components/responses/BlobTransferBusy"
+
+  /sync/state:
+    post:
+      tags: [sync]
+      operationId: writeState
+      summary: Change the sync protocol 2 state in one transaction
+      description: |
+        Stores registry entries, sealed epoch keys, the protocol 2 recovery
+        package and the blob together: all of it lands or none does. The
+        server checks every object against the rules of the registry before it
+        stores anything. That only keeps a broken state out; a client verifies
+        what it reads itself.
+
+        `append` adds one or more entries after the newest one, or stores the
+        first entries of an account that has nothing stored. A chain the
+        server lost is sent again whole in one request. `start_over` replaces
+        everything stored, the protocol 1 package included, with exactly one
+        first entry of a new `scope_id`; its blob may count from 1. A first
+        entry over a protocol 1 backup or package needs `start_over`
+        (`409 start_over_required`).
+
+        When the newest entry opens a new epoch (a first entry does), the
+        request must carry the blob, the recovery package and one delivery for
+        each listed device. Otherwise each of them is optional. The blob needs
+        a `schema_version` of at least 6, and its envelope must name the
+        newest entry's scope and epoch, count its `generation` and be signed
+        by a listed device.
+
+        `expected_registry_hash` and `expected_generation` name what the client
+        last saw. If either moved, the answer is 409 and nothing is stored.
+
+        `start_over`, and an `append` with an entry that changes the recovery
+        phrase (it carries `cosig`), need `current_password`, checked before
+        the objects, and on a TOTP-enrolled account a current `code`, checked
+        after them, so a refused request leaves the code usable. Wrong
+        passwords draw on the account's step-up budget. A managed account has
+        no password and is refused both with `403 managed_account_step_up`.
+      security:
+        - sessionBearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StateWriteRequest"
+      responses:
+        "200":
+          description: Everything is stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StateWriteResponse"
+        "400":
+          description: |
+            `invalid_state_write`: an unknown `operation`, no entry, more than one entry in a `start_over`, a malformed `expected_registry_hash`, an absent or negative `expected_generation`, or a new epoch without its blob, recovery package or a delivery per listed device. `invalid_registry_entry`: an entry breaks a rule of the registry (form, keys, signature, order, or a `start_over` that keeps the stored `scope_id`). `invalid_delivery`: a delivery is malformed, wrongly signed, for no listed device, or sent twice. `invalid_recovery_package`: the same for the recovery package. `invalid_blob`: the blob fails `PUT /sync/blob`'s validation, has a `schema_version` under 6, or its envelope is malformed, wrongly signed or counts another generation. `invalid_ciphertext`: ciphertext_base64 is not valid base64. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: |
+            `invalid_current_password` (wrong or missing, or a password/TOTP change during the check), `totp_invalid_code` / `totp_replayed` (enrolled account), or `unauthorized` (no live session). Nothing is written.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: "`managed_account_step_up`: a managed account asked for a `start_over` or a phrase change. `sync_disabled`: see `SyncDisabled`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`registry_conflict`: `expected_registry_hash` is not the newest stored entry; read the registry again. `stale_generation`: `expected_generation` is not the stored one, or the blob's generation does not advance it. `start_over_required`: a first entry over a protocol 1 backup or package. `registry_full`: the registry holds 512 entries and only a `start_over` goes on. `blob_registry_mismatch`: the blob was made for another scope or epoch, or by a device the newest entry does not list. Nothing is written."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: "`payload_too_large`: the body is over its cap. `registry_entry_too_large`: an entry's body is over 64 KiB."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          description: "`totp_not_configured`: a step-up on a TOTP-enrolled account while the server has no `FIELD_ENCRYPTION_KEY` or one that cannot decrypt the stored secret (fails closed). `blob_transfer_busy`: as on `BlobTransferBusy`, and also when another request large enough for a whole chain is in progress; retry after `Retry-After` seconds."
+          headers:
+            Retry-After:
+              description: Sent with `blob_transfer_busy` only, as on the `BlobTransferBusy` response.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                totpNotConfigured:
+                  value: { error: totp_not_configured }
+                blobTransferBusy:
+                  value: { error: blob_transfer_busy }
 
   /sync/rekey:
     put:
@@ -2292,7 +2409,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: "`stale_generation`: `expected_generation` does not match the stored blob (or `0` while one is stored), or the generation does not advance. On a TOTP-enrolled account this is answered before the code is checked, so the code stays usable. `recovery_key_conflict`: the package sent as unchanged was replaced before the write, or a managed session whose mint bound `expected_phrase_fingerprint_hex` sent a first package with another fingerprint. Nothing is written."
+          description: "`stale_generation`: `expected_generation` does not match the stored blob (or `0` while one is stored), or the generation does not advance. On a TOTP-enrolled account this is answered before the code is checked, so the code stays usable. `recovery_key_conflict`: the package sent as unchanged was replaced before the write, or a managed session whose mint bound `expected_phrase_fingerprint_hex` sent a first package with another fingerprint. `protocol_2_required`: the account has a signed device registry; write with `POST /sync/state`. Nothing is written."
           content:
             application/json:
               schema:
@@ -2884,7 +3001,7 @@ components:
           type: array
           items:
             type: integer
-          description: The sync protocol versions this server can store; `[1]` today. Absent on older servers, which speak version 1 only.
+          description: The sync protocol versions this account can use in full, `[1, 2]`, or `[1]` for a managed account. Absent on older servers, which speak version 1 only.
         features:
           type: array
           items:
@@ -3176,6 +3293,71 @@ components:
           type: string
           description: The co-signature of a registry entry that changes the recovery keys, in the form of `sig`. Absent on every other object.
       required: [body, sig]
+      additionalProperties: false
+
+    StateWriteRequest:
+      type: object
+      properties:
+        operation:
+          type: string
+          enum: [append, start_over]
+        entries:
+          type: array
+          minItems: 1
+          description: The new registry entries, oldest first; exactly one for `start_over`.
+          items:
+            $ref: "#/components/schemas/SignedObject"
+        deliveries:
+          type: array
+          description: The epoch key sealed to devices the newest entry lists, at most one per device.
+          items:
+            $ref: "#/components/schemas/SignedObject"
+        recovery_package:
+          description: The epoch key sealed to the recovery key.
+          oneOf:
+            - $ref: "#/components/schemas/SignedObject"
+            - type: "null"
+        blob:
+          description: Fields and validation as in `BlobPutRequest`, with a `schema_version` of at least 6.
+          oneOf:
+            - $ref: "#/components/schemas/RekeyBlob"
+            - type: "null"
+        expected_registry_hash:
+          type: ["string", "null"]
+          description: The `entry_hash` of the newest entry the client saw, 64 lowercase hex characters. Null or absent when it saw no registry.
+        expected_generation:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Required. The stored blob's generation as the client saw it, `0` for none.
+        current_password:
+          type: string
+          description: Required for `start_over` and for an entry that changes the recovery phrase.
+        code:
+          type: string
+          description: Current TOTP code; required with `current_password` on a TOTP-enrolled account.
+      required: [operation, entries, expected_generation]
+      additionalProperties: false
+
+    StateWriteResponse:
+      type: object
+      properties:
+        newest:
+          type: object
+          properties:
+            seq:
+              type: integer
+              format: int64
+            entry_hash:
+              type: string
+              description: 64 lowercase hex characters.
+          required: [seq, entry_hash]
+          additionalProperties: false
+        generation:
+          type: integer
+          format: int64
+          description: The generation of the blob stored now.
+      required: [newest, generation]
       additionalProperties: false
 
     RegistryResponse:

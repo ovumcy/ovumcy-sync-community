@@ -38,7 +38,9 @@ The boundary is deliberate and narrow. The server **may** hold:
 - capability metadata (device limits, blob-size limits);
 - encrypted-blob metadata (generation, checksum, ciphertext size, timestamps);
 - the wrapped recovery-key package (opaque ciphertext);
-- the signed device registry (device IDs, public keys and encrypted device names) and the backup keys sealed to each device and to the recovery phrase's public key. No route writes these yet.
+- once an app that uses sync protocol 2 stores them: the signed device registry (device IDs, public
+  keys and encrypted device names) and the backup keys sealed to each device and to the recovery
+  phrase's public key.
 
 The server **never** holds:
 
@@ -109,7 +111,7 @@ go run ./cmd/ovumcy-sync-community serve
 | `DB_PATH` | `./data/ovumcy-sync-community.sqlite` | SQLite database file |
 | `SESSION_TTL` | `720h` | Session token lifetime |
 | `SESSION_IDLE_TTL` | `336h` (or `SESSION_TTL` when shorter) | A session with no authenticated request for this long ends before `SESSION_TTL`; `0` disables it; otherwise at least `1m` and at most `SESSION_TTL` |
-| `MAX_DEVICES` | `5` | Device rows per account. A row ties a device to its sessions. At the limit a new device is refused with `409 too_many_devices`; on an account with a signed device registry (sync protocol 2, not offered yet) it replaces the device unused for longest instead, which has to sign in again. The setting has no upper bound, but one registry entry holds about 30 devices, fewer as devices are removed over time |
+| `MAX_DEVICES` | `5` | Device rows per account. A row ties a device to its sessions. At the limit a new device is refused with `409 too_many_devices`; on an account with a signed device registry (sync protocol 2) it replaces the device unused for longest instead, which has to sign in again. The setting has no upper bound, but one registry entry holds about 30 devices, fewer as devices are removed over time |
 | `REGISTRATION_ENABLED` | `true` | Whether `POST /auth/register` creates accounts; set `false` after creating your account, and registration answers `403 registration_disabled` |
 | `MAX_ACCOUNTS` | unset (`0`, no limit) | Most self-hosted accounts registration may create; past it `POST /auth/register` answers `403 account_limit_reached`. Existing accounts and the managed bridge are unaffected |
 | `MAX_BLOB_BYTES` | `16777216` | Ciphertext size cap (16 MiB) |
@@ -153,7 +155,8 @@ TOTP endpoints stay inactive (`503 totp_not_configured`) until `FIELD_ENCRYPTION
 - `GET /sync/capabilities`
 - `POST /sync/devices` (auth) attach · `GET /sync/devices` (auth) list · `DELETE /sync/devices/{device_id}` (auth) remove
 - `GET /sync/recovery-key` · `PUT /sync/recovery-key`
-- `GET /sync/registry` (auth) signed device registry entries from `from_seq` · `GET /sync/registry/delivery` (auth) the epoch key sealed to `device_id` · `GET /sync/recovery-package` (auth) the epoch key sealed to the recovery key. They read sync protocol 2, which no route writes yet and `protocol_versions` in `GET /sync/capabilities` does not list
+- `GET /sync/registry` (auth) signed device registry entries from `from_seq` · `GET /sync/registry/delivery` (auth) the epoch key sealed to `device_id` · `GET /sync/recovery-package` (auth) the epoch key sealed to the recovery key. They read sync protocol 2, which `protocol_versions` in `GET /sync/capabilities` lists as `2`
+- `POST /sync/state` (auth) writes sync protocol 2: registry entries, sealed epoch keys and the blob in one transaction or not at all. A changed recovery phrase and `start_over` need the current password (and the TOTP code when enrolled). Once an account has a registry, the protocol 1 writes below answer `409 protocol_2_required`
 - `GET /sync/blob` · `PUT /sync/blob`
 - `PUT /sync/rekey` (auth) writes the recovery-key package and the blob in one transaction; `expected_generation` is required (`0` = no blob stored yet), a differing package needs the current password (and the TOTP code when enrolled); advertised as `atomic_rekey` in `GET /sync/capabilities`
 

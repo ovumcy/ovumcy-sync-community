@@ -17,7 +17,8 @@ The backup contains:
 - encrypted blob metadata;
 - ciphertext blobs;
 - wrapped recovery-key package metadata;
-- the signed device registry and the sealed epoch keys (empty until a release lets an app store them).
+- the signed device registry and the sealed epoch keys (empty until an app that uses sync protocol 2
+  stores them).
 
 It does not contain plaintext health data, recovery phrases, or client master keys.
 

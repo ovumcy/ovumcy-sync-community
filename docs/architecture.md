@@ -134,7 +134,7 @@ detected and refused (`internal/db/migrations_schema_ahead_test.go`).
 | `totp_challenges` | 0005 | Hashed login second-factor challenge ids; `failed_attempts` added in 0006 |
 | `totp_failure_windows` | 0009 | Per-account failed-TOTP count and window start (unix seconds) |
 | `managed_revoke_tombstones` | 0015 | Newest stamped managed revoke for an id with no account row when it arrived, or whose account was erased; no foreign key |
-| `device_registry_entries` | 0020 | Signed device registry of sync protocol 2, append-only by `seq`; exact signed bytes. The three 0020 tables are read by routes but no route writes them yet |
+| `device_registry_entries` | 0020 | Signed device registry of sync protocol 2, append-only by `seq`; exact signed bytes. `POST /sync/state` writes the three 0020 tables and the blob in one transaction |
 | `epoch_key_deliveries` | 0020 | The current epoch key sealed to each listed device |
 | `recovery_packages_v2` | 0020 | The current epoch key sealed to the recovery key |
 
