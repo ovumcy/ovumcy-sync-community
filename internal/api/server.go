@@ -51,10 +51,10 @@ type Server struct {
 	trustedProxyCIDRs   []netip.Prefix
 	maxBlobRequestBytes int64
 	blobSlots           chan struct{}
-	chainSlot           chan struct{} // one state write large enough for a whole chain, on top of its blob slot
 	blobAccounts        sync.Map // account IDs with a blob transfer holding or awaiting a slot
 	blobSlotWait        time.Duration
 	blobBusyRetryAfter  int64
+	chainSlot           chan struct{} // one state write large enough for a whole chain, on top of its blob slot
 	readinessCheck      func(context.Context) error
 	hstsValue           string
 	logger              *slog.Logger
