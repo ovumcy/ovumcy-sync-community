@@ -264,8 +264,23 @@ snapshot.
   changes the password. The dropped device signs in and attaches again, and
   until then its id no longer opens the separate device sign-in budget. The registry, the backup and the sealed keys do not change.
   Accepted: refusing instead would lock a recovering owner out behind rows of
-  phones they no longer have. No route writes a registry yet, so no account
-  behaves this way today.
+  phones they no longer have. The security log records the dropped row as
+  `sessions_ended`.
+- **On an account that has stored nothing, a stolen session can store a device
+  registry of its own.** The first registry entry needs no password while there
+  is no backup, package or registry to replace, so a holder of the session token
+  can place one that lists only their device, with a backup of their own. It
+  also turns on the device-row rule above. The owner's data is not touched:
+  nothing was stored, and the owner's app does not accept a registry its phone
+  is not listed in. The owner's own first write then answers `409
+  registry_conflict`, and the way out is `operation: "start_over"` on `POST
+  /sync/state` with the password (and the TOTP code when enrolled), which
+  replaces the planted registry whole. Accepted: a password at first setup would
+  ask every owner for it to protect an empty account. A managed account has no
+  password, so it cannot start over: a planted registry stays until the managed
+  service purges the account, and `protocol_versions` does not offer it `2`.
+  Pinned by `TestStartOverReplacesWhateverIsStored`
+  ([internal/api/state_write_test.go](internal/api/state_write_test.go)).
 - **`managed:` login namespace.** Public registration cannot claim the
   `managed:` prefix, while bridge-provisioned logins use it by design behind
   the `MANAGED_BRIDGE_TOKEN` gate.
@@ -504,9 +519,9 @@ on the account's next successful login.
 | Sessions are device-scoped: `POST /sync/devices` binds the calling session to the device once, and removing a device revokes every session of that account bound to it in the same transaction — the remover's own included; unbound sessions and other accounts' sessions on the same device id are untouched | `TestDeleteDeviceRevokesOnlySessionsBoundToIt`, `TestDeleteDeviceRollsBackWhenSessionRevocationFails` in [internal/db/session_device_binding_test.go](internal/db/session_device_binding_test.go); `TestRemoveDeviceRevokesTheSessionThatAttachedIt` in [internal/services/sync_service_session_binding_test.go](internal/services/sync_service_session_binding_test.go); `TestListAndRemoveDeviceRoundTrip`, `TestRemovingOwnDeviceEndsTheCallingSession` in [internal/api/device_management_test.go](internal/api/device_management_test.go) |
 | One device per session: a session bound to one device that attaches a different one gets `409 session_device_bound` and that device is neither created nor refreshed (re-attaching its own device still succeeds); the bound-device check is the bind statement inside the attach transaction, so concurrent attaches from one session bind exactly one device, and a ceiling rejection rolls the bind back | `TestAttachDeviceForSessionIsOneDevicePerSession`, `TestConcurrentAttachDeviceForSessionBindsExactlyOneDevice`, `TestAttachDeviceForSessionCeilingRollsBackTheBind` in [internal/db/session_device_binding_test.go](internal/db/session_device_binding_test.go); `TestAttachDeviceForSessionRefusesASecondDevice` in [internal/services/sync_service_session_binding_test.go](internal/services/sync_service_session_binding_test.go); `TestAttachDeviceIsOneDevicePerSession` in [internal/api/device_management_test.go](internal/api/device_management_test.go) |
 
-### Signed Device Registry (Sync Protocol 2, Read Only)
+### Signed Device Registry (Sync Protocol 2)
 
-No route writes a registry yet, and `protocol_versions` does not list `2`. The
+`POST /sync/state` writes the registry, the sealed keys and the backup. The
 checks below keep a broken registry out of the store; a client does not rely on
 them and verifies every entry itself.
 
@@ -519,7 +534,15 @@ them and verifies every entry itself.
 | A new entry is stored only on top of the newest entry its writer saw, in the writer's own transaction | `TestAppendRegistryEntriesOnlyFollowsTheExpectedNewestEntry` in [internal/db/device_registry_test.go](internal/db/device_registry_test.go) |
 | The read routes return the stored bytes unchanged and only to a session of the account that owns them; they need a session, are rate-limited per account whatever the query says, and answer a `no-store` response | `TestRegistryReadsReturnTheStoredBytesToTheirAccountOnly`, `TestRegistryReadsNeedASession`, `TestRegistryReadsAreRateLimitedPerAccount` in [internal/api/device_registry_test.go](internal/api/device_registry_test.go) |
 | Every account erase (the owner's delete, the bridge purge, the lapse sweep) removes the registry, the sealed keys and the recovery package with the account | `TestEveryAccountEraseErasesEveryChildRowAndIsIdempotent` in [internal/db/repositories_test.go](internal/db/repositories_test.go); `TestAccountChildTablesCoverEveryAccountKeyedTable` in [internal/db/account_erase_test.go](internal/db/account_erase_test.go) |
-| Protocol 2 is not offered: `protocol_versions` is `[1]` | `TestCapabilitiesListProtocolOneOnly` in [internal/api/device_registry_test.go](internal/api/device_registry_test.go) |
+| A state write lands whole or not at all: a fault at any step leaves the old registry, sealed keys, packages and blob byte for byte as they were, and of two writes on one baseline exactly one commits while the other answers 409 `registry_conflict` | `TestAFaultAtAnyStepOfAStateWriteChangesNothing`, `TestWriteStateRefusalsChangeNothing`, `TestConcurrentStateWritesCommitOnce` in [internal/db/state_write_test.go](internal/db/state_write_test.go); `TestTwoStateWritesAtOnceStoreOne` in [internal/api/state_write_test.go](internal/api/state_write_test.go) |
+| On an account with a registry a session token alone cannot overwrite the backup, replace the recovery package or change the registry: every entry, sealed key and blob needs a listed device's signature, and a start-over needs the password | `TestAStolenSessionCannotChangeAListedAccount` in [internal/api/state_write_test.go](internal/api/state_write_test.go); `TestVerifyEnvelopeHoldsABlobToTheNewestEntry` in [internal/registry/envelope_test.go](internal/registry/envelope_test.go) |
+| A session token alone cannot place a first registry over a protocol 1 backup or package (409 `start_over_required`) | `TestAStolenSessionCannotPlantAFirstEntryOverAProtocolOneBackup` in [internal/api/state_write_test.go](internal/api/state_write_test.go); `TestAFirstEntryOverProtocolOneStateNeedsAStartOver` in [internal/db/state_write_test.go](internal/db/state_write_test.go) |
+| A phrase change, also one inside a registry sent again, and a start-over take the current password and, when enrolled, a TOTP code; wrong passwords draw on the account's step-up budget, a request refused for its objects spends no code, and a managed account is refused both | `TestAWholeChainIsSentAgainInOneRequest`, `TestPhraseChangeTakesPasswordAndCode`, `TestStartOverPasswordsAreMetered`, `TestManagedAccountsAppendButDoNotStartOver` in [internal/api/state_write_test.go](internal/api/state_write_test.go) |
+| A start-over replaces whatever is stored, a damaged or planted registry included, and only the state the client named | `TestStartOverReplacesWhateverIsStored` in [internal/api/state_write_test.go](internal/api/state_write_test.go) |
+| Once an account has a registry, every protocol 1 write (`PUT /sync/recovery-key`, `PUT /sync/rekey`, the bridge's recovery-key route, a `PUT /sync/blob` with a schema version under 6) answers 409 `protocol_2_required`, checked again in the writing transaction | `TestProtocolOneWritersRefuseAnAccountWithARegistry`, `TestManagedPackageWritersRefuseAnAccountWithARegistry` in [internal/db/state_write_test.go](internal/db/state_write_test.go); `TestAStolenSessionCannotChangeAListedAccount`, `TestManagedAccountsAppendButDoNotStartOver` in [internal/api/state_write_test.go](internal/api/state_write_test.go) |
+| A state write holds a blob transfer slot, and one large enough for a whole registry also the single slot for such requests; otherwise it answers `503 blob_transfer_busy` and keeps nothing | `TestStateWritesHoldTransferSlots` in [internal/api/state_write_test.go](internal/api/state_write_test.go) |
+| Sessions ended by a device that made room, by a device's removal or by the session cap are logged with the reason, and never with a device id, label, login or token | `TestSessionsEndedOnTheSideAreLogged` in [internal/api/state_write_test.go](internal/api/state_write_test.go); `TestMakingRoomForADeviceIsNoted`, `TestRemovingADeviceIsNoted`, `TestTheSessionCapIsNotedOnlyForLiveSessions` in [internal/db/sessions_ended_test.go](internal/db/sessions_ended_test.go) |
+| `protocol_versions` is `[1, 2]` for a self-hosted account and `[1]` for a managed one, which has no password to change its phrase or start over with | `TestCapabilitiesListTheProtocolsAnAccountCanUseInFull` in [internal/api/device_registry_test.go](internal/api/device_registry_test.go) |
 | Migration 0020 leaves the rows of a populated older database as they were | `TestMigration0020KeepsAPopulatedPreviousSchema` in [internal/db/device_registry_test.go](internal/db/device_registry_test.go) |
 
 ### Managed Bridge

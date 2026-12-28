@@ -26,12 +26,17 @@ Every authentication outcome and every refused gate writes one entry with `msg` 
 | `error_class` | On a 500 only: the Go type of the innermost error (or `panic:<type>`), never its text |
 | `pending_reset` | `applied` when a sign-in or forgot-password applied the account's held reset (TOTP removed, every session revoked), whatever that request's own result; `account_id` then names the account |
 | `session_state` | Only on a client logout that ended a session already past `SESSION_TTL` (`expired`) or `SESSION_IDLE_TTL` (`idle`): the token signed nobody in at that moment. Absent for a live session |
+| `operation` | Only on `POST /sync/state`: `append`, `phrase_change` or `start_over`. Absent when the request named no known operation or was refused before its body was read |
+| `reason` | Only on `sessions_ended`: `device_dropped` (a new device took the place of the one unused for longest), `device_removed` (`DELETE /sync/devices/{device_id}`) or `session_cap` (a sign-in past `MAX_SESSIONS_PER_ACCOUNT`) |
+| `sessions` | Only on `sessions_ended`: how many sessions ended. The device and the sessions are never named; this entry has no `status` |
 
 Events: `register`, `login`, `totp_challenge`, `totp_enroll_start`, `totp_enable`, `totp_disable`,
 `password_change`, `password_reset_request`, `password_reset`, `password_reset_cancel` (the owner
 cancelling a held reset), `recovery_code_regenerate`, `account_delete`, `session_revoke` (client
 logout and the bridge revoke), `managed_session`, `managed_account_purge`, `managed_recovery_key`,
-`managed_premium` (each of these on success, failure and error); and, on any route,
+`managed_premium`, `state_write` (each of these on success, failure and error); `sessions_ended` (one
+for each device row or group of sessions a request ended without naming it, beside the request's own
+entry); and, on any route,
 `step_up_failure` (a wrong current password or TOTP code on a step-up route), `bearer_invalid` (a
 401 the session check wrote: an unknown, expired or revoked bearer), `bridge_token_invalid`,
 `metrics_token_invalid`, `rate_limited`, `host_not_allowed`, `origin_not_allowed`, `unauthorized`

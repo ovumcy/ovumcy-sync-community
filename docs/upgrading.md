@@ -177,13 +177,20 @@ held reset. Migration 0019 adds `pending_password_resets`; rolling back the imag
 unused, but a database already migrated is refused by older builds, so restore the pre-upgrade
 backup as described below.
 
-## Upgrading to the device registry storage (migration 0020)
+## Upgrading to sync protocol 2 (migration 0020)
 
 Migration 0020 adds three empty tables, `device_registry_entries`, `epoch_key_deliveries` and
-`recovery_packages_v2`, and changes no existing row. The routes that read them are new; every existing
-route answers as before, and `GET /sync/capabilities` gains `protocol_versions` (`[1]`) and `features`
-(`[]`). Nothing writes the tables yet. An older image refuses the migrated database at startup, so
-rolling back means restoring the backup taken before `migrate`.
+`recovery_packages_v2`, and changes no existing row. `GET /sync/capabilities` gains
+`protocol_versions` (`[1, 2]`, or `[1]` for a managed account) and `features` (`[]`).
+
+An account changes only when its app stores a signed device registry with the new `POST /sync/state`.
+Until then every route answers as before. From then on the account takes protocol 2 writes only: an
+older app version on another phone stops syncing (its writes answer `409 protocol_2_required`) until
+that phone is updated.
+
+An older image refuses the migrated database at startup, so rolling back means restoring the backup
+taken before `migrate`. Everything stored since that backup is lost with it, device registries
+included. A phone that still holds its own copy sends its registry and backup again to the server.
 
 ## Rollback limits
 

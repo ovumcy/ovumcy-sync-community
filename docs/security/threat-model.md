@@ -22,7 +22,7 @@ An operator with full database access and the server's environment (including `F
   and how much a user syncs;
 - whether TOTP is enabled, and the TOTP secret itself (the key is held by the operator, see below);
 - the recovery package's algorithm, KDF name, word count and `phrase_fingerprint_hex`;
-- from a signed device registry (sync protocol 2, which no route writes yet): how many devices the
+- from a signed device registry (sync protocol 2): how many devices the
   account has and had, their ids and public keys, which were removed, and how often the devices, the
   phrase and the backup key changed. Device names in it are encrypted.
 
@@ -111,7 +111,11 @@ sealed to a listed device or to the phrase.
   it attaches and cannot attach another, so removing that device revokes it; but the device id is
   client-asserted, so a holder replaying the token under the same id is indistinguishable, and a
   session that never attached is cut off only by an account-wide revocation (password change or
-  reset, TOTP enable or disable). A holder can read and overwrite that account's blob.
+  reset, TOTP enable or disable). A holder can read that account's blob and, while the account has no
+  signed device registry, overwrite it. With a registry, a blob is stored only when its envelope is
+  signed by a listed device, so the token alone no longer overwrites the backup, and replacing the
+  registry takes the password (and TOTP code). On an account that has stored nothing yet, a holder
+  can store a registry of their own; the owner replaces it with a start-over (SECURITY.md).
 
 ### Other account holder (IDOR)
 
@@ -207,9 +211,10 @@ operations, and are the ones to review first when changing the code or sizing a 
 | `modernc.org/sqlite` | Embedded, transpiled SQL engine that runs inside the server process, so a defect is a defect in the process; every query goes through `internal/db` | Parameterized, account-scoped statements only; one database file, single writer; WAL truncated after erasures |
 | Database connection | The store opens exactly one SQLite connection (`SetMaxOpenConns(1)`), so every query is serialized | A request that finds the connection busy waits for it in the pool rather than opening another, until its own context ends; a lock held by another process (a CLI run) is waited out for at most `busy_timeout` (5 s), after which the statement fails with a busy error instead of hanging |
 | `golang.org/x/crypto` | bcrypt and HKDF, which guard credentials and derive the TOTP-secret key (the AEAD itself is the standard library's AES-GCM) | Used from `internal/security` and the login-timing placeholder in `internal/services`; kept current under the remediation schedule above |
-| `filippo.io/edwards25519` | Decodes the Ed25519 public keys a registry entry lists, to refuse the ones a signature check would accept for anyone (small order) or that have a second spelling; its field arithmetic does the same for a second spelling of an X25519 key | Used only by `internal/registry`; no route reaches it yet |
+| `filippo.io/edwards25519` | Decodes the Ed25519 public keys a registry entry lists, to refuse the ones a signature check would accept for anyone (small order) or that have a second spelling; its field arithmetic does the same for a second spelling of an X25519 key | Used only by `internal/registry`, which `POST /sync/state` reaches with a valid session; an entry body over 64 KiB is refused before it is parsed |
 | bcrypt at cost 12 | Each password or recovery-code check costs on the order of a hundred milliseconds of CPU, which unauthenticated callers can request | The anonymous credential routes are rate-limited per client IP, login also per login identifier; a placeholder hash keeps unknown-login timing equal |
 | Blob transfers | A max-size upload holds about 7× `MAX_BLOB_BYTES` in memory while it is processed (a download about 4×) | `MAX_BLOB_BYTES` (default 16 MiB, at most 64 MiB) and a request body limit; at most 4 transfers server-wide and one per account, the rest answer `503 blob_transfer_busy`; blob generation is a compare-and-swap in the write statement |
+| State writes (`POST /sync/state`) | Verifies the signatures of up to 512 registry entries and replaces an account's backup and registry in one transaction | A blob transfer slot; 4 MiB of signed objects beside the blob, or up to 44 MiB for a whole registry sent again, one such request at a time server-wide; the sync rate limit; a start-over and a phrase change take the password and TOTP code |
 | `FIELD_ENCRYPTION_KEY` | Opens every stored TOTP secret | Held only in the process environment, never in the database or its backup |
 | Account deletion (`DELETE /account`) | Erases every row an account owns, irreversibly | Authenticated and rate-limited per account; one transaction |
 | Lapsed-account sweep | Erases managed accounts past `LAPSED_ACCOUNT_GRACE_PERIOD` without an operator in the loop | Managed accounts with a recorded lapse only; `LAPSED_ACCOUNT_SWEEP_MAX_DELETES` caps one run; `0` interval turns it off |
