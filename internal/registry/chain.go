@@ -10,26 +10,28 @@ import (
 
 // One error per broken rule. None carries a value from the entry.
 var (
-	ErrChainFull    = errors.New("registry: chain is full")
-	ErrScope        = errors.New("registry: another scope_id")
-	ErrSequence     = errors.New("registry: seq or prev does not follow the newest entry")
-	ErrGenesis      = errors.New("registry: invalid first entry")
-	ErrSigner       = errors.New("registry: signer may not sign this object")
-	ErrSignature    = errors.New("registry: invalid signature")
-	ErrCosignature  = errors.New("registry: missing, unexpected or invalid co-signature")
-	ErrUnusableKey  = errors.New("registry: unusable public key")
-	ErrDevices      = errors.New("registry: device list changed in a way no entry may")
-	ErrRevoked      = errors.New("registry: revoked list changed in a way no entry may")
-	ErrKnownDevice  = errors.New("registry: added device id or key was listed before")
-	ErrRecoveryKeys = errors.New("registry: only one of the two recovery keys changed")
-	ErrEpoch        = errors.New("registry: epoch must stay or advance by one, and advance on a removal or phrase change")
-	ErrNoChange     = errors.New("registry: entry changes nothing")
-	ErrStoredChain  = errors.New("registry: stored chain is damaged")
-	ErrDelivery     = errors.New("registry: delivery does not belong to the newest entry")
+	ErrChainFull     = errors.New("registry: chain is full")
+	ErrScope         = errors.New("registry: another scope_id")
+	ErrSequence      = errors.New("registry: seq or prev does not follow the newest entry")
+	ErrGenesis       = errors.New("registry: invalid first entry")
+	ErrSigner        = errors.New("registry: signer may not sign this object")
+	ErrSignature     = errors.New("registry: invalid signature")
+	ErrCosignature   = errors.New("registry: missing, unexpected or invalid co-signature")
+	ErrUnusableKey   = errors.New("registry: unusable public key")
+	ErrDevices       = errors.New("registry: device list changed in a way no entry may")
+	ErrLastPlaces    =errors.New("registry: in the last places a device may only remove devices")
+	ErrKnownDevice   = errors.New("registry: added device id or key stands in the chain already")
+	ErrRecoveryKeys  = errors.New("registry: only one of the two recovery keys changed")
+	ErrKnownRecovery = errors.New("registry: new recovery key stands in the chain already")
+	ErrEpoch         = errors.New("registry: epoch must stay or advance by one, and advance on a removal or phrase change")
+	ErrEpochKey      = errors.New("registry: epoch_key_commit must change exactly when the epoch does")
+	ErrNoChange      = errors.New("registry: entry changes nothing")
+	ErrStoredChain   = errors.New("registry: stored chain is damaged")
+	ErrDelivery      = errors.New("registry: delivery does not belong to the newest entry")
 )
 
 // Chain is what a new entry is judged against: the newest entry, and every
-// device id and device key any entry ever listed.
+// device id and every key, of a device or a phrase, that any entry ever named.
 type Chain struct {
 	newest *Entry
 	known  map[string]struct{}
@@ -59,14 +61,15 @@ func (c *Chain) Newest() (entry Entry, ok bool) {
 }
 
 // Append checks signed as the next entry and moves the chain to it. A refused
-// entry leaves the chain as it was.
+// entry leaves the chain as it was. The checks run in the app's order, so an
+// entry that breaks two rules gets the same answer there and here.
 func (c *Chain) Append(signed Signed) (Entry, error) {
-	entry, err := ParseEntry(signed.Body)
+	if c.nextSeq() >= MaxChainEntries {
+		return Entry{}, ErrChainFull
+	}
+	entry, err := readSigned(signed)
 	if err != nil {
 		return Entry{}, err
-	}
-	if entry.Seq >= MaxChainEntries {
-		return Entry{}, ErrChainFull
 	}
 	if c.newest != nil && entry.ScopeID != c.newest.ScopeID {
 		return Entry{}, ErrScope
@@ -135,6 +138,9 @@ func (c *Chain) newestHash() string {
 }
 
 func (c *Chain) advance(entry Entry) {
+	for _, name := range recoveryNames(entry.EntryBody) {
+		c.known[name] = struct{}{}
+	}
 	for _, device := range entry.Devices {
 		for _, name := range identity(device) {
 			c.known[name] = struct{}{}
@@ -170,40 +176,28 @@ func (c *Chain) checkContent(next EntryBody) error {
 }
 
 func (c *Chain) checkGenesis(first EntryBody) error {
-	if first.Epoch != 1 || len(first.Devices) != 1 || len(first.Revoked) != 0 || first.Cosigner != nil {
+	if first.Epoch != 1 || len(first.Devices) != 1 || first.Cosigner != nil {
 		return ErrGenesis
 	}
 	if !usableSealingKey(first.RecoveryKEMPK) {
 		return ErrUnusableKey
 	}
-	return c.checkAdded(first.Seq, first.Devices)
+	return c.checkAdded(first.Devices, first)
 }
 
 func (c *Chain) checkChanges(prev, next EntryBody) error {
-	if len(next.Revoked) < len(prev.Revoked) || !slices.Equal(next.Revoked[:len(prev.Revoked)], prev.Revoked) {
-		return ErrRevoked
-	}
-	revoked := next.Revoked[len(prev.Revoked):]
-
-	// Devices that stay keep their order and come first.
+	// A device that next no longer names has left. The others come first, in
+	// order; what follows them is added.
 	kept, relabelled := 0, false
 	for _, device := range prev.Devices {
-		if kept < len(next.Devices) && next.Devices[kept].DeviceID == device.DeviceID {
-			now := next.Devices[kept]
-			if now.AddedSeq != device.AddedSeq || !slices.Equal(identity(now), identity(device)) {
-				return ErrDevices
-			}
-			relabelled = relabelled || !bytes.Equal(now.LabelCT, device.LabelCT)
-			kept++
+		if _, stays := findDevice(next.Devices, device.DeviceID); !stays {
 			continue
 		}
-		if !slices.Contains(revoked, device.DeviceID) {
+		if kept == len(next.Devices) || !slices.Equal(identity(next.Devices[kept]), identity(device)) {
 			return ErrDevices
 		}
-	}
-	// Every device that left is in revoked; equal counts mean nothing else is.
-	if len(revoked) != len(prev.Devices)-kept {
-		return ErrRevoked
+		relabelled = relabelled || !bytes.Equal(next.Devices[kept].LabelCT, device.LabelCT)
+		kept++
 	}
 	if len(next.Devices) == 0 {
 		return ErrDevices
@@ -213,18 +207,24 @@ func (c *Chain) checkChanges(prev, next EntryBody) error {
 			return ErrSigner
 		}
 	}
-	added := next.Devices[kept:]
-	if err := c.checkAdded(next.Seq, added); err != nil {
+	added, removes := next.Devices[kept:], kept < len(prev.Devices)
+	if next.Seq >= firstOfLastPlaces && next.Signer != Recovery && (!removes || len(added) > 0) {
+		return ErrLastPlaces
+	}
+	if err := c.checkAdded(added, next); err != nil {
 		return err
 	}
 
-	newPhrase, err := checkRecoveryKeys(prev, next)
+	newPhrase, err := c.checkRecoveryKeys(prev, next)
 	if err != nil {
 		return err
 	}
 	advanced := uint64(next.Epoch) == uint64(prev.Epoch)+1
-	if !advanced && (next.Epoch != prev.Epoch || newPhrase || len(revoked) > 0) {
+	if !advanced && (next.Epoch != prev.Epoch || newPhrase || removes) {
 		return ErrEpoch
+	}
+	if advanced == (next.EpochKeyCommit == prev.EpochKeyCommit) {
+		return ErrEpochKey
 	}
 	if !advanced && !relabelled && len(added) == 0 {
 		return ErrNoChange
@@ -234,8 +234,9 @@ func (c *Chain) checkChanges(prev, next EntryBody) error {
 
 // checkRecoveryKeys reports whether the entry changes the recovery keys. Both
 // change or neither: recovery_key_id covers the sealing key alone, so a changed
-// signing key on its own would go unnoticed.
-func checkRecoveryKeys(prev, next EntryBody) (changed bool, err error) {
+// signing key on its own would go unnoticed. The new ones stand nowhere in the
+// chain, so a replaced phrase never returns.
+func (c *Chain) checkRecoveryKeys(prev, next EntryBody) (changed bool, err error) {
 	changed = next.RecoverySigPK != prev.RecoverySigPK
 	if changed == bytes.Equal(next.RecoveryKEMPK, prev.RecoveryKEMPK) {
 		return false, ErrRecoveryKeys
@@ -243,29 +244,40 @@ func checkRecoveryKeys(prev, next EntryBody) (changed bool, err error) {
 	if changed != (next.Cosigner != nil) {
 		return false, ErrCosignature
 	}
-	if changed && (!usableSigningKey(next.RecoverySigPK) || !usableSealingKey(next.RecoveryKEMPK)) {
+	if !changed {
+		return false, nil
+	}
+	for _, name := range recoveryNames(next) {
+		if _, known := c.known[name]; known {
+			return false, ErrKnownRecovery
+		}
+	}
+	if !usableSigningKey(next.RecoverySigPK) || !usableSealingKey(next.RecoveryKEMPK) {
 		return false, ErrUnusableKey
 	}
-	return changed, nil
+	return true, nil
 }
 
 // checkAdded checks the devices an entry adds. Their ids and keys must be new
-// to the whole chain, so neither a revoked device nor its keys return and no
-// two devices share a key.
-func (c *Chain) checkAdded(seq int64, added []Device) error {
+// to the whole chain and no recovery keys of the entry itself, so neither a
+// removed device nor its keys return and no two holders share a key. Every
+// device passes that before any key is judged.
+func (c *Chain) checkAdded(added []Device, entry EntryBody) error {
 	inEntry := map[string]struct{}{}
+	for _, name := range recoveryNames(entry) {
+		inEntry[name] = struct{}{}
+	}
 	for _, device := range added {
-		if device.AddedSeq != seq {
-			return ErrDevices
-		}
 		for _, name := range identity(device) {
-			_, listedBefore := c.known[name]
+			_, known := c.known[name]
 			_, twice := inEntry[name]
-			if listedBefore || twice {
+			if known || twice {
 				return ErrKnownDevice
 			}
 			inEntry[name] = struct{}{}
 		}
+	}
+	for _, device := range added {
 		if !usableSigningKey(device.SigPK) || !usableSealingKey(device.KEMPK) {
 			return ErrUnusableKey
 		}
@@ -275,8 +287,17 @@ func (c *Chain) checkAdded(seq int64, added []Device) error {
 
 // identity is what must never change, repeat or return: id and both keys.
 func identity(device Device) []string {
-	kem := sha256.Sum256(device.KEMPK)
-	return []string{"id:" + device.DeviceID, "sig:" + device.SigPK, "kem:" + string(kem[:])}
+	return append(keyNames(device.SigPK, device.KEMPK), "id:"+device.DeviceID)
+}
+
+func recoveryNames(entry EntryBody) []string {
+	return keyNames(entry.RecoverySigPK, entry.RecoveryKEMPK)
+}
+
+// keyNames gives a key one name whoever holds it, a device or a phrase.
+func keyNames(sigPK string, kemPK []byte) []string {
+	kem := sha256.Sum256(kemPK)
+	return []string{"sig:" + sigPK, "kem:" + string(kem[:])}
 }
 
 func findDevice(devices []Device, id string) (Device, bool) {

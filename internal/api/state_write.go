@@ -19,54 +19,34 @@ const (
 	chainRequestBytes = 44 << 20
 )
 
-// signedObjectRequest is signedObject as a request carries it: the decoder
-// turns the base64 body into the exact signed bytes.
-type signedObjectRequest struct {
-	Body  []byte `json:"body"`
-	Sig   string `json:"sig"`
-	Cosig string `json:"cosig"`
-}
-
-func (r signedObjectRequest) signed() services.SignedObject {
-	return services.SignedObject{Body: r.Body, Sig: r.Sig, Cosig: r.Cosig}
-}
-
-func signedObjects(requests []signedObjectRequest) []services.SignedObject {
-	objects := make([]services.SignedObject, 0, len(requests))
-	for _, request := range requests {
-		objects = append(objects, request.signed())
-	}
-	return objects
-}
-
 // stateWriteRequest is POST /sync/state's body. A null or absent
 // expected_registry_hash says that the client saw no registry;
-// expected_generation is required (0 = no blob).
+// expected_generation is required (0 = no blob). A signed object decodes
+// itself and passes over members it does not know, unlike the rest of the
+// request: the app reads one the same way, and an entry of a later format can
+// carry others.
 type stateWriteRequest struct {
-	Operation            string                `json:"operation"`
-	Entries              []signedObjectRequest `json:"entries"`
-	Deliveries           []signedObjectRequest `json:"deliveries"`
-	RecoveryPackage      *signedObjectRequest  `json:"recovery_package"`
-	Blob                 *rekeyBlobRequest     `json:"blob"`
-	ExpectedRegistryHash *string               `json:"expected_registry_hash"`
-	ExpectedGeneration   *int64                `json:"expected_generation"`
-	CurrentPassword      string                `json:"current_password"`
-	Code                 string                `json:"code"`
-	Permission           string                `json:"permission"`
+	Operation            string                  `json:"operation"`
+	Entries              []services.SignedObject `json:"entries"`
+	Deliveries           []services.SignedObject `json:"deliveries"`
+	RecoveryPackage      *services.SignedObject  `json:"recovery_package"`
+	Blob                 *rekeyBlobRequest       `json:"blob"`
+	ExpectedRegistryHash *string                 `json:"expected_registry_hash"`
+	ExpectedGeneration   *int64                  `json:"expected_generation"`
+	CurrentPassword      string                  `json:"current_password"`
+	Code                 string                  `json:"code"`
+	Permission           string                  `json:"permission"`
 }
 
 func (r stateWriteRequest) input() (services.StateWriteInput, error) {
 	input := services.StateWriteInput{
 		Operation:               r.Operation,
-		Entries:                 signedObjects(r.Entries),
-		Deliveries:              signedObjects(r.Deliveries),
+		Entries:                 r.Entries,
+		Deliveries:              r.Deliveries,
+		RecoveryPackage:         r.RecoveryPackage,
 		ExpectedRegistryHashHex: r.ExpectedRegistryHash,
 		ExpectedGeneration:      r.ExpectedGeneration,
 		Permission:              r.Permission,
-	}
-	if r.RecoveryPackage != nil {
-		recoveryPackage := r.RecoveryPackage.signed()
-		input.RecoveryPackage = &recoveryPackage
 	}
 	if r.Blob != nil {
 		ciphertext, err := base64.StdEncoding.DecodeString(r.Blob.CiphertextBase64)
@@ -173,6 +153,10 @@ func writeStateError(writer http.ResponseWriter, err error) {
 		writeError(writer, http.StatusBadRequest, "invalid_registry_entry")
 	case errors.Is(err, services.ErrRegistryEntryTooLarge):
 		writeError(writer, http.StatusRequestEntityTooLarge, "registry_entry_too_large")
+	case errors.Is(err, services.ErrRegistryEntryUnsupported):
+		writeError(writer, http.StatusBadRequest, "registry_entry_unsupported")
+	case errors.Is(err, services.ErrRegistryLastPlaces):
+		writeError(writer, http.StatusConflict, "registry_last_places")
 	case errors.Is(err, services.ErrRegistryFull):
 		writeError(writer, http.StatusConflict, "registry_full")
 	case errors.Is(err, services.ErrInvalidDelivery):

@@ -10,18 +10,22 @@ package registry
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strconv"
 )
 
 const (
-	// MaxEntryBytes bounds one entry body. A device takes about 1.9 KB and a
-	// revoked id 35 bytes, so it holds about 30 devices.
+	// MaxEntryBytes bounds one entry body. A device takes 1,929 bytes and the
+	// rest about 2.1 KB, so it holds 32 devices.
 	MaxEntryBytes = 64 << 10
 	// MaxChainEntries bounds one chain; past it only a start-over helps.
 	MaxChainEntries = 512
+	// firstOfLastPlaces is the first seq of the places kept for removals.
+	firstOfLastPlaces = MaxChainEntries - 64
 	// MaxDeliveryBytes bounds one delivery body, which is about 1.8 KB.
 	MaxDeliveryBytes = 4 << 10
 )
@@ -35,20 +39,25 @@ const (
 	kemSuiteXWing    = 1
 	idBytes          = 16
 	hashBytes        = 32
+	commitmentBytes  = 32
 	signingKeyBytes  = 32
 	signatureBytes   = 64
 	mlkemKeyBytes    = 1184
 	sealingKeyBytes  = mlkemKeyBytes + 32
 	encapsulatedSize = 1120
 	sealedKeyBytes   = 32 + 16
-	// A sealed label is a nonce, a tag and at least one byte.
-	minLabelBytes = 24 + 16 + 1
-	maxInteger    = 1<<53 - 1
+	// A sealed label is a nonce, 64 bytes of padded text and a tag. With a free
+	// length one device could fill the entry.
+	labelBytes = 24 + 64 + 16
+	maxInteger = 1<<53 - 1
 )
 
 var (
 	ErrTooLarge  = errors.New("registry: body too large")
-	ErrMalformed = errors.New("registry: malformed body")
+	ErrMalformed = errors.New("registry: malformed object")
+	// ErrUnsupported: an entry of a later format or protocol. It says nothing
+	// about a signature, which is checked later.
+	ErrUnsupported = errors.New("registry: entry of a later format or protocol")
 )
 
 // Signed is one object as it travels: the exact signed bytes and lowercase hex
@@ -59,6 +68,42 @@ type Signed struct {
 	Cosig string
 }
 
+// UnmarshalJSON reads the members by their exact names, which encoding/json
+// does not do for a struct, and passes over any other member as the app does. A
+// body that is missing, no text or in a second base64 spelling leaves Body
+// empty, and a signature of the wrong type becomes text that is none: both are
+// refused later, after an entry of a later format has been told apart.
+func (s *Signed) UnmarshalJSON(data []byte) error {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return err
+	}
+	*s = Signed{Sig: signatureText(members["sig"]), Cosig: signatureText(members["cosig"])}
+	var text string
+	if json.Unmarshal(members["body"], &text) != nil {
+		return nil
+	}
+	body, err := base64.StdEncoding.DecodeString(text)
+	if err == nil && base64.StdEncoding.EncodeToString(body) == text {
+		s.Body = body
+	}
+	return nil
+}
+
+// signatureText returns the text of a member, empty only for an absent one. An
+// empty text or another type keeps its JSON spelling, which is no signature.
+func signatureText(member json.RawMessage) string {
+	var text string
+	if json.Unmarshal(member, &text) != nil || text == "" {
+		return string(member)
+	}
+	return text
+}
+
+func (s Signed) signaturesWellFormed() bool {
+	return isHex(s.Sig, signatureBytes) && (s.Cosig == "" || isHex(s.Cosig, signatureBytes))
+}
+
 // The field order of the structs below is the wire order.
 
 type Device struct {
@@ -66,7 +111,6 @@ type Device struct {
 	SigPK    string `json:"sig_pk"`
 	KEMSuite int    `json:"kem_suite"`
 	KEMPK    []byte `json:"kem_pk"`
-	AddedSeq int64  `json:"added_seq"`
 	LabelCT  []byte `json:"label_ct"`
 }
 
@@ -76,12 +120,12 @@ type EntryBody struct {
 	Seq              int64    `json:"seq"`
 	Prev             string   `json:"prev"`
 	Epoch            uint32   `json:"epoch"`
-	MinProtocol      int      `json:"min_protocol"`
+	EpochKeyCommit   string   `json:"epoch_key_commit"`
+	MinProtocol      int64    `json:"min_protocol"`
 	RecoverySigPK    string   `json:"recovery_sig_pk"`
 	RecoveryKEMSuite int      `json:"recovery_kem_suite"`
 	RecoveryKEMPK    []byte   `json:"recovery_kem_pk"`
 	Devices          []Device `json:"devices"`
-	Revoked          []string `json:"revoked"`
 	Signer           string   `json:"signer"`
 	Cosigner         *string  `json:"cosigner"`
 }
@@ -111,11 +155,49 @@ func (e Entry) HashHex() string {
 // ParseEntry reads one entry body and refuses any spelling other than the one
 // a writer emits. Whether the entry may follow another one is Chain's.
 func ParseEntry(body []byte) (Entry, error) {
+	if err := checkFormat(body); err != nil {
+		return Entry{}, err
+	}
 	parsed, err := decodeStrict(body, MaxEntryBytes, EntryBody.wellFormed)
 	if err != nil {
 		return Entry{}, err
 	}
+	if parsed.MinProtocol > protocolVersion {
+		return Entry{}, ErrUnsupported
+	}
 	return Entry{EntryBody: parsed, Hash: entryHash(body)}, nil
+}
+
+// readSigned is ParseEntry for an entry as it travels. The form of the
+// signatures counts only once the format is known: a later one may sign in
+// another way.
+func readSigned(signed Signed) (Entry, error) {
+	if err := checkFormat(signed.Body); err != nil {
+		return Entry{}, err
+	}
+	if !signed.signaturesWellFormed() {
+		return Entry{}, ErrMalformed
+	}
+	return ParseEntry(signed.Body)
+}
+
+// checkFormat takes the first two steps of reading an entry: its size, and the
+// format from its first bytes. No JSON parser decides the format, because
+// parsers disagree about repeated names and letter case, and the app has to
+// give the same answer.
+func checkFormat(body []byte) error {
+	if len(body) > MaxEntryBytes {
+		return ErrTooLarge
+	}
+	rest, named := bytes.CutPrefix(body, []byte(`{"format":`))
+	number, _, ended := bytes.Cut(rest, []byte(","))
+	if !named || !ended || len(number) == 0 || number[0] == '0' || len(bytes.Trim(number, "0123456789")) != 0 {
+		return ErrMalformed
+	}
+	if string(number) != strconv.Itoa(formatVersion) {
+		return ErrUnsupported
+	}
+	return nil
 }
 
 // ParseDelivery reads one delivery body as strictly as ParseEntry.
@@ -149,23 +231,19 @@ func decodeStrict[T any](body []byte, limit int, wellFormed func(T) bool) (T, er
 }
 
 func (b EntryBody) wellFormed() bool {
-	if b.Format != formatVersion || b.MinProtocol != protocolVersion || b.RecoveryKEMSuite != kemSuiteXWing ||
-		!isHex(b.ScopeID, idBytes) || !isHex(b.Prev, hashBytes) || !isHex(b.RecoverySigPK, signingKeyBytes) ||
+	if b.Format != formatVersion || b.MinProtocol < protocolVersion || b.MinProtocol > maxInteger ||
+		b.RecoveryKEMSuite != kemSuiteXWing || !isHex(b.ScopeID, idBytes) || !isHex(b.Prev, hashBytes) ||
+		!isHex(b.EpochKeyCommit, commitmentBytes) || !isHex(b.RecoverySigPK, signingKeyBytes) ||
 		b.Seq < 0 || b.Seq > maxInteger || b.Epoch == 0 || len(b.RecoveryKEMPK) != sealingKeyBytes ||
 		!isDeviceIDOrRecovery(b.Signer) || b.Cosigner != nil && *b.Cosigner != Recovery {
 		return false
 	}
 	// null decodes to a nil slice and encodes back to null.
-	if b.Devices == nil || b.Revoked == nil {
+	if b.Devices == nil {
 		return false
 	}
 	for _, device := range b.Devices {
 		if !device.wellFormed() {
-			return false
-		}
-	}
-	for _, id := range b.Revoked {
-		if !isHex(id, idBytes) {
 			return false
 		}
 	}
@@ -174,8 +252,7 @@ func (b EntryBody) wellFormed() bool {
 
 func (d Device) wellFormed() bool {
 	return isHex(d.DeviceID, idBytes) && isHex(d.SigPK, signingKeyBytes) && d.KEMSuite == kemSuiteXWing &&
-		len(d.KEMPK) == sealingKeyBytes && d.AddedSeq >= 0 && d.AddedSeq <= maxInteger &&
-		len(d.LabelCT) >= minLabelBytes
+		len(d.KEMPK) == sealingKeyBytes && len(d.LabelCT) == labelBytes
 }
 
 func (b DeliveryBody) wellFormed() bool {

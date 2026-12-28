@@ -7,9 +7,11 @@ import (
 	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -49,19 +51,31 @@ func newKeyPair(t *testing.T) keyPair {
 	}
 }
 
-func (k keyPair) device(addedSeq int64, label string) Device {
+func (k keyPair) device(label string) Device {
 	return Device{
-		DeviceID: k.id, SigPK: k.sigPK, KEMSuite: 1, KEMPK: k.kemPK, AddedSeq: addedSeq,
-		LabelCT: []byte(label + strings.Repeat("-", minLabelBytes)),
+		DeviceID: k.id, SigPK: k.sigPK, KEMSuite: 1, KEMPK: k.kemPK,
+		LabelCT: []byte(label + strings.Repeat("-", labelBytes-len(label))),
 	}
 }
 
 func genesisOf(phrase, device keyPair) EntryBody {
 	return EntryBody{
 		Format: 1, ScopeID: strings.Repeat("5c", idBytes), Seq: 0, Prev: strings.Repeat("0", 64), Epoch: 1,
-		MinProtocol: 2, RecoverySigPK: phrase.sigPK, RecoveryKEMSuite: 1, RecoveryKEMPK: phrase.kemPK,
-		Devices: []Device{device.device(0, "first")}, Revoked: []string{}, Signer: Recovery,
+		EpochKeyCommit: commitmentOf(1), MinProtocol: 2,
+		RecoverySigPK: phrase.sigPK, RecoveryKEMSuite: 1, RecoveryKEMPK: phrase.kemPK,
+		Devices: []Device{device.device("first")}, Signer: Recovery,
 	}
+}
+
+// commitmentOf stands for the commitment to the key of an epoch, which a server
+// cannot check.
+func commitmentOf(epoch uint32) string {
+	return fmt.Sprintf("%064x", epoch)
+}
+
+func startEpoch(next *EntryBody) {
+	next.Epoch++
+	next.EpochKeyCommit = commitmentOf(next.Epoch)
 }
 
 func encode(t *testing.T, value any) []byte {
@@ -99,7 +113,6 @@ func successor(t *testing.T, chain *Chain, signer string) EntryBody {
 	next.Signer = signer
 	next.Cosigner = nil
 	next.Devices = slices.Clone(next.Devices)
-	next.Revoked = slices.Clone(next.Revoked)
 	return next
 }
 
@@ -139,17 +152,16 @@ func newHousehold(t *testing.T) household {
 	add(signEntry(t, genesisOf(h.phrase, h.a), h.phrase, nil))
 
 	next := successor(t, chain, h.a.id)
-	next.Devices = append(next.Devices, h.b.device(1, "second"))
+	next.Devices = append(next.Devices, h.b.device("second"))
 	add(signEntry(t, next, h.a, nil))
 
 	next = successor(t, chain, Recovery)
-	next.Devices = append(next.Devices, h.c.device(2, "third"))
+	next.Devices = append(next.Devices, h.c.device("third"))
 	add(signEntry(t, next, h.phrase, nil))
 
 	next = successor(t, chain, h.b.id)
 	next.Devices = next.Devices[:2]
-	next.Revoked = append(next.Revoked, h.c.id)
-	next.Epoch++
+	startEpoch(&next)
 	add(signEntry(t, next, h.b, nil))
 	return h
 }
@@ -159,28 +171,27 @@ func TestChainAcceptsEveryChangeTheRulesAllow(t *testing.T) {
 	newPhrase, d := newKeyPair(t), newKeyPair(t)
 
 	relabel := successor(t, h.chain, h.a.id)
-	relabel.Devices[1] = h.b.device(1, "renamed")
+	relabel.Devices[1] = h.b.device("renamed")
 	mustAppend(t, h.chain, signEntry(t, relabel, h.a, nil))
 
 	epochOnly := successor(t, h.chain, h.a.id)
-	epochOnly.Epoch++
+	startEpoch(&epochOnly)
 	mustAppend(t, h.chain, signEntry(t, epochOnly, h.a, nil))
 
 	phraseChange := successor(t, h.chain, h.a.id)
 	phraseChange.RecoverySigPK, phraseChange.RecoveryKEMPK = newPhrase.sigPK, newPhrase.kemPK
-	phraseChange.Epoch++
+	startEpoch(&phraseChange)
 	phraseChange.Cosigner = cosignedByRecovery()
 	mustAppend(t, h.chain, signEntry(t, phraseChange, h.a, &newPhrase))
 
 	// A device that joins with the phrase adds itself and removes the others.
 	takeOver := successor(t, h.chain, Recovery)
-	takeOver.Devices = []Device{d.device(takeOver.Seq, "fourth")}
-	takeOver.Revoked = append(takeOver.Revoked, h.b.id, h.a.id)
-	takeOver.Epoch++
+	takeOver.Devices = []Device{d.device("fourth")}
+	startEpoch(&takeOver)
 	entry := mustAppend(t, h.chain, signEntry(t, takeOver, newPhrase, nil))
 
-	if entry.Seq != 7 || entry.Epoch != 5 || len(entry.Devices) != 1 || len(entry.Revoked) != 3 {
-		t.Fatalf("newest entry seq %d epoch %d devices %d revoked %d", entry.Seq, entry.Epoch, len(entry.Devices), len(entry.Revoked))
+	if entry.Seq != 7 || entry.Epoch != 5 || len(entry.Devices) != 1 {
+		t.Fatalf("newest entry seq %d epoch %d devices %d", entry.Seq, entry.Epoch, len(entry.Devices))
 	}
 }
 
@@ -201,73 +212,82 @@ func TestChainRefusesEachBrokenRule(t *testing.T) {
 		{name: "wrong prev", want: ErrSequence, edit: func(n *EntryBody) { n.Prev = strings.Repeat("ab", 32) }},
 		{name: "gap in seq", want: ErrSequence, edit: func(n *EntryBody) { n.Seq++ }},
 		{name: "seq repeated", want: ErrSequence, edit: func(n *EntryBody) { n.Seq-- }},
-		{name: "past the chain limit", want: ErrChainFull, edit: func(n *EntryBody) { n.Seq = MaxChainEntries }},
+		{name: "seq past the longest chain", want: ErrSequence, edit: func(n *EntryBody) { n.Seq = MaxChainEntries }},
 		{name: "unlisted signer", signer: &stranger, want: ErrSigner, edit: func(n *EntryBody) { n.Signer = stranger.id }},
 		{name: "revoked signer", signer: &h.c, want: ErrSigner, edit: func(n *EntryBody) { n.Signer = h.c.id }},
 		{name: "signature by another listed device", signer: &h.b, want: ErrSignature, edit: func(n *EntryBody) { n.Epoch++ }},
 		{name: "signed as the phrase by a device", want: ErrSignature, edit: func(n *EntryBody) { n.Signer = Recovery; n.Epoch++ }},
 		{name: "signer added by the same entry", signer: &stranger, want: ErrSigner, edit: func(n *EntryBody) {
 			n.Signer = stranger.id
-			n.Devices = append(n.Devices, stranger.device(n.Seq, "x"))
+			n.Devices = append(n.Devices, stranger.device("x"))
 		}},
-		{name: "signer removes itself", want: ErrSigner, edit: func(n *EntryBody) {
-			n.Devices, n.Revoked = n.Devices[1:], append(n.Revoked, h.a.id)
-			n.Epoch++
-		}},
+		{name: "signer removes itself", want: ErrSigner, edit: func(n *EntryBody) { n.Devices = n.Devices[1:]; n.Epoch++ }},
 		{name: "nothing changed", want: ErrNoChange, edit: func(*EntryBody) {}},
 		{name: "epoch skips one", want: ErrEpoch, edit: func(n *EntryBody) { n.Epoch += 2 }},
 		{name: "epoch goes back", want: ErrEpoch, edit: func(n *EntryBody) { n.Epoch-- }},
-		{name: "removal without a new epoch", want: ErrEpoch, edit: func(n *EntryBody) {
-			n.Devices, n.Revoked = n.Devices[:1], append(n.Revoked, h.b.id)
+		{name: "removal without a new epoch", want: ErrEpoch, edit: func(n *EntryBody) { n.Devices = n.Devices[:1] }},
+		{name: "commitment changed within the epoch", want: ErrEpochKey, edit: func(n *EntryBody) {
+			n.Devices[1] = h.b.device("renamed")
+			n.EpochKeyCommit = commitmentOf(9)
 		}},
-		{name: "device dropped without revoking it", want: ErrDevices, edit: func(n *EntryBody) { n.Devices = n.Devices[:1]; n.Epoch++ }},
+		{name: "commitment kept in a new epoch", want: ErrEpochKey, edit: func(n *EntryBody) { n.Epoch++ }},
 		{name: "last device removed", signer: &h.phrase, want: ErrDevices, edit: func(n *EntryBody) {
 			n.Signer = Recovery
-			n.Devices, n.Revoked = []Device{}, append(n.Revoked, h.a.id, h.b.id)
+			n.Devices = []Device{}
 			n.Epoch++
 		}},
 		{name: "devices reordered", want: ErrDevices, edit: func(n *EntryBody) { slices.Reverse(n.Devices); n.Epoch++ }},
+		{name: "added device before a listed one", want: ErrDevices, edit: func(n *EntryBody) {
+			n.Devices = slices.Insert(n.Devices, 1, stranger.device("x"))
+		}},
+		{name: "listed device named twice in place of another", want: ErrDevices, edit: func(n *EntryBody) {
+			n.Devices = slices.Insert(n.Devices, 1, n.Devices[0])
+		}},
 		{name: "signing key of a listed device replaced", want: ErrDevices, edit: func(n *EntryBody) { n.Devices[1].SigPK = stranger.sigPK }},
 		{name: "sealing key of a listed device replaced", want: ErrDevices, edit: func(n *EntryBody) { n.Devices[1].KEMPK = stranger.kemPK }},
-		{name: "added_seq of a listed device changed", want: ErrDevices, edit: func(n *EntryBody) { n.Devices[1].AddedSeq = 0 }},
-		{name: "added device with another seq", want: ErrDevices, edit: func(n *EntryBody) { n.Devices = append(n.Devices, stranger.device(n.Seq-1, "x")) }},
-		{name: "revoked list shortened", want: ErrRevoked, edit: func(n *EntryBody) { n.Revoked = []string{}; n.Epoch++ }},
-		{name: "revoked list rewritten", want: ErrRevoked, edit: func(n *EntryBody) { n.Revoked = []string{stranger.id}; n.Epoch++ }},
-		{name: "unlisted id revoked", want: ErrRevoked, edit: func(n *EntryBody) { n.Revoked = append(n.Revoked, stranger.id); n.Epoch++ }},
-		{name: "device revoked but still listed", want: ErrRevoked, edit: func(n *EntryBody) { n.Revoked = append(n.Revoked, h.b.id); n.Epoch++ }},
 		{name: "revoked id returns", want: ErrKnownDevice, edit: func(n *EntryBody) {
-			back := stranger.device(n.Seq, "x")
+			back := stranger.device("x")
 			back.DeviceID = h.c.id
 			n.Devices = append(n.Devices, back)
 		}},
 		{name: "revoked signing key returns", want: ErrKnownDevice, edit: func(n *EntryBody) {
-			back := stranger.device(n.Seq, "x")
+			back := stranger.device("x")
 			back.SigPK = h.c.sigPK
 			n.Devices = append(n.Devices, back)
 		}},
 		{name: "revoked sealing key returns", want: ErrKnownDevice, edit: func(n *EntryBody) {
-			back := stranger.device(n.Seq, "x")
+			back := stranger.device("x")
 			back.KEMPK = h.c.kemPK
 			n.Devices = append(n.Devices, back)
 		}},
 		{name: "device removed and added at once", want: ErrKnownDevice, edit: func(n *EntryBody) {
-			n.Devices = []Device{n.Devices[0], h.b.device(n.Seq, "x")}
+			n.Devices = []Device{n.Devices[0], h.b.device("x")}
 			n.Devices[1].DeviceID = stranger.id
-			n.Revoked = append(n.Revoked, h.b.id)
 			n.Epoch++
 		}},
 		{name: "one device added twice", want: ErrKnownDevice, edit: func(n *EntryBody) {
-			n.Devices = append(n.Devices, stranger.device(n.Seq, "x"), stranger.device(n.Seq, "y"))
+			n.Devices = append(n.Devices, stranger.device("x"), stranger.device("y"))
+		}},
+		{name: "added device with a key of the phrase", want: ErrKnownDevice, edit: func(n *EntryBody) {
+			posing := stranger.device("x")
+			posing.KEMPK = h.phrase.kemPK
+			n.Devices = append(n.Devices, posing)
 		}},
 		{name: "added signing key of small order", want: ErrUnusableKey, edit: func(n *EntryBody) {
-			weak := stranger.device(n.Seq, "x")
+			weak := stranger.device("x")
 			weak.SigPK = smallOrder
 			n.Devices = append(n.Devices, weak)
 		}},
 		{name: "added sealing key nobody can seal to", want: ErrUnusableKey, edit: func(n *EntryBody) {
-			weak := stranger.device(n.Seq, "x")
+			weak := stranger.device("x")
 			weak.KEMPK = append(slices.Clone(weak.KEMPK[:mlkemKeyBytes]), make([]byte, 32)...)
 			n.Devices = append(n.Devices, weak)
+		}},
+		// The app looks for a known name in every added device first.
+		{name: "unusable key before a known device", want: ErrKnownDevice, edit: func(n *EntryBody) {
+			weak := stranger.device("x")
+			weak.SigPK = smallOrder
+			n.Devices = append(n.Devices, weak, h.c.device("back"))
 		}},
 		{name: "phrase change without a new epoch", cosigner: &newPhrase, want: ErrEpoch, edit: func(n *EntryBody) {
 			n.RecoverySigPK, n.RecoveryKEMPK, n.Cosigner = newPhrase.sigPK, newPhrase.kemPK, cosignedByRecovery()
@@ -311,6 +331,9 @@ func TestChainRefusesEachBrokenRule(t *testing.T) {
 			before, _ := h.chain.Newest()
 			next := successor(t, h.chain, h.a.id)
 			tc.edit(&next)
+			if !errors.Is(tc.want, ErrEpochKey) {
+				next.EpochKeyCommit = commitmentOf(next.Epoch)
+			}
 			signer := h.a
 			if tc.signer != nil {
 				signer = *tc.signer
@@ -327,8 +350,66 @@ func TestChainRefusesEachBrokenRule(t *testing.T) {
 
 	// The refusals left nothing behind: the stranger can still be added.
 	next := successor(t, h.chain, h.a.id)
-	next.Devices = append(next.Devices, stranger.device(next.Seq, "third"))
+	next.Devices = append(next.Devices, stranger.device("third"))
 	mustAppend(t, h.chain, signEntry(t, next, h.a, nil))
+}
+
+// A chain that starts late exists in tests only: chainFrom takes an entry
+// without its predecessors, which nothing outside them may do.
+func chainFrom(t *testing.T, body []byte) *Chain {
+	t.Helper()
+	entry, err := ParseEntry(body)
+	if err != nil {
+		t.Fatalf("late entry: %v", err)
+	}
+	chain := &Chain{known: map[string]struct{}{}}
+	chain.advance(entry)
+	return chain
+}
+
+func TestTheLastPlacesAreKeptForRemovals(t *testing.T) {
+	phrase, a, b, added := newKeyPair(t), newKeyPair(t), newKeyPair(t), newKeyPair(t)
+	at := func(seq int64) *Chain {
+		late := genesisOf(phrase, a)
+		late.Seq = seq - 1
+		late.Devices = append(late.Devices, b.device("second"))
+		return chainFrom(t, encode(t, late))
+	}
+	rename := func(n *EntryBody) { n.Devices[1] = b.device("renamed") }
+	remove := func(n *EntryBody) { n.Devices = n.Devices[:1]; startEpoch(n) }
+	for _, tc := range []struct {
+		name   string
+		seq    int64
+		signer keyPair
+		edit   func(next *EntryBody)
+		want   error
+	}{
+		{"a device renames in the last ordinary place", 447, a, rename, nil},
+		{"a device renames in the first of the last places", 448, a, rename, ErrLastPlaces},
+		{"a device renames in the very last place", 511, a, rename, ErrLastPlaces},
+		{"a device removes one", 448, a, remove, nil},
+		{"a device removes one in the very last place", 511, a, remove, nil},
+		{"a device removes one and adds one", 448, a, func(n *EntryBody) {
+			remove(n)
+			n.Devices = append(n.Devices, added.device("third"))
+		}, ErrLastPlaces},
+		{"the phrase renames", 511, phrase, rename, nil},
+		{"the phrase adds one", 448, phrase, func(n *EntryBody) { n.Devices = append(n.Devices, added.device("third")) }, nil},
+		{"anything after the last place", 512, phrase, remove, ErrChainFull},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chain := at(tc.seq)
+			signer := tc.signer.id
+			if signer == phrase.id {
+				signer = Recovery
+			}
+			next := successor(t, chain, signer)
+			tc.edit(&next)
+			if _, err := chain.Append(signEntry(t, next, tc.signer, nil)); !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+		})
+	}
 }
 
 func TestGenesisRules(t *testing.T) {
@@ -345,11 +426,10 @@ func TestGenesisRules(t *testing.T) {
 		{"seq other than 0", phrase, func(f *EntryBody) { f.Seq = 1 }, ErrSequence},
 		{"prev other than zeros", phrase, func(f *EntryBody) { f.Prev = strings.Repeat("ab", 32) }, ErrSequence},
 		{"epoch other than 1", phrase, func(f *EntryBody) { f.Epoch = 2 }, ErrGenesis},
-		{"two devices", phrase, func(f *EntryBody) { f.Devices = append(f.Devices, b.device(0, "x")) }, ErrGenesis},
+		{"two devices", phrase, func(f *EntryBody) { f.Devices = append(f.Devices, b.device("x")) }, ErrGenesis},
 		{"no device", phrase, func(f *EntryBody) { f.Devices = []Device{} }, ErrGenesis},
-		{"revoked id", phrase, func(f *EntryBody) { f.Revoked = []string{b.id} }, ErrGenesis},
 		{"cosigner", phrase, func(f *EntryBody) { f.Cosigner = cosignedByRecovery() }, ErrGenesis},
-		{"added_seq other than 0", phrase, func(f *EntryBody) { f.Devices[0].AddedSeq = 1 }, ErrDevices},
+		{"device with a key of the phrase", phrase, func(f *EntryBody) { f.Devices[0].SigPK = phrase.sigPK }, ErrKnownDevice},
 		{"unusable recovery sealing key", phrase, func(f *EntryBody) {
 			f.RecoveryKEMPK = append(slices.Clone(f.RecoveryKEMPK[:mlkemKeyBytes]), make([]byte, 32)...)
 		}, ErrUnusableKey},
@@ -409,29 +489,38 @@ func TestEntryPastTheSizeLimitIsRefused(t *testing.T) {
 	if _, err := h.chain.Append(signEntry(t, next, h.a, nil)); !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("got %v, want %v", err, ErrTooLarge)
 	}
+
+	// The size comes before the format: a later one gets no larger entries.
+	later := slices.Concat([]byte(`{"format":2,`), make([]byte, MaxEntryBytes))
+	if _, err := h.chain.Append(Signed{Body: later}); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("a later format: got %v, want %v", err, ErrTooLarge)
+	}
+
+	listed := next.Devices[0]
+	next.Devices = slices.Repeat([]Device{listed}, 32)
+	if size := len(encode(t, next)); size > MaxEntryBytes {
+		t.Fatalf("32 devices take %d bytes", size)
+	}
+	next.Devices = append(next.Devices, listed)
+	if size := len(encode(t, next)); size <= MaxEntryBytes {
+		t.Fatalf("33 devices take %d bytes; the comment on MaxEntryBytes is wrong", size)
+	}
 }
 
-// These bodies encode back to themselves, so only the field checks refuse them.
-func TestParseEntryRefusesListsNoWriterEmits(t *testing.T) {
+// This body encodes back to itself, so only the field check refuses it.
+func TestParseEntryRefusesAListNoWriterEmits(t *testing.T) {
 	h := newHousehold(t)
-	for name, edit := range map[string]func(next *EntryBody){
-		"devices null":          func(n *EntryBody) { n.Devices = nil },
-		"revoked null":          func(n *EntryBody) { n.Revoked = nil },
-		"revoked id too short":  func(n *EntryBody) { n.Revoked[0] = n.Revoked[0][:30] },
-		"revoked id upper case": func(n *EntryBody) { n.Revoked[0] = strings.Repeat("AB", idBytes) },
-	} {
-		next := successor(t, h.chain, h.a.id)
-		edit(&next)
-		if _, err := ParseEntry(encode(t, next)); !errors.Is(err, ErrMalformed) {
-			t.Errorf("%s: got %v, want %v", name, err, ErrMalformed)
-		}
+	next := successor(t, h.chain, h.a.id)
+	next.Devices = nil
+	if _, err := ParseEntry(encode(t, next)); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("got %v, want %v", err, ErrMalformed)
 	}
 }
 
 func TestSignatureTextIsStrict(t *testing.T) {
 	h := newHousehold(t)
 	next := successor(t, h.chain, h.a.id)
-	next.Epoch++
+	startEpoch(&next)
 	valid := signEntry(t, next, h.a, nil)
 	for name, sig := range map[string]string{
 		"empty":      "",
@@ -440,11 +529,67 @@ func TestSignatureTextIsStrict(t *testing.T) {
 		"longer":     valid.Sig + "00",
 		"not hex":    strings.Repeat("zz", 64),
 	} {
-		if _, err := h.chain.Append(Signed{Body: valid.Body, Sig: sig}); !errors.Is(err, ErrSignature) {
-			t.Fatalf("%s: got %v, want %v", name, err, ErrSignature)
+		if _, err := h.chain.Append(Signed{Body: valid.Body, Sig: sig}); !errors.Is(err, ErrMalformed) {
+			t.Fatalf("%s: got %v, want %v", name, err, ErrMalformed)
+		}
+		if sig == "" {
+			continue // an entry without a co-signature
+		}
+		if _, err := h.chain.Append(Signed{Body: valid.Body, Sig: valid.Sig, Cosig: sig}); !errors.Is(err, ErrMalformed) {
+			t.Fatalf("%s as a co-signature: got %v, want %v", name, err, ErrMalformed)
 		}
 	}
 	mustAppend(t, h.chain, valid)
+}
+
+// The steps of reading an entry, each broken together with a later one.
+func TestReadingAnEntryTakesItsStepsInOrder(t *testing.T) {
+	h := newHousehold(t)
+	next := successor(t, h.chain, h.a.id)
+	startEpoch(&next)
+	valid := signEntry(t, next, h.a, nil)
+	next.MinProtocol = 3
+	laterProtocol := signEntry(t, next, h.a, nil)
+	laterFormat := bytes.Replace(valid.Body, []byte(`"format":1`), []byte(`"format":2`), 1)
+	object := func(members map[string]any) []byte { return encode(t, members) }
+
+	for _, tc := range []struct {
+		name   string
+		object []byte
+		want   error
+	}{
+		{"as written", object(map[string]any{"body": valid.Body, "sig": valid.Sig}), nil},
+		{"a member the app passes over", object(map[string]any{"body": valid.Body, "sig": valid.Sig, "Body": 1}), nil},
+		{"later format, no signature", object(map[string]any{"body": laterFormat}), ErrUnsupported},
+		{"later format, signatures of another kind", object(map[string]any{
+			"body": laterFormat, "sig": map[string]any{"alg": 2}, "cosig": []int{1}, "proof": true,
+		}), ErrUnsupported},
+		{"later protocol, no signature", object(map[string]any{"body": laterProtocol.Body}), ErrMalformed},
+		{"later protocol, signature of another key", object(map[string]any{"body": laterProtocol.Body, "sig": valid.Sig}), ErrUnsupported},
+		{"signature as a number", object(map[string]any{"body": valid.Body, "sig": 1}), ErrMalformed},
+		{"co-signature null", object(map[string]any{"body": valid.Body, "sig": valid.Sig, "cosig": nil}), ErrMalformed},
+		{"co-signature empty", object(map[string]any{"body": valid.Body, "sig": valid.Sig, "cosig": ""}), ErrMalformed},
+		{"body as a list of bytes", object(map[string]any{"body": []int{123}, "sig": valid.Sig}), ErrMalformed},
+		{"body with a line end", object(map[string]any{"body": base64.StdEncoding.EncodeToString(valid.Body) + "\n", "sig": valid.Sig}), ErrMalformed},
+		{"null", []byte("null"), ErrMalformed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chain, err := Restore(h.stored)
+			if err != nil {
+				t.Fatalf("restore: %v", err)
+			}
+			var signed Signed
+			if err := json.Unmarshal(tc.object, &signed); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			if _, err := chain.Append(signed); !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+		})
+	}
+	if json.Unmarshal([]byte(`"text"`), new(Signed)) == nil {
+		t.Fatal("a text is taken for a signed object")
+	}
 }
 
 func TestRestoreRemembersWhatOlderEntriesListed(t *testing.T) {
@@ -458,9 +603,26 @@ func TestRestoreRemembersWhatOlderEntriesListed(t *testing.T) {
 		t.Fatal("restored chain has another newest entry")
 	}
 	next := successor(t, restored, h.a.id)
-	next.Devices = append(next.Devices, h.c.device(next.Seq, "back"))
+	next.Devices = append(next.Devices, h.c.device("back"))
 	if _, err := restored.Append(signEntry(t, next, h.a, nil)); !errors.Is(err, ErrKnownDevice) {
 		t.Fatalf("revoked device after a restore: got %v, want %v", err, ErrKnownDevice)
+	}
+
+	phraseChange := func(phrase keyPair) error {
+		next := successor(t, restored, h.a.id)
+		next.RecoverySigPK, next.RecoveryKEMPK, next.Cosigner = phrase.sigPK, phrase.kemPK, cosignedByRecovery()
+		startEpoch(&next)
+		_, err := restored.Append(signEntry(t, next, h.a, &phrase))
+		return err
+	}
+	if err := phraseChange(newKeyPair(t)); err != nil {
+		t.Fatalf("phrase change: %v", err)
+	}
+	if err := phraseChange(h.phrase); !errors.Is(err, ErrKnownRecovery) {
+		t.Fatalf("replaced phrase after a restore: got %v, want %v", err, ErrKnownRecovery)
+	}
+	if err := phraseChange(h.c); !errors.Is(err, ErrKnownRecovery) {
+		t.Fatalf("keys of a revoked device as a phrase: got %v, want %v", err, ErrKnownRecovery)
 	}
 }
 

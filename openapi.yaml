@@ -42,7 +42,8 @@ info:
     at a time server-wide). A body
     over its cap answers `413 payload_too_large` (the `PayloadTooLarge`
     response, on every body-taking operation and not repeated per operation);
-    malformed JSON, an unknown field, an empty body or data after the first
+    malformed JSON, an unknown field (inside a `SignedObject` it is passed
+    over), an empty body or data after the first
     JSON value answer `400 invalid_json` (the `InvalidJSON` response, listed
     on each body-taking operation); the one exception is
     `POST /managed/accounts/{account_id}/sessions/revoke`, where an empty body
@@ -2415,7 +2416,7 @@ paths:
                 $ref: "#/components/schemas/StateWriteResponse"
         "400":
           description: |
-            `invalid_state_write`: an unknown `operation`, no entry, a malformed `expected_registry_hash`, an absent or negative `expected_generation`, or a new epoch without its blob, recovery package or a delivery per listed device. `invalid_registry_entry`: an entry breaks a rule of the registry (form, keys, signature, order, or a `start_over` that keeps the stored `scope_id`). `invalid_delivery`: a delivery is malformed, wrongly signed, for no listed device, or sent twice. `invalid_recovery_package`: the same for the recovery package. `invalid_blob`: the blob fails `PUT /sync/blob`'s validation, has a `schema_version` under 6, or its envelope is malformed, wrongly signed or counts another generation. `invalid_ciphertext`: ciphertext_base64 is not valid base64. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`).
+            `invalid_state_write`: an unknown `operation`, no entry, a malformed `expected_registry_hash`, an absent or negative `expected_generation`, or a new epoch without its blob, recovery package or a delivery per listed device. `invalid_registry_entry`: an entry breaks a rule of the registry (form, keys, signature, order, or a `start_over` that keeps the stored `scope_id`). `registry_entry_unsupported`: an entry has a `format` or `min_protocol` later than this server reads; keep everything stored on the device and ask for an update of the server, because the entry itself may be right. It is judged before any signature. `invalid_delivery`: a delivery is malformed, wrongly signed, for no listed device, or sent twice. `invalid_recovery_package`: the same for the recovery package. `invalid_blob`: the blob fails `PUT /sync/blob`'s validation, has a `schema_version` under 6, or its envelope is malformed, wrongly signed or counts another generation. `invalid_ciphertext`: ciphertext_base64 is not valid base64. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`).
           content:
             application/json:
               schema:
@@ -2434,7 +2435,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: "`registry_conflict`: `expected_registry_hash` is not the newest stored entry; read the registry again. `stale_generation`: `expected_generation` is not the stored one, or the blob's generation does not advance it. `start_over_required`: a first entry over a protocol 1 backup or package. `registry_full`: the registry holds 512 entries and only a `start_over` goes on. `blob_registry_mismatch`: the blob was made for another scope or epoch, by a device the newest entry does not list, or names a registry entry later than the newest one. `named_entry_missing`: the registry after an `append` would still lack the entry that the account's managed service remembers; send the whole registry, with `start_over` when the stored one has another `scope_id`. Nothing is written."
+          description: "`registry_conflict`: `expected_registry_hash` is not the newest stored entry; read the registry again. `stale_generation`: `expected_generation` is not the stored one, or the blob's generation does not advance it. `start_over_required`: a first entry over a protocol 1 backup or package. `registry_last_places`: the registry has reached its last 64 places (`seq` 448 to 511), where an entry signed by a device must remove a device and add none; say that the list is almost full and offer a removal, an entry signed with the recovery phrase, or a `start_over`. `registry_full`: the registry holds 512 entries and only a `start_over` goes on. `blob_registry_mismatch`: the blob was made for another scope or epoch, by a device the newest entry does not list, or names a registry entry later than the newest one. `named_entry_missing`: the registry after an `append` would still lack the entry that the account's managed service remembers; send the whole registry, with `start_over` when the stored one has another `scope_id`. Nothing is written."
           content:
             application/json:
               schema:
@@ -3473,12 +3474,19 @@ components:
 
     SignedObject:
       type: object
-      description: A signed object of sync protocol 2, as the client that made it signed it.
+      description: |
+        A signed object of sync protocol 2, as the client that made it signed
+        it. In a request the members are found by exactly these names, and any
+        other member is passed over: an entry of a later format can carry its
+        signatures in another way and is still answered with
+        `registry_entry_unsupported`. The names around the object stay strict,
+        so a later request that adds members there gets `invalid_json` from
+        this server, whatever its entries hold.
       properties:
         body:
           type: string
           format: byte
-          description: The exact signed bytes, in base64.
+          description: The exact signed bytes, in standard base64 with padding.
         sig:
           type: string
           description: Ed25519 signature, 128 lowercase hex characters.

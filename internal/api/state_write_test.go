@@ -442,7 +442,7 @@ func TestStateWriteRefusesABrokenRequest(t *testing.T) {
 
 	// An epoch advance with one more device than f.device.
 	advance := f.ledger.Append(f.device, func(next *registry.EntryBody) {
-		next.Devices = append(next.Devices, second.Listed(next.Seq))
+		next.Devices = append(next.Devices, second.Listed())
 		next.Epoch++
 	})
 	good := with(stateChange(f.ledger, f.device, 2, advance), atHead)
@@ -453,6 +453,8 @@ func TestStateWriteRefusesABrokenRequest(t *testing.T) {
 	oversized.Body = bytes.Repeat([]byte{' '}, registry.MaxEntryBytes+1)
 	badSignature := advance
 	badSignature.Sig = strings.Repeat("0", 128)
+	later := upTo(f.ledger, 1).Append(f.device, func(next *registry.EntryBody) { next.MinProtocol = 3; next.Epoch++ })
+	laterFormat := bytes.Replace(advance.Body, []byte(`"format":1`), []byte(`"format":2`), 1)
 
 	for _, tc := range []struct {
 		name   string
@@ -475,6 +477,10 @@ func TestStateWriteRefusesABrokenRequest(t *testing.T) {
 		{"unknown member", map[string]any{"force": true}, 400, "invalid_json"},
 		{"blob that is no base64", map[string]any{"blob": with(blobJSON(6, 2, nil), map[string]any{"ciphertext_base64": "*"})}, 400, "invalid_ciphertext"},
 		{"entry with a bad signature", map[string]any{"entries": signedJSON(badSignature)}, 400, "invalid_registry_entry"},
+		{"entry of a later protocol", map[string]any{"entries": signedJSON(later)}, 400, "registry_entry_unsupported"},
+		{"entry of a later format with other members", map[string]any{"entries": []any{map[string]any{"body": laterFormat, "proof": []int{1}}}}, 400, "registry_entry_unsupported"},
+		{"entry under another letter case", map[string]any{"entries": []any{map[string]any{"Body": advance.Body, "sig": advance.Sig}}}, 400, "invalid_registry_entry"},
+		{"entry that is no object", map[string]any{"entries": []any{1}}, 400, "invalid_json"},
 		{"oversized entry", map[string]any{"entries": signedJSON(oversized)}, 413, "registry_entry_too_large"},
 		{"entry sent twice", map[string]any{"entries": signedJSON(advance, advance)}, 400, "invalid_registry_entry"},
 		{"one delivery twice", map[string]any{"deliveries": signedJSON(deliveries[0], deliveries[0])}, 400, "invalid_delivery"},
@@ -504,22 +510,34 @@ func TestStateWriteRefusesABrokenRequest(t *testing.T) {
 	requireStored(t, f, f.post(t, good, http.StatusOK), 2)
 }
 
-// A full chain has an error key of its own, so that a client can offer the
-// start-over that is the only way on.
+// An almost full chain and a full one have error keys of their own, so that a
+// client can offer what is left: a removal, and then only a start-over.
 func TestAFullChainSaysSo(t *testing.T) {
 	f := newStateFixture(t, serverTestOptions{})
-	for len(f.ledger.Entries) < registry.MaxChainEntries {
-		f.ledger.Append(f.device, func(next *registry.EntryBody) {
-			relabelled := f.device.Listed(0)
-			next.Devices = []registry.Device{relabelled}
-		})
+	fill := func(signer registrytest.Party, length int) {
+		for len(f.ledger.Entries) < length {
+			f.ledger.Append(signer, func(next *registry.EntryBody) { next.Devices = []registry.Device{f.device.Listed()} })
+		}
 	}
+	refuse := func(entry registry.Signed, head string, key string) {
+		t.Helper()
+		f.refuse(t, http.MethodPost, "/sync/state", map[string]any{
+			"operation": "append", "entries": signedJSON(entry), "expected_registry_hash": head, "expected_generation": 1,
+		}, http.StatusConflict, key)
+	}
+	fill(f.device, registry.MaxChainEntries-64)
 	f.post(t, stateChange(f.ledger, f.device, 1, f.ledger.Entries...), http.StatusOK)
 	head := f.ledger.Newest().HashHex()
-	extra := f.ledger.AddDevice(f.device, registrytest.NewDevice())
-	f.refuse(t, http.MethodPost, "/sync/state", map[string]any{
-		"operation": "append", "entries": signedJSON(extra), "expected_registry_hash": head, "expected_generation": 1,
-	}, http.StatusConflict, "registry_full")
+	almostFull := len(f.ledger.Entries)
+	refuse(f.ledger.AddDevice(f.device, registrytest.NewDevice()), head, "registry_last_places")
+
+	f.ledger.Entries = f.ledger.Entries[:almostFull]
+	fill(f.ledger.Phrase, registry.MaxChainEntries)
+	f.post(t, map[string]any{
+		"operation": "append", "entries": signedJSON(f.ledger.Entries[almostFull:]...), "expected_registry_hash": head, "expected_generation": 1,
+	}, http.StatusOK)
+	head = f.ledger.Newest().HashHex()
+	refuse(f.ledger.AddDevice(f.ledger.Phrase, registrytest.NewDevice()), head, "registry_full")
 
 	f.ledger = registrytest.NewLedger(registrytest.NewPhrase(), f.device)
 	requireStored(t, f, f.post(t, startOver(stateChange(f.ledger, f.device, 1, f.ledger.Entries...), head, 1, ownerPassword), http.StatusOK), 1)

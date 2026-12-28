@@ -8,10 +8,12 @@ import (
 	"crypto/pbkdf2"
 	"crypto/sha256"
 	"crypto/sha512"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -60,67 +62,164 @@ func countKinds(vectors []vector) map[string]int {
 	return counts
 }
 
-// The three registry entries of the file form one chain: a first entry, a
-// second device and a phrase change.
-func TestVectorEntriesFormAChain(t *testing.T) {
-	vectors, _ := loadVectors(t)
-	newest := newestVectorEntry(t, vectors)
-	deliveries := 0
+func byID(vectors []vector) map[string]vector {
+	index := map[string]vector{}
 	for _, v := range vectors {
-		if v.text("kind") != "epoch_delivery" {
-			continue
-		}
-		deliveries++
-		if _, err := VerifyDelivery(newest, Signed{Body: []byte(v.text("bodyUtf8")), Sig: v.text("signatureHex")}); err != nil {
-			t.Fatalf("%s: %v", v.text("id"), err)
-		}
+		index[v.text("id")] = v
 	}
-	if deliveries != 3 {
-		t.Fatalf("the file holds %d deliveries, want 3", deliveries)
+	return index
+}
+
+// signed is a vector's entry or delivery as it travels.
+func (v vector) signed() Signed {
+	return Signed{Body: []byte(v.text("bodyUtf8")), Sig: v.text("signatureHex"), Cosig: v.text("cosignatureHex")}
+}
+
+// The file must hold no kind that no test here reads.
+func TestVectorFileHoldsTheKindsReadHere(t *testing.T) {
+	vectors, negative := loadVectors(t)
+	if got, want := countKinds(vectors), (map[string]int{
+		"recovery_keys": 2, "device_keys": 2, "epoch_keys": 1, "device_label": 3, "registry_entry": 4,
+		"registry_late_entry": 4, "epoch_delivery": 3, "backup_envelope": 2,
+	}); !maps.Equal(got, want) {
+		t.Errorf("vectors: got %v, want %v", got, want)
+	}
+	if got, want := countKinds(negative), (map[string]int{
+		"epoch_delivery_open": 15, "epoch_delivery_key": 2, "signature": 7, "sealing_key": 5, "device_label_open": 5,
+		"registry_chain": 47, "signed_body": 59, "signed_object": 5, "backup_envelope": 38,
+	}); !maps.Equal(got, want) {
+		t.Errorf("negative cases: got %v, want %v", got, want)
 	}
 }
 
-// newestVectorEntry checks the file's entries as one chain and returns the last.
-func newestVectorEntry(t *testing.T, vectors []vector) Entry {
+// vectorChain checks the named entries as one chain. The file does not hold the
+// predecessors of a late entry, so the first of those is taken as it is.
+func vectorChain(t *testing.T, vectors []vector, ids ...string) *Chain {
 	t.Helper()
 	chain, err := Restore(nil)
 	if err != nil {
 		t.Fatalf("empty chain: %v", err)
 	}
-	entries := 0
-	for _, v := range vectors {
-		if v.text("kind") != "registry_entry" {
+	index := byID(vectors)
+	for at, id := range ids {
+		v, ok := index[id]
+		if !ok {
+			t.Fatalf("the file holds no %s", id)
+		}
+		if at == 0 && v.text("kind") == "registry_late_entry" {
+			chain = chainFrom(t, v.signed().Body)
+		} else if _, err := chain.Append(v.signed()); err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		if newest, _ := chain.Newest(); newest.HashHex() != v.text("entryHashHex") {
+			t.Fatalf("%s: another entry hash", id)
+		}
+	}
+	return chain
+}
+
+// The entries of each kind form one chain: from the first entry to a removal,
+// and across the start of the last places.
+func TestVectorEntriesFormAChain(t *testing.T) {
+	vectors, _ := loadVectors(t)
+	for _, kind := range []string{"registry_entry", "registry_late_entry"} {
+		var ids []string
+		for _, v := range vectors {
+			if v.text("kind") == kind {
+				ids = append(ids, v.text("id"))
+			}
+		}
+		vectorChain(t, vectors, ids...)
+	}
+}
+
+// ruleErrors gives the app's name of each rule the error of this package.
+var ruleErrors = map[string]error{
+	"scope":          ErrScope,
+	"sequence":       ErrSequence,
+	"genesis":        ErrGenesis,
+	"signer":         ErrSigner,
+	"signature":      ErrSignature,
+	"cosignature":    ErrCosignature,
+	"unusable_key":   ErrUnusableKey,
+	"devices":        ErrDevices,
+	"last_places":    ErrLastPlaces,
+	"known_device":   ErrKnownDevice,
+	"recovery_keys":  ErrRecoveryKeys,
+	"known_recovery": ErrKnownRecovery,
+	"epoch":          ErrEpoch,
+	"epoch_key":      ErrEpochKey,
+	"no_change":      ErrNoChange,
+}
+
+func TestVectorsRefuseEveryBadEntryByTheAppsRule(t *testing.T) {
+	vectors, negative := loadVectors(t)
+	seen := map[string]bool{}
+	for _, n := range negative {
+		if n.text("kind") != "registry_chain" {
 			continue
 		}
-		entries++
-		entry, err := chain.Append(Signed{
-			Body: []byte(v.text("bodyUtf8")), Sig: v.text("signatureHex"), Cosig: v.text("cosignatureHex"),
-		})
+		want, known := ruleErrors[n.text("rule")]
+		if !known {
+			t.Fatalf("%s: unknown rule %q", n.text("id"), n.text("rule"))
+		}
+		seen[n.text("rule")] = true
+		var after []string
+		for _, id := range n["after"].([]any) {
+			after = append(after, id.(string))
+		}
+		if _, err := vectorChain(t, vectors, after...).Append(n.signed()); !errors.Is(err, want) {
+			t.Errorf("%s: got %v, want %v", n.text("id"), err, want)
+		}
+	}
+	if len(seen) != len(ruleErrors) {
+		t.Errorf("the file breaks %d rules, want %d", len(seen), len(ruleErrors))
+	}
+}
+
+func TestVectorsRefuseEveryBadObject(t *testing.T) {
+	_, negative := loadVectors(t)
+	for _, n := range negative {
+		if n.text("kind") != "signed_object" {
+			continue
+		}
+		var signed Signed
+		if err := json.Unmarshal([]byte(n.text("objectUtf8")), &signed); err != nil {
+			t.Fatalf("%s: decode: %v", n.text("id"), err)
+		}
+		if _, err := vectorChain(t, nil).Append(signed); n.text("reason") != "malformed" || !errors.Is(err, ErrMalformed) {
+			t.Errorf("%s: got %v, want %s", n.text("id"), err, n.text("reason"))
+		}
+	}
+}
+
+// A server sees the length of a sealed name and nothing else, so an entry with
+// a name that does not open stays valid.
+func TestVectorLabelsFitAnEntry(t *testing.T) {
+	vectors, negative := loadVectors(t)
+	for _, v := range slices.Concat(vectors, negative) {
+		if kind := v.text("kind"); kind != "device_label" && kind != "device_label_open" {
+			continue
+		}
+		label, err := base64.StdEncoding.DecodeString(v.text("labelCt"))
 		if err != nil {
 			t.Fatalf("%s: %v", v.text("id"), err)
 		}
-		if entry.HashHex() != v.text("entryHashHex") {
-			t.Fatalf("%s: another entry hash", v.text("id"))
+		phrase, device := newKeyPair(t), newKeyPair(t)
+		first := genesisOf(phrase, device)
+		first.Devices[0].LabelCT = label
+		if _, err := vectorChain(t, nil).Append(signEntry(t, first, phrase, nil)); err != nil {
+			t.Errorf("%s: %v", v.text("id"), err)
 		}
 	}
-	if entries != 3 {
-		t.Fatalf("the file holds %d entries, want 3", entries)
-	}
-
-	newest, _ := chain.Newest()
-	return newest
 }
-
-// refusedByTheChainHere name a registry entry above the newest of the file. The
-// file leaves them to a device; this server holds the chain and refuses them.
-var refusedByTheChainHere = []string{"backup-registry-seq-2-to-53", "backup-later-registry-entry"}
 
 // publicCheckRefuses marks the bad envelopes that a reader without a key can
 // refuse. The others need the epoch key, or what a device has verified before,
-// and pass here, refusedByTheChainHere aside.
+// and pass here.
 func TestVectorEnvelopesMeetThePublicCheck(t *testing.T) {
 	vectors, negative := loadVectors(t)
-	newest := newestVectorEntry(t, vectors)
+	newest := vectorKeyEntry(t, vectors)
 	check := func(v vector) error {
 		envelope := v.bytes(t, "envelopeHex")
 		// The server compares the counter with the generation the client declares.
@@ -144,13 +243,6 @@ func TestVectorEnvelopesMeetThePublicCheck(t *testing.T) {
 		if !marked {
 			t.Fatalf("%s: publicCheckRefuses is missing", n.text("id"))
 		}
-		if slices.Contains(refusedByTheChainHere, n.text("id")) {
-			if err := check(n); want || !errors.Is(err, ErrEnvelopeState) {
-				t.Errorf("%s: got %v (marked %t), want ErrEnvelopeState", n.text("id"), err, want)
-			}
-			passed++
-			continue
-		}
 		if want {
 			refused++
 		} else {
@@ -160,16 +252,21 @@ func TestVectorEnvelopesMeetThePublicCheck(t *testing.T) {
 			t.Errorf("%s: got %v, want a refusal: %t", n.text("id"), err, want)
 		}
 	}
-	if good != 2 || refused != 22 || passed != 16 {
-		t.Fatalf("the file holds %d good, %d refused and %d passing envelopes, want 2, 22 and 16", good, refused, passed)
+	if good != 2 || refused != 24 || passed != 14 {
+		t.Fatalf("the file holds %d good, %d refused and %d passing envelopes, want 2, 24 and 14", good, refused, passed)
 	}
+}
+
+// vectorKeyEntry returns the entry that the file's deliveries and envelopes
+// belong to.
+func vectorKeyEntry(t *testing.T, vectors []vector) Entry {
+	t.Helper()
+	newest, _ := vectorChain(t, vectors, "registry-genesis", "registry-device-added", "registry-phrase-changed").Newest()
+	return newest
 }
 
 func TestVectorKeysAndTags(t *testing.T) {
 	vectors, _ := loadVectors(t)
-	if counts := countKinds(vectors); counts["recovery_keys"] != 2 || counts["device_keys"] != 2 || counts["epoch_keys"] != 1 {
-		t.Fatalf("unexpected vectors: %v", counts)
-	}
 	derive := func(secret, salt []byte, info string) []byte {
 		key, err := hkdf.Key(sha256.New, secret, salt, info, 32)
 		if err != nil {
@@ -183,7 +280,8 @@ func TestVectorKeysAndTags(t *testing.T) {
 		case "epoch_keys":
 			secret, scope := v.bytes(t, "epochKeyHex"), v.bytes(t, "scopeIdHex")
 			if !bytes.Equal(derive(secret, scope, v.text("blobInfoUtf8")), v.bytes(t, "blobKeyHex")) ||
-				!bytes.Equal(derive(secret, scope, v.text("deviceLabelInfoUtf8")), v.bytes(t, "deviceLabelKeyHex")) {
+				!bytes.Equal(derive(secret, scope, v.text("deviceLabelInfoUtf8")), v.bytes(t, "deviceLabelKeyHex")) ||
+				!bytes.Equal(derive(secret, scope, string(v.bytes(t, "epochKeyCommitInfoHex"))), v.bytes(t, "epochKeyCommitHex")) {
 				t.Errorf("%s: another subkey", id)
 			}
 			continue
@@ -221,9 +319,6 @@ func TestVectorKeysAndTags(t *testing.T) {
 
 func TestVectorsRefuseEveryBadSignature(t *testing.T) {
 	_, negative := loadVectors(t)
-	if countKinds(negative)["signature"] != 7 {
-		t.Fatalf("unexpected cases: %v", countKinds(negative))
-	}
 	for _, n := range negative {
 		if n.text("kind") != "signature" {
 			continue
@@ -237,11 +332,8 @@ func TestVectorsRefuseEveryBadSignature(t *testing.T) {
 	}
 }
 
-func TestVectorsRefuseEverySealingKeyInASecondSpelling(t *testing.T) {
+func TestVectorsRefuseEveryBadSealingKey(t *testing.T) {
 	_, negative := loadVectors(t)
-	if countKinds(negative)["sealing_key"] != 2 {
-		t.Fatalf("unexpected cases: %v", countKinds(negative))
-	}
 	for _, n := range negative {
 		if n.text("kind") != "sealing_key" {
 			continue
@@ -258,16 +350,12 @@ func TestVectorsRefuseEverySealingKeyInASecondSpelling(t *testing.T) {
 
 func TestVectorsRefuseEveryBadBody(t *testing.T) {
 	vectors, negative := loadVectors(t)
-	if countKinds(negative)["signed_body"] != 39 {
-		t.Fatalf("unexpected cases: %v", countKinds(negative))
-	}
-	byID := map[string]vector{}
-	for _, v := range vectors {
-		byID[v.text("id")] = v
-	}
+	index := byID(vectors)
+	reasons := map[string]error{"malformed": ErrMalformed, "unsupported": ErrUnsupported}
 	parse := func(kind string, body []byte) error {
 		if kind == "registry_entry" {
-			_, err := ParseEntry(body)
+			// No signature fits a changed body; its form alone counts here.
+			_, err := readSigned(Signed{Body: body, Sig: strings.Repeat("0", 2*signatureBytes)})
 			return err
 		}
 		_, err := ParseDelivery(body)
@@ -277,7 +365,11 @@ func TestVectorsRefuseEveryBadBody(t *testing.T) {
 		if n.text("kind") != "signed_body" {
 			continue
 		}
-		against := byID[n.text("against")]
+		want, known := reasons[n.text("reason")]
+		if !known {
+			t.Fatalf("%s: unknown reason %q", n.text("id"), n.text("reason"))
+		}
+		against := index[n.text("against")]
 		original := against.text("bodyUtf8")
 		if !strings.Contains(original, n.text("find")) {
 			t.Fatalf("%s: nothing to replace", n.text("id"))
@@ -286,24 +378,25 @@ func TestVectorsRefuseEveryBadBody(t *testing.T) {
 			t.Fatalf("%s: the unchanged body is refused: %v", n.text("id"), err)
 		}
 		changed := strings.Replace(original, n.text("find"), n.text("replace"), 1)
-		if parse(against.text("kind"), []byte(changed)) == nil {
-			t.Errorf("%s is accepted", n.text("id"))
+		if err := parse(against.text("kind"), []byte(changed)); !errors.Is(err, want) {
+			t.Errorf("%s: got %v, want %v", n.text("id"), err, want)
 		}
 	}
 }
 
 // The server never opens a delivery. These cases show that what it stores is
 // what the app's format says: a standard library reader opens it, and only
-// under the values it was sealed for.
+// under the values it was sealed for. A delivery of a key that the entry does
+// not commit to passes: only who opens it can tell.
 func TestVectorDeliveriesOpenOnlyAsSealed(t *testing.T) {
 	vectors, negative := loadVectors(t)
-	byID := map[string]vector{}
-	for _, v := range vectors {
-		if v.text("kind") != "epoch_delivery" {
+	newest := vectorKeyEntry(t, vectors)
+	for _, v := range slices.Concat(vectors, negative) {
+		wrongKey := v.text("kind") == "epoch_delivery_key"
+		if v.text("kind") != "epoch_delivery" && !wrongKey {
 			continue
 		}
-		byID[v.text("id")] = v
-		delivery, err := ParseDelivery([]byte(v.text("bodyUtf8")))
+		delivery, err := VerifyDelivery(newest, v.signed())
 		if err != nil {
 			t.Fatalf("%s: %v", v.text("id"), err)
 		}
@@ -319,15 +412,22 @@ func TestVectorDeliveriesOpenOnlyAsSealed(t *testing.T) {
 		if err != nil || !bytes.Equal(key, v.bytes(t, "epochKeyHex")) {
 			t.Fatalf("%s: does not open: %v", v.text("id"), err)
 		}
+		commitInfo := binary.BigEndian.AppendUint32([]byte("ovumcy/v2/epoch-key-commit"), delivery.Epoch)
+		commitment, err := hkdf.Key(sha256.New, key, scope, string(commitInfo), commitmentBytes)
+		if err != nil {
+			t.Fatalf("%s: commitment: %v", v.text("id"), err)
+		}
+		if fits := hex.EncodeToString(commitment) == newest.EpochKeyCommit; fits == wrongKey {
+			t.Errorf("%s: the key fits the entry: %t", v.text("id"), fits)
+		}
 	}
 
-	refused := 0
+	index := byID(vectors)
 	for _, n := range negative {
 		if n.text("kind") != "epoch_delivery_open" {
 			continue
 		}
-		refused++
-		v := byID[n.text("against")]
+		v := index[n.text("against")]
 		delivery, err := ParseDelivery([]byte(v.text("bodyUtf8")))
 		if err != nil {
 			t.Fatalf("%s: %v", n.text("id"), err)
@@ -372,9 +472,6 @@ func TestVectorDeliveriesOpenOnlyAsSealed(t *testing.T) {
 		if _, err := openDelivery(seed, info, aad, delivery.Enc, delivery.CT); err == nil {
 			t.Errorf("%s opens", n.text("id"))
 		}
-	}
-	if len(byID) != 3 || refused != 15 {
-		t.Fatalf("the file holds %d deliveries and %d cases, want 3 and 15", len(byID), refused)
 	}
 }
 
