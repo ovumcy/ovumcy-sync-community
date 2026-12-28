@@ -174,6 +174,25 @@ func TestVectorsRefuseEveryBadSignature(t *testing.T) {
 	}
 }
 
+func TestVectorsRefuseEverySealingKeyInASecondSpelling(t *testing.T) {
+	_, negative := loadVectors(t)
+	if countKinds(negative)["sealing_key"] != 2 {
+		t.Fatalf("unexpected cases: %v", countKinds(negative))
+	}
+	for _, n := range negative {
+		if n.text("kind") != "sealing_key" {
+			continue
+		}
+		key := n.bytes(t, "kemPublicKeyHex")
+		if len(key) != sealingKeyBytes {
+			t.Fatalf("%s: %d bytes", n.text("id"), len(key))
+		}
+		if usableSealingKey(key) {
+			t.Errorf("%s is accepted", n.text("id"))
+		}
+	}
+}
+
 func TestVectorsRefuseEveryBadBody(t *testing.T) {
 	vectors, negative := loadVectors(t)
 	if countKinds(negative)["signed_body"] != 39 {
