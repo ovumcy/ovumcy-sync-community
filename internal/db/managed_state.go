@@ -184,18 +184,27 @@ WHERE account_id = ? AND token_hash = ? AND operation = ? AND recovery_key_id = 
 }
 
 // permitOperation names the permission a managed write needs, "" for none. A
-// phrase change up to the outstanding entry needs none: the managed service
-// remembers a state that contains it.
+// write that brings the outstanding entry back needs none for what it holds up
+// to that entry, be it a phrase change or, in a start-over, another scope: the
+// managed service remembers a state that contains it.
 func (w StateWrite) permitOperation(head StateHead) string {
-	if w.StartOver {
+	remembered := int64(-1)
+	switch {
+	case w.returnsExpectedEntry(head):
+		remembered = head.ExpectedEntry.Seq
+	case w.StartOver:
 		return PermitStartOver
 	}
 	for _, entry := range w.Entries {
-		if entry.CosigHex != "" && (head.ExpectedEntry == nil || entry.Seq > head.ExpectedEntry.Seq) {
+		if entry.CosigHex != "" && entry.Seq > remembered {
 			return PermitPhraseChange
 		}
 	}
 	return ""
+}
+
+func (w StateWrite) returnsExpectedEntry(head StateHead) bool {
+	return head.ExpectedEntry != nil && w.contains(*head.ExpectedEntry)
 }
 
 func (w StateWrite) contains(named models.RegistryHead) bool {
@@ -208,14 +217,17 @@ func (w StateWrite) contains(named models.RegistryHead) bool {
 }
 
 // settleExpectedEntry runs before a managed write's rows change: the write
-// answers the outstanding entry (StateWrite.Follows), and a start-over also
-// keeps the names it is about to replace.
-func settleExpectedEntry(ctx context.Context, tx *sql.Tx, write StateWrite) error {
+// answers the outstanding entry (StateWrite.BringsExpectedEntry), and a
+// start-over also keeps the names it is about to replace. An outstanding entry
+// that the new chain contains is not one of them: were it lost once more, a
+// mint would have to miss it.
+func settleExpectedEntry(ctx context.Context, tx *sql.Tx, write StateWrite, head StateHead) error {
 	if write.StartOver {
 		if _, err := tx.ExecContext(ctx, `
 INSERT OR IGNORE INTO replaced_registry_entries (account_id, entry_hash)
 SELECT account_id, entry_hash FROM device_registry_entries WHERE account_id = ?1
-UNION SELECT account_id, entry_hash FROM managed_expected_entries WHERE account_id = ?1`, write.AccountID); err != nil {
+UNION SELECT account_id, entry_hash FROM managed_expected_entries WHERE account_id = ?1 AND NOT ?2`,
+			write.AccountID, write.returnsExpectedEntry(head)); err != nil {
 			return fmt.Errorf("keep replaced registry entries: %w", err)
 		}
 	}

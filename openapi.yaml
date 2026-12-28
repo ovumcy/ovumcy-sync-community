@@ -1175,6 +1175,11 @@ paths:
         after which the registry contains it, or a permitted start-over. The
         service replaces what it remembers with the answer unless
         `named_entry_missing` is true.
+
+        A minted session gives access to the transport only. Neither the mint
+        nor a device that the session attaches (`POST /sync/devices`) adds a
+        device to the signed registry; only a registry entry signed by a
+        listed device or with the recovery phrase does.
       security:
         - managedBridgeAuth: []
       requestBody:
@@ -2356,10 +2361,12 @@ paths:
         `append` adds one or more entries after the newest one, or stores the
         first entries of an account that has nothing stored. A chain the
         server lost is sent again whole in one request. `start_over` replaces
-        everything stored, the protocol 1 package included, with exactly one
-        first entry of a new `scope_id`; its blob may count from 1. A first
-        entry over a protocol 1 backup or package needs `start_over`
-        (`409 start_over_required`).
+        everything stored, the protocol 1 package included, with a whole
+        chain of another `scope_id`: a first entry, and after it any entries
+        that already follow it (a server restored to a copy from before a
+        start-over gets the later chain back this way). Its blob may count
+        from 1. A first entry over a protocol 1 backup or package needs
+        `start_over` (`409 start_over_required`).
 
         When the newest entry opens a new epoch (a first entry does), the
         request must carry the blob, the recovery package and one delivery for
@@ -2378,8 +2385,11 @@ paths:
         passwords draw on the account's step-up budget.
 
         A managed account has no password here: the same two changes need a
-        `permission` from its managed service instead. A phrase change up to
-        the entry that the service remembers and this server lost needs none.
+        `permission` from its managed service instead. When this server lost
+        the entry that the service remembers, a request whose entries contain
+        it needs none for what it brings up to that entry: neither for a
+        phrase change nor for the `start_over` itself. A phrase change after
+        that entry needs a `phrase_change` permission, in a `start_over` too.
         Until the service issues permissions
         (`state_permissions` on `POST /managed/session`), every state write of
         the account is refused with `403 managed_account_step_up`.
@@ -2400,7 +2410,7 @@ paths:
                 $ref: "#/components/schemas/StateWriteResponse"
         "400":
           description: |
-            `invalid_state_write`: an unknown `operation`, no entry, more than one entry in a `start_over`, a malformed `expected_registry_hash`, an absent or negative `expected_generation`, or a new epoch without its blob, recovery package or a delivery per listed device. `invalid_registry_entry`: an entry breaks a rule of the registry (form, keys, signature, order, or a `start_over` that keeps the stored `scope_id`). `invalid_delivery`: a delivery is malformed, wrongly signed, for no listed device, or sent twice. `invalid_recovery_package`: the same for the recovery package. `invalid_blob`: the blob fails `PUT /sync/blob`'s validation, has a `schema_version` under 6, or its envelope is malformed, wrongly signed or counts another generation. `invalid_ciphertext`: ciphertext_base64 is not valid base64. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`).
+            `invalid_state_write`: an unknown `operation`, no entry, a malformed `expected_registry_hash`, an absent or negative `expected_generation`, or a new epoch without its blob, recovery package or a delivery per listed device. `invalid_registry_entry`: an entry breaks a rule of the registry (form, keys, signature, order, or a `start_over` that keeps the stored `scope_id`). `invalid_delivery`: a delivery is malformed, wrongly signed, for no listed device, or sent twice. `invalid_recovery_package`: the same for the recovery package. `invalid_blob`: the blob fails `PUT /sync/blob`'s validation, has a `schema_version` under 6, or its envelope is malformed, wrongly signed or counts another generation. `invalid_ciphertext`: ciphertext_base64 is not valid base64. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`).
           content:
             application/json:
               schema:
@@ -2419,7 +2429,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: "`registry_conflict`: `expected_registry_hash` is not the newest stored entry; read the registry again. `stale_generation`: `expected_generation` is not the stored one, or the blob's generation does not advance it. `start_over_required`: a first entry over a protocol 1 backup or package. `registry_full`: the registry holds 512 entries and only a `start_over` goes on. `blob_registry_mismatch`: the blob was made for another scope or epoch, by a device the newest entry does not list, or names a registry entry later than the newest one. `named_entry_missing`: the registry after an `append` would still lack the entry that the account's managed service remembers; send the whole registry. Nothing is written."
+          description: "`registry_conflict`: `expected_registry_hash` is not the newest stored entry; read the registry again. `stale_generation`: `expected_generation` is not the stored one, or the blob's generation does not advance it. `start_over_required`: a first entry over a protocol 1 backup or package. `registry_full`: the registry holds 512 entries and only a `start_over` goes on. `blob_registry_mismatch`: the blob was made for another scope or epoch, by a device the newest entry does not list, or names a registry entry later than the newest one. `named_entry_missing`: the registry after an `append` would still lack the entry that the account's managed service remembers; send the whole registry, with `start_over` when the stored one has another `scope_id`. Nothing is written."
           content:
             application/json:
               schema:
@@ -3088,7 +3098,7 @@ components:
             - type: "null"
         named_entry_missing:
           type: boolean
-          description: True while the stored registry lacks an entry that a mint named and no permitted start-over replaced.
+          description: True while the stored registry lacks an entry that a mint named and no start-over replaced.
       required: [account_id, session_token, session_expires_at, recovery_key_id, newest_entry, named_entry_missing]
       additionalProperties: false
 
@@ -3482,7 +3492,7 @@ components:
         entries:
           type: array
           minItems: 1
-          description: The new registry entries, oldest first; exactly one for `start_over`.
+          description: The new registry entries, oldest first; for `start_over` a whole chain from its first entry.
           items:
             $ref: "#/components/schemas/SignedObject"
         deliveries:

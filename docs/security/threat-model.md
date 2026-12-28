@@ -115,7 +115,8 @@ sealed to a listed device or to the phrase.
   signed device registry, overwrite it. With a registry, a blob is stored only when its envelope is
   signed by a listed device, so the token alone no longer overwrites the backup, and replacing the
   registry takes the password (and TOTP code), or on a managed account a one-time permission from
-  the managed service. On an account that has stored nothing yet, a holder
+  the managed service (none is needed to bring back, signed by a listed device, the registry that
+  service remembers and this server lost). On an account that has stored nothing yet, a holder
   can store a registry of their own; the owner replaces it with a start-over (SECURITY.md).
 
 ### Other account holder (IDOR)

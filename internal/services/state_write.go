@@ -83,7 +83,6 @@ func (input StateWriteInput) checkShape() error {
 	switch {
 	case input.Operation != StateAppend && input.Operation != StateStartOver,
 		len(input.Entries) == 0,
-		input.Operation == StateStartOver && len(input.Entries) != 1,
 		input.ExpectedRegistryHashHex != nil && !checksumPattern.MatchString(*input.ExpectedRegistryHashHex),
 		input.ExpectedGeneration == nil || *input.ExpectedGeneration < 0:
 		return ErrInvalidStateWrite
@@ -102,7 +101,9 @@ func (input StateWriteInput) checkShape() error {
 //
 // A managed account has no password. It spends a permission from the bridge for
 // the same two changes, in the write's own transaction, so a refused write
-// spends none (ErrStatePermissionRequired). Until ovumcy-managed says that it
+// spends none (ErrStatePermissionRequired). What brings back an entry that
+// ovumcy-managed remembers and this server lost needs none, up to that entry,
+// whichever operation carries it. Until ovumcy-managed says that it
 // issues permissions the account is refused every write (ErrManagedStepUp): a
 // registry that a stolen session stored there would shut its owner out for
 // good.
@@ -232,7 +233,8 @@ func (s *SyncService) judgeStateWrite(ctx context.Context, accountID string, inp
 }
 
 // chainToExtend returns the chain the entries follow: an empty one for a first
-// entry and for a start-over, which must also work over a damaged chain.
+// entry and for a start-over, which brings a whole chain of its own and must
+// also work over a damaged one.
 func (s *SyncService) chainToExtend(ctx context.Context, write db.StateWrite) (*registry.Chain, error) {
 	if write.StartOver || write.ExpectedRegistryHashHex == "" {
 		return registry.Restore(nil)

@@ -100,10 +100,11 @@ func (w StateWrite) Follows(head StateHead) error {
 	return nil
 }
 
-// BringsExpectedEntry reports ErrNamedEntryMissing for a write after which the
-// chain would still lack the entry the managed service remembers.
+// BringsExpectedEntry reports ErrNamedEntryMissing for an append after which the
+// chain would still lack the entry the managed service remembers. A start-over
+// without that entry is a matter of permission (permitOperation).
 func (w StateWrite) BringsExpectedEntry(head StateHead) error {
-	if head.ExpectedEntry == nil || w.StartOver || w.contains(*head.ExpectedEntry) {
+	if head.ExpectedEntry == nil || w.StartOver || w.returnsExpectedEntry(head) {
 		return nil
 	}
 	return ErrNamedEntryMissing
@@ -202,7 +203,7 @@ func (s *Store) admitStateWrite(ctx context.Context, tx *sql.Tx, write StateWrit
 	if err := s.permitManagedWrite(ctx, tx, write, head, guard.PermissionHash); err != nil {
 		return err
 	}
-	return settleExpectedEntry(ctx, tx, write)
+	return settleExpectedEntry(ctx, tx, write, head)
 }
 
 // deleteSyncState clears the account's registry state, its blob and its
