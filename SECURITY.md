@@ -294,12 +294,13 @@ snapshot.
   password.** When this server lacks the entry that `ovumcy-managed` remembers, a
   phone listed in the registry that contains it may put that registry back,
   also in place of an older one from before a start-over. The remembered entry
-  decides, not this server: if the database is lost after a start-over that
-  `ovumcy-managed` has not heard of yet, the registry it still remembers is the
-  replaced one, and a phone the owner left out by starting over could bring it
-  back. Accepted: the service hears of a start-over at the account's next
-  session mint, and the alternative locks owners out of a restored server until
-  they re-authenticate. A self-hosted account always needs its password for this.
+  decides, not this server: when the database is lost or restored and
+  `ovumcy-managed` has not heard of a removal or start-over yet, the entry it
+  remembers is an earlier one, and a phone the owner has since removed could
+  bring that registry back. Accepted: the service hears of every change at the
+  account's next session mint, and the alternative locks owners out of a
+  restored server until they re-authenticate. A self-hosted account always
+  needs its password to replace one registry with another.
 - **One account can hold the single slot for a whole registry sent again.** A
   `POST /sync/state` over 4 MiB beside its blob, or of undeclared size, takes a
   server-wide slot of its own for as long as its body takes to arrive, at most

@@ -42,8 +42,8 @@ type ManagedMint struct {
 }
 
 // requireStoredEntrySQL keeps the named entry as outstanding unless the chain
-// contains it or a permitted start-over replaced it. A later mint's name
-// replaces an earlier one's; a name already answered leaves the row alone.
+// contains it or a start-over replaced it. A later mint's name replaces an
+// earlier one's; a name already answered leaves the row alone.
 const requireStoredEntrySQL = `
 INSERT INTO managed_expected_entries (account_id, seq, entry_hash, named_as_of)
 SELECT ?1, ?2, ?3, ?4

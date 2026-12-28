@@ -224,6 +224,19 @@ func TestAPhraseChangeAfterTheNamedEntryComesBackWithAPermission(t *testing.T) {
 	requireRecoveryKeyID(t, f, f.ledger.Phrase)
 }
 
+// A database from before the account's registry holds a protocol 1 backup, over
+// which only a start-over can put the remembered chain.
+func TestTheNamedChainComesBackOverAProtocolOneBackup(t *testing.T) {
+	f := newManagedStateFixture(t, serverTestOptions{})
+	performJSONRequest(t, f.handler, http.MethodPut, "/sync/blob",
+		with(blobJSON(5, 40, []byte("protocol 1 backup")), map[string]any{"expected_generation": 0}), f.owner.SessionToken, http.StatusOK)
+	f.ledger.AddDevice(f.device, registrytest.NewDevice())
+	f.named(t, f.ledger.Newest())
+	change := stateChange(f.ledger, f.device, 1, f.ledger.Entries...)
+	f.refuse(t, http.MethodPost, "/sync/state", with(change, map[string]any{"expected_generation": 40}), http.StatusConflict, "start_over_required")
+	requireStored(t, f, f.post(t, startOver(change, nil, 40, ""), http.StatusOK), 1)
+}
+
 // The server replaced a chain, then lost everything, the record of the
 // replacement included, and the bridge still names the replaced chain. The
 // chain that took its place comes back whole with a permission, and the name is
