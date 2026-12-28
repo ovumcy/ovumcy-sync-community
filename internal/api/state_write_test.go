@@ -11,6 +11,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -508,6 +510,89 @@ func TestStateWriteRefusesABrokenRequest(t *testing.T) {
 		startOver(stateChange(same, f.device, 2, same.Entries...), head, 1, ownerPassword), http.StatusBadRequest, "invalid_registry_entry")
 
 	requireStored(t, f, f.post(t, good, http.StatusOK), 2)
+}
+
+// The list lengths are judged before an object is built, so also with empty
+// objects; a request at both limits passes.
+func TestAStateWriteHoldsAWholeChainAndADeliveryPerDevice(t *testing.T) {
+	f := newStateFixture(t, serverTestOptions{maxBlobBytes: 1 << 20})
+	for len(f.ledger.Entries) < registry.MaxChainEntries-1 {
+		f.ledger.Append(f.ledger.Phrase, func(*registry.EntryBody) {})
+	}
+	devices := []registry.Device{f.device.Listed()}
+	for len(devices) < maxStateDeliveries {
+		devices = append(devices, registrytest.NewDevice().Listed())
+	}
+	f.ledger.Append(f.ledger.Phrase, func(next *registry.EntryBody) { next.Devices, next.Epoch = devices, next.Epoch+1 })
+	full := stateChange(f.ledger, f.device, 1, f.ledger.Entries...)
+
+	empty := func(count int) []any { return slices.Repeat([]any{map[string]any{}}, count) }
+	for name, change := range map[string]map[string]any{
+		"an entry too many":    {"entries": empty(registry.MaxChainEntries + 1)},
+		"a delivery too many":  {"deliveries": empty(maxStateDeliveries + 1)},
+		"a whole chain and on": {"entries": append(signedJSON(f.ledger.Entries...), map[string]any{})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f.refuse(t, http.MethodPost, "/sync/state", with(full, change), http.StatusBadRequest, "invalid_state_write")
+		})
+	}
+	// At the limits the objects themselves are judged.
+	f.refuse(t, http.MethodPost, "/sync/state",
+		with(full, map[string]any{"entries": empty(registry.MaxChainEntries)}), http.StatusBadRequest, "invalid_registry_entry")
+	f.refuse(t, http.MethodPost, "/sync/state",
+		with(full, map[string]any{"deliveries": empty(maxStateDeliveries)}), http.StatusBadRequest, "invalid_delivery")
+
+	page := f.post(t, full, http.StatusOK)
+	var written stateWriteResponse
+	decodeResponse(t, page.Body.Bytes(), &written)
+	if written.Newest.Seq != registry.MaxChainEntries-1 {
+		t.Fatalf("newest seq %d after a whole chain", written.Newest.Seq)
+	}
+}
+
+// What a list past its limit takes must not grow with the list.
+func TestObjectsPastTheLimitAreNotBuilt(t *testing.T) {
+	const objects = 200_000
+	array := []byte("[" + strings.Repeat("{},", objects-1) + "{}]")
+	for name, list := range map[string]signedList{
+		"entries": newStateWriteRequest().Entries, "deliveries": newStateWriteRequest().Deliveries,
+	} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		if err := list.UnmarshalJSON(array); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		runtime.ReadMemStats(&after)
+		if !list.tooMany || list.objects != nil {
+			t.Fatalf("%s: %d objects built, too many = %t", name, len(list.objects), list.tooMany)
+		}
+		if took := after.TotalAlloc - before.TotalAlloc; took > objects {
+			t.Fatalf("%s: %d empty objects took %d bytes", name, objects, took)
+		}
+	}
+}
+
+func TestArrayIsLonger(t *testing.T) {
+	for value, want := range map[string]bool{
+		`null`:                     false,
+		`[]`:                       false,
+		`[ {} , {} ]`:              false,
+		`[{},{},{}]`:               true,
+		`[1,2,3]`:                  true,
+		`[[1,2,3],{"a":1,"b":2}]`:  false,
+		`["a,b,c]","\",\",\\"]`:    false,
+		`["\\",{"}":"]"},"[{"]`:    true,
+		`{"a":1,"b":2,"c":3}`:      false,
+		`"[1,2,3]"`:                false,
+		`[{"a":[1,2,{"b":[]}]},1]`: false,
+	} {
+		if !json.Valid([]byte(value)) {
+			t.Fatalf("%s is no JSON", value)
+		}
+		if got := arrayIsLonger([]byte(value), 2); got != want {
+			t.Errorf("%s longer than 2 = %t, want %t", value, got, want)
+		}
+	}
 }
 
 // An almost full chain and a full one have error keys of their own, so that a
