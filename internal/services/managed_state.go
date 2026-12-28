@@ -40,8 +40,9 @@ type ManagedMintInput struct {
 	// phrase fingerprint; a first package stored through the session must carry
 	// it.
 	ExpectedFingerprint *string
-	// StatePermissions says that the caller issues state permissions. It opens
-	// the account's protocol 2 writes for good.
+	// StatePermissions says that the caller issues state permissions, which
+	// opens the account's protocol 2 writes. Without it they close again unless
+	// the account has a registry.
 	StatePermissions bool
 	// ExpectedEntry is the newest registry entry the caller remembers.
 	ExpectedEntry *models.RegistryHead

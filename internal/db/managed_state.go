@@ -31,8 +31,8 @@ type ManagedMint struct {
 	MaxSessions int
 	// AuthorizedAt nil skips the revoke check; the bridge always sets it.
 	AuthorizedAt *time.Time
-	// StateWrites opens the account's protocol 2 writes for good: the caller
-	// issues state permissions.
+	// StateWrites says that the caller issues state permissions, which opens
+	// the account's protocol 2 writes (recordStateWritesSQL).
 	StateWrites bool
 	// ExpectedEntry is the newest entry the managed service remembers.
 	ExpectedEntry *models.RegistryHead
@@ -52,14 +52,23 @@ ON CONFLICT(account_id) DO UPDATE SET
   named_as_of = excluded.named_as_of
 WHERE excluded.named_as_of >= managed_expected_entries.named_as_of`
 
+// recordStateWritesSQL lets the latest mint decide whether the account may write
+// protocol 2 state: a managed service that went back to a build without
+// permissions must not leave a new registry its owner could not start over
+// from. An account that has a registry, one named as lost included, stays open,
+// or its devices could store no backup at all.
+const recordStateWritesSQL = `
+UPDATE accounts SET bridge_state_writes = ?2 OR (bridge_state_writes AND (
+  EXISTS (SELECT 1 FROM device_registry_entries WHERE account_id = ?1)
+  OR EXISTS (SELECT 1 FROM managed_expected_entries WHERE account_id = ?1)))
+WHERE id = ?1`
+
 // applyManagedMint records what the mint says about the account's registry and
 // reads what the account holds, inside the mint's transaction.
 func applyManagedMint(ctx context.Context, tx *sql.Tx, mint ManagedMint) (models.ManagedState, error) {
 	accountID := mint.Session.AccountID
-	if mint.StateWrites {
-		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET bridge_state_writes = 1 WHERE id = ?`, accountID); err != nil {
-			return models.ManagedState{}, fmt.Errorf("open managed state writes: %w", err)
-		}
+	if _, err := tx.ExecContext(ctx, recordStateWritesSQL, accountID, mint.StateWrites); err != nil {
+		return models.ManagedState{}, fmt.Errorf("record managed state writes: %w", err)
 	}
 	if mint.ExpectedEntry != nil {
 		if _, err := tx.ExecContext(ctx, requireStoredEntrySQL,

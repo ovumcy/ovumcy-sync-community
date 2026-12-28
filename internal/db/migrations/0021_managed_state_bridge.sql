@@ -1,9 +1,10 @@
 -- What the managed bridge says about a managed account's signed registry
 -- (migration 0020). All three tables stay empty for self-hosted accounts.
 --
--- bridge_state_writes is set by a mint whose caller can issue the permissions
--- below and never cleared. Until then the account's POST /sync/state stays
--- closed: its owner would have no way to start over.
+-- bridge_state_writes says that the managed service issues the permissions
+-- below. While it is 0 the account's POST /sync/state stays closed: its owner
+-- would have no way to start over. The latest mint decides, except that an
+-- account with a registry keeps it.
 ALTER TABLE accounts ADD COLUMN bridge_state_writes INTEGER NOT NULL DEFAULT 0;
 
 -- The newest registry entry the managed service remembers while the stored
