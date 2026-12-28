@@ -541,17 +541,31 @@ func TestUsableSigningKey(t *testing.T) {
 
 func TestUsableSealingKey(t *testing.T) {
 	usable := newKeyPair(t).kemPK
-	if !usableSealingKey(usable) {
-		t.Fatal("a generated key is refused")
+	for range 25 {
+		if !usableSealingKey(newKeyPair(t).kemPK) {
+			t.Fatal("a generated key is refused")
+		}
 	}
 	withCurvePart := func(point []byte) []byte { return append(slices.Clone(usable[:mlkemKeyBytes]), point...) }
 	one := make([]byte, 32)
 	one[0] = 1
+	// The base point u = 9 and its other spellings: 9 + 2^255 and p + 9.
+	nine := make([]byte, 32)
+	nine[0] = 9
+	if !usableSealingKey(withCurvePart(nine)) {
+		t.Fatal("the base point is refused")
+	}
+	nineTopBit := slices.Clone(nine)
+	nineTopBit[31] = 0x80
+	nineOverPrime := bytes.Repeat([]byte{0xff}, 32)
+	nineOverPrime[0], nineOverPrime[31] = 0xf6, 0x7f
 	outsideModulus := slices.Clone(usable)
 	outsideModulus[0], outsideModulus[1] = 0xff, outsideModulus[1]|0x0f
 	for name, key := range map[string][]byte{
 		"x25519 zero":                    withCurvePart(make([]byte, 32)),
 		"x25519 order 1":                 withCurvePart(one),
+		"x25519 top bit set":             withCurvePart(nineTopBit),
+		"x25519 not below the prime":     withCurvePart(nineOverPrime),
 		"ml-kem coefficient over q":      outsideModulus,
 		"a valid key with one byte less": usable[:len(usable)-1],
 	} {
