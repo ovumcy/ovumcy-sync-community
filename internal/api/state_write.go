@@ -26,19 +26,23 @@ const (
 
 // signedList is a JSON array of at most limit signed objects. The array is
 // counted before any object is built: an empty object takes 3 bytes of the
-// request and many times that in memory. tooMany is a field and no decode
-// error, which would reach the client as invalid_json.
+// request and many times that in memory. encoding/json calls UnmarshalJSON for
+// every repeat of a member, so a second list counts as too many as well.
+// tooMany is a field and no decode error, which would reach the client as
+// invalid_json.
 type signedList struct {
 	limit   int
+	read    bool
 	objects []services.SignedObject
 	tooMany bool
 }
 
 func (l *signedList) UnmarshalJSON(data []byte) error {
-	l.objects, l.tooMany = nil, arrayIsLonger(data, l.limit)
-	if l.tooMany {
+	if l.read || arrayIsLonger(data, l.limit) {
+		l.objects, l.tooMany = nil, true
 		return nil
 	}
+	l.read = true
 	return json.Unmarshal(data, &l.objects)
 }
 

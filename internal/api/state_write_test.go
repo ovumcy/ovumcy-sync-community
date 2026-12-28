@@ -572,6 +572,21 @@ func TestObjectsPastTheLimitAreNotBuilt(t *testing.T) {
 	}
 }
 
+// A repeated member would start the count again, in any letter case.
+func TestAListSentTwiceIsRefused(t *testing.T) {
+	f := newStateFixture(t, serverTestOptions{})
+	valid, err := json.Marshal(stateChange(f.ledger, f.device, 1, f.ledger.Entries...))
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	for _, repeated := range []string{`"entries":[]`, `"Entries":[{}]`, `"deliveries":[]`, `"DELIVERIES":null`} {
+		body := json.RawMessage("{" + repeated + "," + string(valid[1:]))
+		response := performJSONRequest(t, f.handler, http.MethodPost, "/sync/state", body, f.owner.SessionToken, http.StatusBadRequest)
+		expectErrorKey(t, response.Body.Bytes(), "invalid_state_write")
+	}
+	performJSONRequest(t, f.handler, http.MethodPost, "/sync/state", json.RawMessage(valid), f.owner.SessionToken, http.StatusOK)
+}
+
 func TestArrayIsLonger(t *testing.T) {
 	for value, want := range map[string]bool{
 		`null`:                     false,
