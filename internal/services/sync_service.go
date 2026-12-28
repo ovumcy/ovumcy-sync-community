@@ -129,7 +129,7 @@ func (s *SyncService) Capabilities() models.CapabilityDocument {
 		AtomicRekey:        true,
 		BlobCreateIfAbsent: true,
 		LoginDeviceID:      true,
-		ProtocolVersions:   []int{1},
+		ProtocolVersions:   []int{1, 2},
 		Features:           []string{},
 	}
 }
@@ -149,6 +149,8 @@ func (s *SyncService) CapabilitiesForAccount(account models.Account) models.Capa
 			AtomicRekey:        true,
 			BlobCreateIfAbsent: true,
 			LoginDeviceID:      true,
+			// Without a password a managed account can neither change its
+			// phrase nor start over, so protocol 2 is not complete for it.
 			ProtocolVersions:   []int{1},
 			Features:           []string{},
 		}
@@ -275,7 +277,10 @@ func (s *SyncService) RemoveDevice(ctx context.Context, accountID string, stepUp
 
 // PutBlob stores the account's ciphertext while the caller's session still
 // exists: a session revoked while the body was in flight writes nothing
-// (ErrUnauthorized).
+// (ErrUnauthorized). On an account whose devices sign a registry the blob must
+// be a v5 envelope of the newest entry's scope and epoch, signed by a device
+// listed there (blobRegistryHash), and is stored only while that entry is still
+// the newest.
 func (s *SyncService) PutBlob(
 	ctx context.Context,
 	accountID string,
@@ -289,6 +294,10 @@ func (s *SyncService) PutBlob(
 	if err != nil {
 		return models.EncryptedBlob{}, err
 	}
+	registryHash, err := s.blobRegistryHash(ctx, blob)
+	if err != nil {
+		return models.EncryptedBlob{}, err
+	}
 
 	// Atomic CAS in the repository: the WHERE excluded.generation >
 	// encrypted_blobs.generation guard rejects concurrent writers that
@@ -297,9 +306,11 @@ func (s *SyncService) PutBlob(
 	// generation above ceiling (pre-upgrade) is replaced by any valid write,
 	// or advanced by exactly one under a matching expected generation; an
 	// expected generation of 0 inserts only while no blob is stored.
-	stored, err := s.store.UpsertEncryptedBlobExpecting(ctx, sessionTokenHash, ceiling, blob, input.ExpectedGeneration)
+	stored, err := s.store.UpsertEncryptedBlobAtRegistry(ctx, sessionTokenHash, registryHash, ceiling, blob, input.ExpectedGeneration)
 	if err != nil {
 		switch {
+		case errors.Is(err, db.ErrRegistryConflict):
+			return models.EncryptedBlob{}, ErrRegistryConflict
 		case errors.Is(err, db.ErrStaleGeneration):
 			return models.EncryptedBlob{}, ErrStaleGeneration
 		case errors.Is(err, db.ErrGenerationOutOfRange):
@@ -462,6 +473,8 @@ func (s *SyncService) putFirstManagedRecoveryKeyPackage(
 // the stored row if so. Such a re-put needs no step-up: it writes nothing and
 // discloses nothing GET /sync/recovery-key does not, and clients send it with
 // every upload. The transport answers it before charging the step-up bucket.
+// On an account whose devices sign a registry it answers
+// ErrProtocol2Required: no protocol 1 package is stored or accepted there.
 func (s *SyncService) UnchangedRecoveryKeyPackage(
 	ctx context.Context,
 	accountID string,
@@ -514,6 +527,11 @@ func (s *SyncService) matchStoredRecoveryKeyPackage(
 	ctx context.Context,
 	candidate models.RecoveryKeyPackage,
 ) (models.RecoveryKeyPackage, bool, error) {
+	if listed, err := s.store.HasRegistry(ctx, candidate.AccountID); err != nil {
+		return models.RecoveryKeyPackage{}, false, err
+	} else if listed {
+		return models.RecoveryKeyPackage{}, false, ErrProtocol2Required
+	}
 	existing, err := s.store.GetRecoveryKeyPackage(ctx, candidate.AccountID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {

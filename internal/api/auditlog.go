@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/logging"
+	"github.com/ovumcy/ovumcy-sync-community/internal/models"
 	"github.com/ovumcy/ovumcy-sync-community/internal/security"
 	"github.com/ovumcy/ovumcy-sync-community/internal/services"
 )
@@ -74,6 +75,7 @@ var auditRouteEvents = map[string]string{
 	"POST /managed/accounts/{account_id}/sessions/revoke": "session_revoke",
 	"PUT /managed/accounts/{account_id}/recovery-key":     "managed_recovery_key",
 	"POST /managed/accounts/{account_id}/premium":         "managed_premium",
+	"POST /sync/state":                                    "state_write",
 }
 
 // auditState is what one request's handlers and gates add to its entry.
@@ -90,6 +92,11 @@ type auditState struct {
 	// sessionState: "idle" or "expired" when a sign-out ended a session that
 	// was already dead.
 	sessionState string
+	// operation says which state write the request asked for.
+	operation string
+	// sessionsEnded are the sessions and device rows this request ended
+	// without naming them; each is an entry of its own.
+	sessionsEnded []models.SessionsEnded
 }
 
 // auditWriter records the status and the error key of a response. It is the
@@ -189,6 +196,12 @@ func noteAuditGateRefused(writer http.ResponseWriter, gate string) {
 func noteAuditSessionState(writer http.ResponseWriter, state string) {
 	if audit := auditOf(writer); audit != nil {
 		audit.state.sessionState = state
+	}
+}
+
+func noteAuditOperation(writer http.ResponseWriter, operation string) {
+	if audit := auditOf(writer); audit != nil {
+		audit.state.operation = operation
 	}
 }
 
@@ -295,6 +308,7 @@ func (s *Server) logSecurityEvent(audit *auditWriter, request *http.Request) {
 	}
 	pattern := request.Pattern
 	key := audit.errorKey()
+	s.logSessionsEnded(audit, request)
 
 	event, result, ok := auditEvent(pattern, status, key, audit.state.gate)
 	if !ok {
@@ -322,6 +336,9 @@ func (s *Server) logSecurityEvent(audit *auditWriter, request *http.Request) {
 	if audit.state.sessionState != "" {
 		attrs = append(attrs, slog.String("session_state", audit.state.sessionState))
 	}
+	if audit.state.operation != "" {
+		attrs = append(attrs, slog.String("operation", audit.state.operation))
+	}
 	if s.logClientIP {
 		// The same value the rate limiter keys on: the socket peer, or the
 		// forwarded client behind a trusted proxy, an IPv6 address as its /64.
@@ -346,6 +363,26 @@ func (s *Server) logSecurityEvent(audit *auditWriter, request *http.Request) {
 		level = slog.LevelError
 	}
 	s.logger.LogAttrs(request.Context(), level, "security_event", attrs...)
+}
+
+// logSessionsEnded writes one entry for each device row or session the request
+// ended without naming it: the owner sees a signed-out phone, and only this
+// entry says why. The reasons are the constants beside models.SessionsEnded.
+func (s *Server) logSessionsEnded(audit *auditWriter, request *http.Request) {
+	for _, ended := range audit.state.sessionsEnded {
+		attrs := []slog.Attr{
+			slog.String("event", "sessions_ended"),
+			slog.String("route", routeKey(request.Pattern)),
+			slog.String("result", auditResultSuccess),
+			slog.String("reason", ended.Reason),
+			slog.String("account_id", ended.AccountID),
+			slog.Int("sessions", ended.Sessions),
+		}
+		if s.logClientIP {
+			attrs = append(attrs, slog.String("client_ip", s.clientIPForRateLimit(request)))
+		}
+		s.logger.LogAttrs(request.Context(), slog.LevelInfo, "security_event", attrs...)
+	}
 }
 
 // routeKey is the registered route pattern, or a fixed word for a request that

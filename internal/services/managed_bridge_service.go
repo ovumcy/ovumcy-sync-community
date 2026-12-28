@@ -285,7 +285,8 @@ func (s *ManagedBridgeService) RevokeManagedAccountSessionsAsOf(
 // already equals the new one.
 //
 // Neither precondition, or both, is ErrInvalidRecoveryPackage, answered before
-// any store call.
+// any store call. An account whose devices sign a registry takes no protocol 1
+// package: ErrProtocol2Required.
 func (s *ManagedBridgeService) ReplaceManagedRecoveryKeyPackage(
 	ctx context.Context,
 	accountID string,
@@ -340,6 +341,8 @@ func (s *ManagedBridgeService) ReplaceManagedRecoveryKeyPackage(
 		return ErrManagedAccountNotFound
 	case errors.Is(err, db.ErrRecoveryKeyConflict):
 		return ErrRecoveryKeyConflict
+	case errors.Is(err, db.ErrRegistryExists):
+		return ErrProtocol2Required
 	}
 	return err
 }

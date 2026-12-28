@@ -95,8 +95,8 @@ type CapabilityDocument struct {
 	// device_id; older servers answer 400 invalid_json to it.
 	LoginDeviceID bool `json:"login_device_id"`
 	// ProtocolVersions lists the sync protocols this server carries in full.
-	// 2 joins it with the route that writes the signed device registry; the
-	// read routes alone are not protocol 2.
+	// 2 is the signed device registry with POST /sync/state; a managed account
+	// is told 1 alone while it cannot change its phrase or start over.
 	ProtocolVersions []int `json:"protocol_versions"`
 	// Features names optional parts of a listed protocol; never null.
 	Features []string `json:"features"`

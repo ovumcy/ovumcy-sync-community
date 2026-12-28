@@ -1124,7 +1124,9 @@ const trimAccountSessionsSQL = `DELETE FROM sessions WHERE rowid IN (
 	ORDER BY (julianday(expires_at) > julianday(?4)
 	          AND (?5 <= 0 OR julianday(last_seen_at) + ?5 / 86400.0 > julianday(?4))) DESC,
 	         julianday(created_at) DESC, rowid DESC
-	LIMIT -1 OFFSET ?3)`
+	LIMIT -1 OFFSET ?3)
+RETURNING julianday(expires_at) > julianday(?4)
+          AND (?5 <= 0 OR julianday(last_seen_at) + ?5 / 86400.0 > julianday(?4))`
 
 // mintCappedSession runs insert (which inserts the session row or reports
 // ErrNotFound) and revokes the account's oldest sessions past maxSessions in
@@ -1156,11 +1158,15 @@ func (s *Store) mintCappedSession(
 	if err := touchAccountActivity(ctx, tx, session.AccountID, session.CreatedAt); err != nil {
 		return err // codecov:ignore -- the update targets the accounts row the insert just referenced in the same transaction; failing it after a successful insert needs a fake driver, the same deviation as the trim below.
 	}
-	if _, err := tx.ExecContext(ctx, trimAccountSessionsSQL, session.AccountID, session.ID, maxSessions-1, session.CreatedAt.UTC().Format(time.RFC3339Nano), s.sessionIdleTTL.Seconds()); err != nil {
+	ended, err := deleteSessions(ctx, tx, trimAccountSessionsSQL, session.AccountID, session.ID, maxSessions-1, session.CreatedAt.UTC().Format(time.RFC3339Nano), s.sessionIdleTTL.Seconds())
+	if err != nil {
 		return fmt.Errorf("trim account sessions: %w", err) // codecov:ignore -- the trim deletes from the table the insert just wrote in the same transaction; failing it after a successful insert needs a fake driver, the same deviation as the COMMIT branch below.
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit %s: %w", op, err) // codecov:ignore -- COMMIT on a transaction whose statements all succeeded needs a fake driver, the same deviation documented for DeleteManagedAccount's COMMIT branch in fault_injection_test.go.
+	}
+	if ended > 0 {
+		noteSessionsEnded(ctx, models.SessionsEnded{AccountID: session.AccountID, Reason: models.SessionsEndedByCap, Sessions: ended})
 	}
 	return nil
 }
@@ -2222,6 +2228,9 @@ func (s *Store) ReplaceManagedRecoveryKeyPackageExpecting(
 	if err != nil {
 		return fmt.Errorf("find managed account for recovery key: %w", err)
 	}
+	if err := requireNoRegistry(ctx, tx, recoveryKeyPackage.AccountID); err != nil {
+		return err
+	}
 	if err := replaceRecoveryKeyPackageAtFingerprint(ctx, tx, recoveryKeyPackage, expected); err != nil {
 		return err
 	}
@@ -2256,6 +2265,9 @@ func (s *Store) InsertManagedRecoveryKeyPackageIfAbsent(ctx context.Context, rec
 	}
 	if err != nil {
 		return fmt.Errorf("find managed account for recovery key: %w", err)
+	}
+	if err := requireNoRegistry(ctx, tx, recoveryKeyPackage.AccountID); err != nil {
+		return err
 	}
 
 	args := recoveryKeyPackageArgs(recoveryKeyPackage)
@@ -2396,23 +2408,28 @@ const surplusDeviceRowsSQL = `SELECT json_group_array(id) FROM (
 // sign their own registry. There a device row only ties sessions to a device,
 // so a full table must not stop a phone that recovers with the phrase. The
 // sessions bound to a dropped row go with it: without the row the owner could
-// no longer see that device or end its sessions.
-func dropSurplusDevices(ctx context.Context, tx *sql.Tx, accountID, newDeviceID string, maxDevices int) error {
+// no longer see that device or end its sessions. It reports whether it dropped
+// a row and how many live sessions ended with it.
+func dropSurplusDevices(ctx context.Context, tx *sql.Tx, window liveWindow, accountID, newDeviceID string, maxDevices int) (dropped bool, ended int, err error) {
 	var surplus string
 	if err := tx.QueryRowContext(ctx, surplusDeviceRowsSQL, accountID, newDeviceID, maxDevices).Scan(&surplus); err != nil {
-		return fmt.Errorf("select surplus devices: %w", err)
+		return false, 0, fmt.Errorf("select surplus devices: %w", err)
 	}
 	if surplus == "[]" {
-		return nil
+		return false, 0, nil
 	}
-	if _, err := tx.ExecContext(
+	ended, err = deleteSessions(
 		ctx,
+		tx,
 		`DELETE FROM sessions WHERE account_id = ?1 AND device_id IN (
-	SELECT device_id FROM devices WHERE account_id = ?1 AND rowid IN (SELECT value FROM json_each(?2)))`,
+	SELECT device_id FROM devices WHERE account_id = ?1 AND rowid IN (SELECT value FROM json_each(?2)))`+endedSessionWasLiveSQL,
 		accountID,
 		surplus,
-	); err != nil {
-		return fmt.Errorf("delete surplus device sessions: %w", err)
+		window.now.UTC().Format(time.RFC3339Nano),
+		window.idle.Seconds(),
+	)
+	if err != nil {
+		return false, 0, fmt.Errorf("delete surplus device sessions: %w", err)
 	}
 	if _, err := tx.ExecContext(
 		ctx,
@@ -2420,9 +2437,9 @@ func dropSurplusDevices(ctx context.Context, tx *sql.Tx, accountID, newDeviceID 
 		accountID,
 		surplus,
 	); err != nil {
-		return fmt.Errorf("delete surplus devices: %w", err)
+		return false, 0, fmt.Errorf("delete surplus devices: %w", err)
 	}
-	return nil
+	return true, ended, nil
 }
 
 type execer interface {
@@ -2563,7 +2580,8 @@ RETURNING device_id`,
 		return models.Device{}, ErrSessionDeviceBound
 	}
 
-	if err := dropSurplusDevices(ctx, tx, device.AccountID, device.DeviceID, maxDevices); err != nil {
+	dropped, ended, err := dropSurplusDevices(ctx, tx, s.liveWindow(), device.AccountID, device.DeviceID, maxDevices)
+	if err != nil {
 		return models.Device{}, err
 	}
 	attached, err := upsertDevice(ctx, tx, device, maxDevices)
@@ -2573,6 +2591,9 @@ RETURNING device_id`,
 
 	if err := tx.Commit(); err != nil {
 		return models.Device{}, fmt.Errorf("commit attach device: %w", err) // codecov:ignore -- on this store's single-connection sqlite (WAL, busy_timeout) a COMMIT whose statements all succeeded has no deterministically injectable in-process failure; needs a fake driver, the same deviation documented for DeleteManagedAccount's commit branch.
+	}
+	if dropped {
+		noteSessionsEnded(ctx, models.SessionsEnded{AccountID: device.AccountID, Reason: models.SessionsEndedByDeviceRoom, Sessions: ended})
 	}
 	return attached, nil
 }
@@ -2633,12 +2654,17 @@ func (s *Store) DeleteDevice(
 		return ErrNotFound
 	}
 
-	if _, err := tx.ExecContext(
+	window := s.liveWindow()
+	ended, err := deleteSessions(
 		ctx,
-		`DELETE FROM sessions WHERE account_id = ? AND device_id = ?`,
+		tx,
+		`DELETE FROM sessions WHERE account_id = ?1 AND device_id = ?2`+endedSessionWasLiveSQL,
 		accountID,
 		deviceID,
-	); err != nil {
+		window.now.UTC().Format(time.RFC3339Nano),
+		window.idle.Seconds(),
+	)
+	if err != nil {
 		return fmt.Errorf("delete device sessions: %w", err)
 	}
 
@@ -2646,6 +2672,7 @@ func (s *Store) DeleteDevice(
 		return fmt.Errorf("commit delete device: %w", err) // codecov:ignore -- on this store's sqlite a COMMIT whose statements all succeeded has no deterministically injectable in-process failure; needs a fake driver, the same deviation documented for DeleteManagedAccount's commit branch.
 	}
 
+	noteSessionsEnded(ctx, models.SessionsEnded{AccountID: accountID, Reason: models.SessionsEndedByRemoval, Sessions: ended})
 	return nil
 }
 
@@ -2699,9 +2726,28 @@ func (s *Store) UpsertEncryptedBlob(
 // generation above generationCeiling is the exact-successor arm of
 // advanceEncryptedBlobAboveCeiling. No stored row, a different stored
 // generation, or no advance all return ErrStaleGeneration and change nothing.
+// It writes only while the account has no signed device registry
+// (ErrRegistryConflict): there a blob is stored through
+// UpsertEncryptedBlobAtRegistry.
 func (s *Store) UpsertEncryptedBlobExpecting(
 	ctx context.Context,
 	sessionTokenHash string,
+	generationCeiling int64,
+	blob models.EncryptedBlob,
+	expectedGeneration *int64,
+) (models.EncryptedBlob, error) {
+	return s.UpsertEncryptedBlobAtRegistry(ctx, sessionTokenHash, "", generationCeiling, blob, expectedGeneration)
+}
+
+// UpsertEncryptedBlobAtRegistry is UpsertEncryptedBlobExpecting for a blob
+// whose author was checked against the registry entry registryHashHex (empty
+// for an account without a registry). When another entry is the newest by the
+// time of the write, a device removed meanwhile included, it stores nothing:
+// ErrRegistryConflict.
+func (s *Store) UpsertEncryptedBlobAtRegistry(
+	ctx context.Context,
+	sessionTokenHash string,
+	registryHashHex string,
 	generationCeiling int64,
 	blob models.EncryptedBlob,
 	expectedGeneration *int64,
@@ -2716,6 +2762,13 @@ func (s *Store) UpsertEncryptedBlobExpecting(
 
 	if err := requireLiveSession(ctx, tx, s.liveWindow(), blob.AccountID, sessionTokenHash); err != nil {
 		return models.EncryptedBlob{}, err
+	}
+	newest, err := newestRegistryHash(ctx, tx, blob.AccountID)
+	if err != nil {
+		return models.EncryptedBlob{}, err
+	}
+	if newest != registryHashHex {
+		return models.EncryptedBlob{}, ErrRegistryConflict
 	}
 	if err := writeEncryptedBlob(ctx, tx, generationCeiling, blob, expectedGeneration); err != nil {
 		return models.EncryptedBlob{}, err

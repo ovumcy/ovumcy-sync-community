@@ -186,6 +186,9 @@ func (s *Store) UpsertRecoveryKeyPackageForSession(
 	if err := requireStepUpState(ctx, tx, s.liveWindow(), recoveryKeyPackage.AccountID, verifiedHash, verifiedTOTPEnabled, sessionTokenHash); err != nil {
 		return models.RecoveryKeyPackage{}, err
 	}
+	if err := requireNoRegistry(ctx, tx, recoveryKeyPackage.AccountID); err != nil {
+		return models.RecoveryKeyPackage{}, err
+	}
 	stored, err := upsertRecoveryKeyPackage(ctx, tx, recoveryKeyPackage)
 	if err != nil {
 		return models.RecoveryKeyPackage{}, err
@@ -217,6 +220,9 @@ func (s *Store) InsertRecoveryKeyPackageForSession(
 	}()
 
 	if err := requireLiveSession(ctx, tx, s.liveWindow(), recoveryKeyPackage.AccountID, sessionTokenHash); err != nil {
+		return models.RecoveryKeyPackage{}, err
+	}
+	if err := requireNoRegistry(ctx, tx, recoveryKeyPackage.AccountID); err != nil {
 		return models.RecoveryKeyPackage{}, err
 	}
 	stored, inserted, err := insertFirstRecoveryKeyPackageForSession(ctx, tx, recoveryKeyPackage, sessionTokenHash)
