@@ -36,17 +36,14 @@ func usableSealingKey(key []byte) bool {
 	if _, err := mlkem.NewEncapsulationKey768(key[:mlkemKeyBytes]); err != nil {
 		return false
 	}
-	point, err := ecdh.X25519().NewPublicKey(key[mlkemKeyBytes:])
-	if err != nil {
-		return false
-	}
 	// The exchange fails exactly for a point of low order, whatever the scalar;
 	// this one is a constant and protects nothing.
-	probe, err := ecdh.X25519().NewPrivateKey(bytes.Repeat([]byte{1}, 32))
-	if err != nil {
-		return false
+	probe, probeErr := ecdh.X25519().NewPrivateKey(bytes.Repeat([]byte{1}, 32))
+	point, pointErr := ecdh.X25519().NewPublicKey(key[mlkemKeyBytes:])
+	if probeErr != nil || pointErr != nil {
+		return false // codecov:ignore -- X25519 takes every 32-byte string, and both are 32 bytes long here.
 	}
-	_, err = probe.ECDH(point)
+	_, err := probe.ECDH(point)
 	return err == nil
 }
 
@@ -64,8 +61,5 @@ func verifySignature(keyHex, label string, digest [sha256.Size]byte, sigHex stri
 	}
 	key, keyErr := hex.DecodeString(keyHex)
 	sig, sigErr := hex.DecodeString(sigHex)
-	if keyErr != nil || sigErr != nil {
-		return false
-	}
-	return ed25519.Verify(key, append([]byte(label), digest[:]...), sig)
+	return keyErr == nil && sigErr == nil && ed25519.Verify(key, append([]byte(label), digest[:]...), sig)
 }

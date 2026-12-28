@@ -406,6 +406,23 @@ func TestEntryPastTheSizeLimitIsRefused(t *testing.T) {
 	}
 }
 
+// These bodies encode back to themselves, so only the field checks refuse them.
+func TestParseEntryRefusesListsNoWriterEmits(t *testing.T) {
+	h := newHousehold(t)
+	for name, edit := range map[string]func(next *EntryBody){
+		"devices null":          func(n *EntryBody) { n.Devices = nil },
+		"revoked null":          func(n *EntryBody) { n.Revoked = nil },
+		"revoked id too short":  func(n *EntryBody) { n.Revoked[0] = n.Revoked[0][:30] },
+		"revoked id upper case": func(n *EntryBody) { n.Revoked[0] = strings.Repeat("AB", idBytes) },
+	} {
+		next := successor(t, h.chain, h.a.id)
+		edit(&next)
+		if _, err := ParseEntry(encode(t, next)); !errors.Is(err, ErrMalformed) {
+			t.Errorf("%s: got %v, want %v", name, err, ErrMalformed)
+		}
+	}
+}
+
 func TestSignatureTextIsStrict(t *testing.T) {
 	h := newHousehold(t)
 	next := successor(t, h.chain, h.a.id)

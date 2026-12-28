@@ -14,17 +14,19 @@ import (
 var ErrRegistryConflict = errors.New("registry_conflict")
 
 // listRegistryEntriesSQL reads the newest entry's name and the entries from a
-// seq in one statement, so a start-over cannot land between the two. Past the
-// newest entry it gives one row whose entry columns are NULL; without a
-// registry it gives none.
+// seq in one statement, so a start-over cannot land between the two. The start
+// is held at the newest entry: a seq past it still gives that one row, for its
+// name; without a registry there is none. The rows come in index order, so a
+// reader that stops early never loads the rest of the chain.
 const listRegistryEntriesSQL = `
-SELECT n.seq, n.entry_hash, e.seq, e.epoch, e.entry_hash, e.body, e.sig, e.cosig
-FROM (
-  SELECT seq, entry_hash FROM device_registry_entries
-  WHERE account_id = ?1 ORDER BY seq DESC LIMIT 1
-) AS n
-LEFT JOIN device_registry_entries AS e ON e.account_id = ?1 AND e.seq >= ?2
-ORDER BY e.seq`
+SELECT
+  (SELECT MAX(seq) FROM device_registry_entries WHERE account_id = ?1),
+  (SELECT entry_hash FROM device_registry_entries WHERE account_id = ?1 ORDER BY seq DESC LIMIT 1),
+  seq, epoch, entry_hash, body, sig, cosig
+FROM device_registry_entries
+WHERE account_id = ?1
+  AND seq >= MIN(?2, (SELECT MAX(seq) FROM device_registry_entries WHERE account_id = ?1))
+ORDER BY seq`
 
 // ListRegistryEntries returns the account's registry entries from fromSeq in
 // order. It stops before the entry that would take the bodies past maxBytes,
@@ -40,28 +42,19 @@ func (s *Store) ListRegistryEntries(ctx context.Context, accountID string, fromS
 	total := 0
 	for rows.Next() {
 		var newest models.RegistryHead
-		var seq, epoch sql.NullInt64
-		var hash, sig, cosig sql.NullString
-		var body []byte
-		if err := rows.Scan(&newest.Seq, &newest.EntryHashHex, &seq, &epoch, &hash, &body, &sig, &cosig); err != nil {
+		var entry models.RegistryEntry
+		var cosig sql.NullString
+		if err := rows.Scan(&newest.Seq, &newest.EntryHashHex,
+			&entry.Seq, &entry.Epoch, &entry.EntryHashHex, &entry.Body, &entry.SigHex, &cosig); err != nil {
 			return models.RegistryPage{}, fmt.Errorf("scan registry entry: %w", err)
 		}
 		page.Newest = &newest
-		if !seq.Valid {
+		total += len(entry.Body)
+		if entry.Seq < fromSeq || total > maxBytes && len(page.Entries) > 0 {
 			break
 		}
-		total += len(body)
-		if total > maxBytes && len(page.Entries) > 0 {
-			break
-		}
-		page.Entries = append(page.Entries, models.RegistryEntry{
-			Seq:          seq.Int64,
-			Epoch:        epoch.Int64,
-			EntryHashHex: hash.String,
-			Body:         body,
-			SigHex:       sig.String,
-			CosigHex:     cosig.String,
-		})
+		entry.CosigHex = cosig.String
+		page.Entries = append(page.Entries, entry)
 	}
 	if err := rows.Err(); err != nil {
 		return models.RegistryPage{}, fmt.Errorf("registry entries rows: %w", err) // codecov:ignore -- a mid-iteration step failure needs a fake driver, the same deviation documented for ListDevicesForAccount's rows.Err() branch.
