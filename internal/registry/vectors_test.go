@@ -62,6 +62,25 @@ func countKinds(vectors []vector) map[string]int {
 // second device and a phrase change.
 func TestVectorEntriesFormAChain(t *testing.T) {
 	vectors, _ := loadVectors(t)
+	newest := newestVectorEntry(t, vectors)
+	deliveries := 0
+	for _, v := range vectors {
+		if v.text("kind") != "epoch_delivery" {
+			continue
+		}
+		deliveries++
+		if _, err := VerifyDelivery(newest, Signed{Body: []byte(v.text("bodyUtf8")), Sig: v.text("signatureHex")}); err != nil {
+			t.Fatalf("%s: %v", v.text("id"), err)
+		}
+	}
+	if deliveries != 3 {
+		t.Fatalf("the file holds %d deliveries, want 3", deliveries)
+	}
+}
+
+// newestVectorEntry checks the file's entries as one chain and returns the last.
+func newestVectorEntry(t *testing.T, vectors []vector) Entry {
+	t.Helper()
 	chain, err := Restore(nil)
 	if err != nil {
 		t.Fatalf("empty chain: %v", err)
@@ -87,18 +106,49 @@ func TestVectorEntriesFormAChain(t *testing.T) {
 	}
 
 	newest, _ := chain.Newest()
-	deliveries := 0
+	return newest
+}
+
+// publicCheckRefuses marks the bad envelopes that a reader without a key can
+// refuse. The others need the epoch key, or what a device has verified before,
+// and pass here.
+func TestVectorEnvelopesMeetThePublicCheck(t *testing.T) {
+	vectors, negative := loadVectors(t)
+	newest := newestVectorEntry(t, vectors)
+	check := func(v vector) error {
+		envelope := v.bytes(t, "envelopeHex")
+		// The server compares the counter with the generation the client declares.
+		return VerifyEnvelope(newest, envelope, int64(binary.BigEndian.Uint64(envelope[counterOffset:])))
+	}
+	good, refused, passed := 0, 0, 0
 	for _, v := range vectors {
-		if v.text("kind") != "epoch_delivery" {
+		if v.text("kind") != "backup_envelope" {
 			continue
 		}
-		deliveries++
-		if _, err := VerifyDelivery(newest, Signed{Body: []byte(v.text("bodyUtf8")), Sig: v.text("signatureHex")}); err != nil {
-			t.Fatalf("%s: %v", v.text("id"), err)
+		good++
+		if err := check(v); err != nil {
+			t.Errorf("%s: %v", v.text("id"), err)
 		}
 	}
-	if deliveries != 3 {
-		t.Fatalf("the file holds %d deliveries, want 3", deliveries)
+	for _, n := range negative {
+		if n.text("kind") != "backup_envelope" {
+			continue
+		}
+		want, marked := n["publicCheckRefuses"].(bool)
+		if !marked {
+			t.Fatalf("%s: publicCheckRefuses is missing", n.text("id"))
+		}
+		if want {
+			refused++
+		} else {
+			passed++
+		}
+		if err := check(n); (err != nil) != want {
+			t.Errorf("%s: got %v, want a refusal: %t", n.text("id"), err, want)
+		}
+	}
+	if good != 2 || refused != 22 || passed != 16 {
+		t.Fatalf("the file holds %d good, %d refused and %d passing envelopes, want 2, 22 and 16", good, refused, passed)
 	}
 }
 
