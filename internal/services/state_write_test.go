@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/db"
+	"github.com/ovumcy/ovumcy-sync-community/internal/models"
 	"github.com/ovumcy/ovumcy-sync-community/internal/registry"
 	"github.com/ovumcy/ovumcy-sync-community/internal/registry/registrytest"
 )
@@ -28,7 +29,7 @@ func TestRekeyOfAListedAccountNeedsProtocolTwo(t *testing.T) {
 	ctx := context.Background()
 	device := registrytest.NewDevice()
 	ledger := registrytest.NewLedger(registrytest.NewPhrase(), device)
-	if _, _, err := syncService.WriteState(ctx, registered.AccountID, ownerStepUp(registered), genesisInput(ledger, device)); err != nil {
+	if _, _, err := syncService.WriteState(ctx, models.Account{ID: registered.AccountID}, ownerStepUp(registered), genesisInput(ledger, device)); err != nil {
 		t.Fatalf("write state: %v", err)
 	}
 	for _, keep := range []bool{false, true} {
@@ -64,7 +65,7 @@ func TestStateWriteWithoutItsSessionStoresNothing(t *testing.T) {
 	ctx := context.Background()
 	device := registrytest.NewDevice()
 	ledger := registrytest.NewLedger(registrytest.NewPhrase(), device)
-	if _, _, err := syncService.WriteState(ctx, registered.AccountID, StepUp{SessionTokenHash: "gone"}, genesisInput(ledger, device)); !errors.Is(err, ErrUnauthorized) {
+	if _, _, err := syncService.WriteState(ctx, models.Account{ID: registered.AccountID}, StepUp{SessionTokenHash: "gone"}, genesisInput(ledger, device)); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("got %v, want ErrUnauthorized", err)
 	}
 	if listed, err := syncService.store.HasRegistry(ctx, registered.AccountID); err != nil || listed {

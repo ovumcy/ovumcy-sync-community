@@ -135,7 +135,7 @@ func (s *Server) handlePostState(
 			return
 		}
 	}
-	newest, generation, err := s.sync.WriteState(request.Context(), account.ID, stepUp, input)
+	newest, generation, err := s.sync.WriteState(request.Context(), account, stepUp, input)
 	if checksPassword {
 		s.settleStepUpAttempt(stepUpSlot, err)
 	}

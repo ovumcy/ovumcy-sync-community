@@ -2280,7 +2280,8 @@ paths:
         the objects, and on a TOTP-enrolled account a current `code`, checked
         after them, so a refused request leaves the code usable. Wrong
         passwords draw on the account's step-up budget. A managed account has
-        no password and is refused both with `403 managed_account_step_up`.
+        no password to start over with, so every state write of it is refused
+        with `403 managed_account_step_up`.
       security:
         - sessionBearerAuth: []
       requestBody:
@@ -2311,7 +2312,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "403":
-          description: "`managed_account_step_up`: a managed account asked for a `start_over` or a phrase change. `sync_disabled`: see `SyncDisabled`."
+          description: "`managed_account_step_up`: the session belongs to a managed account. `sync_disabled`: see `SyncDisabled`."
           content:
             application/json:
               schema:

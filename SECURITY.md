@@ -277,10 +277,17 @@ snapshot.
   /sync/state` with the password (and the TOTP code when enrolled), which
   replaces the planted registry whole. Accepted: a password at first setup would
   ask every owner for it to protect an empty account. A managed account has no
-  password, so it cannot start over: a planted registry stays until the managed
-  service purges the account, and `protocol_versions` does not offer it `2`.
-  Pinned by `TestStartOverReplacesWhateverIsStored`
+  password to start over with, so it can store no registry at all (`403
+  managed_account_step_up`). Pinned by `TestStartOverReplacesWhateverIsStored`
+  and `TestManagedAccountsStoreNoRegistry`
   ([internal/api/state_write_test.go](internal/api/state_write_test.go)).
+- **One account can hold the single slot for a whole registry sent again.** A
+  `POST /sync/state` over 4 MiB beside its blob, or of undeclared size, takes a
+  server-wide slot of its own for as long as its body takes to arrive, at most
+  `HTTP_READ_TIMEOUT`. An account that keeps sending such requests can make
+  others wait with theirs (`503 blob_transfer_busy`). Accepted: a second slot
+  would add its memory to every deployment, and ordinary writes, sent with
+  their size, do not need it.
 - **`managed:` login namespace.** Public registration cannot claim the
   `managed:` prefix, while bridge-provisioned logins use it by design behind
   the `MANAGED_BRIDGE_TOKEN` gate.
@@ -537,9 +544,9 @@ them and verifies every entry itself.
 | A state write lands whole or not at all: a fault at any step leaves the old registry, sealed keys, packages and blob byte for byte as they were, and of two writes on one baseline exactly one commits while the other answers 409 `registry_conflict` | `TestAFaultAtAnyStepOfAStateWriteChangesNothing`, `TestWriteStateRefusalsChangeNothing`, `TestConcurrentStateWritesCommitOnce` in [internal/db/state_write_test.go](internal/db/state_write_test.go); `TestTwoStateWritesAtOnceStoreOne` in [internal/api/state_write_test.go](internal/api/state_write_test.go) |
 | On an account with a registry a session token alone cannot overwrite the backup, replace the recovery package or change the registry: every entry, sealed key and blob needs a listed device's signature, and a start-over needs the password | `TestAStolenSessionCannotChangeAListedAccount` in [internal/api/state_write_test.go](internal/api/state_write_test.go); `TestVerifyEnvelopeHoldsABlobToTheNewestEntry` in [internal/registry/envelope_test.go](internal/registry/envelope_test.go) |
 | A session token alone cannot place a first registry over a protocol 1 backup or package (409 `start_over_required`) | `TestAStolenSessionCannotPlantAFirstEntryOverAProtocolOneBackup` in [internal/api/state_write_test.go](internal/api/state_write_test.go); `TestAFirstEntryOverProtocolOneStateNeedsAStartOver` in [internal/db/state_write_test.go](internal/db/state_write_test.go) |
-| A phrase change, also one inside a registry sent again, and a start-over take the current password and, when enrolled, a TOTP code; wrong passwords draw on the account's step-up budget, a request refused for its objects spends no code, and a managed account is refused both | `TestAWholeChainIsSentAgainInOneRequest`, `TestPhraseChangeTakesPasswordAndCode`, `TestStartOverPasswordsAreMetered`, `TestManagedAccountsAppendButDoNotStartOver` in [internal/api/state_write_test.go](internal/api/state_write_test.go) |
+| A phrase change, also one inside a registry sent again, and a start-over take the current password and, when enrolled, a TOTP code; wrong passwords draw on the account's step-up budget, a request refused for its objects spends no code | `TestAWholeChainIsSentAgainInOneRequest`, `TestPhraseChangeTakesPasswordAndCode`, `TestStartOverPasswordsAreMetered` in [internal/api/state_write_test.go](internal/api/state_write_test.go) |
 | A start-over replaces whatever is stored, a damaged or planted registry included, and only the state the client named | `TestStartOverReplacesWhateverIsStored` in [internal/api/state_write_test.go](internal/api/state_write_test.go) |
-| Once an account has a registry, every protocol 1 write (`PUT /sync/recovery-key`, `PUT /sync/rekey`, the bridge's recovery-key route, a `PUT /sync/blob` with a schema version under 6) answers 409 `protocol_2_required`, checked again in the writing transaction | `TestProtocolOneWritersRefuseAnAccountWithARegistry`, `TestManagedPackageWritersRefuseAnAccountWithARegistry` in [internal/db/state_write_test.go](internal/db/state_write_test.go); `TestAStolenSessionCannotChangeAListedAccount`, `TestManagedAccountsAppendButDoNotStartOver` in [internal/api/state_write_test.go](internal/api/state_write_test.go) |
+| Once an account has a registry, every protocol 1 write (`PUT /sync/recovery-key`, `PUT /sync/rekey`, the bridge's recovery-key route, a `PUT /sync/blob` with a schema version under 6) answers 409 `protocol_2_required`, checked again in the writing transaction | `TestProtocolOneWritersRefuseAnAccountWithARegistry`, `TestManagedPackageWritersRefuseAnAccountWithARegistry` in [internal/db/state_write_test.go](internal/db/state_write_test.go); `TestAStolenSessionCannotChangeAListedAccount`, `TestManagedAccountsStoreNoRegistry` in [internal/api/state_write_test.go](internal/api/state_write_test.go) |
 | A state write holds a blob transfer slot, and one large enough for a whole registry also the single slot for such requests; otherwise it answers `503 blob_transfer_busy` and keeps nothing | `TestStateWritesHoldTransferSlots` in [internal/api/state_write_test.go](internal/api/state_write_test.go) |
 | Sessions ended by a device that made room, by a device's removal or by the session cap are logged with the reason, and never with a device id, label, login or token | `TestSessionsEndedOnTheSideAreLogged` in [internal/api/state_write_test.go](internal/api/state_write_test.go); `TestMakingRoomForADeviceIsNoted`, `TestRemovingADeviceIsNoted`, `TestTheSessionCapIsNotedOnlyForLiveSessions` in [internal/db/sessions_ended_test.go](internal/db/sessions_ended_test.go) |
 | `protocol_versions` is `[1, 2]` for a self-hosted account and `[1]` for a managed one, which has no password to change its phrase or start over with | `TestCapabilitiesListTheProtocolsAnAccountCanUseInFull` in [internal/api/device_registry_test.go](internal/api/device_registry_test.go) |

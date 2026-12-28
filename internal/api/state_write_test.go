@@ -545,10 +545,11 @@ func TestTwoStateWritesAtOnceStoreOne(t *testing.T) {
 	requireStored(t, f, responses[winner], 2)
 }
 
-// A managed account has no password, so its phrase stays and nothing starts
-// over; what a device signs is stored as for any account.
-func TestManagedAccountsAppendButDoNotStartOver(t *testing.T) {
-	handler := newTestServerWithOptions(t, serverTestOptions{authRateLimitCount: 1000})
+// A managed account has no password to start over with, so a registry that a
+// stolen session stored there would shut its owner out: it can store none.
+func TestManagedAccountsStoreNoRegistry(t *testing.T) {
+	store, dbPath := newFileBackedTestStore(t)
+	handler := newTestServerWithOptions(t, serverTestOptions{store: store, authRateLimitCount: 1000})
 	const accountID = "managedacct0038"
 	session := performJSONRequest(t, handler, http.MethodPost, "/managed/session",
 		map[string]string{"account_id": accountID, "authorized_at": authorizedNow()}, "test-managed-bridge-token", http.StatusOK)
@@ -556,12 +557,12 @@ func TestManagedAccountsAppendButDoNotStartOver(t *testing.T) {
 	decodeResponse(t, session.Body.Bytes(), &minted)
 	device := registrytest.NewDevice()
 	f := &stateFixture{handler: handler, owner: minted, device: device, ledger: registrytest.NewLedger(registrytest.NewPhrase(), device)}
-	f.setUp(t)
+	first := stateChange(f.ledger, device, 1, f.ledger.Entries...)
+	f.refuse(t, http.MethodPost, "/sync/state", first, http.StatusForbidden, "managed_account_step_up")
+	f.refuse(t, http.MethodPost, "/sync/state", startOver(first, nil, 0, "any"), http.StatusForbidden, "managed_account_step_up")
 
-	fresh := registrytest.NewLedger(registrytest.NewPhrase(), device)
-	f.refuse(t, http.MethodPost, "/sync/state",
-		startOver(stateChange(fresh, device, 1, fresh.Entries...), f.ledger.Newest().HashHex(), 1, "any"), http.StatusForbidden, "managed_account_step_up")
-
+	// Were one stored, the bridge would not write a protocol 1 package beside it.
+	seedRegistry(t, dbPath, minted.AccountID, []byte("stored"))
 	body := recoveryKeyBody(strings.Repeat("d", 16), nil)
 	body["expect_absent"] = true
 	response := performJSONRequest(t, handler, http.MethodPut, "/managed/accounts/"+accountID+"/recovery-key", body, "test-managed-bridge-token", http.StatusConflict)

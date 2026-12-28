@@ -93,27 +93,33 @@ func (input StateWriteInput) checkShape() error {
 //
 // A write that needs a step-up (NeedsStepUp) checks the password before it
 // judges the objects and the code after, so a refused write spends no code
-// step. A managed account has no password: ErrManagedStepUp.
+// step.
+//
+// A managed account is refused every write (ErrManagedStepUp): it has no
+// password to start over with, so a registry that a stolen session stored on it
+// would shut its owner out for good.
 func (s *SyncService) WriteState(
 	ctx context.Context,
-	accountID string,
+	account models.Account,
 	stepUp StepUp,
 	input StateWriteInput,
 ) (models.RegistryHead, int64, error) {
+	if account.Mode == "managed" {
+		return models.RegistryHead{}, 0, ErrManagedStepUp
+	}
 	if err := input.checkShape(); err != nil {
 		return models.RegistryHead{}, 0, err
 	}
 	guard := db.StateGuard{SessionTokenHash: stepUp.SessionTokenHash, StepUp: input.NeedsStepUp()}
-	var account models.Account
 	if guard.StepUp {
 		var err error
-		if account, err = verifyStepUp(ctx, s.store, accountID, stepUp.CurrentPassword); err != nil {
+		if account, err = verifyStepUp(ctx, s.store, account.ID, stepUp.CurrentPassword); err != nil {
 			return models.RegistryHead{}, 0, err
 		}
 		guard.VerifiedHash = account.PasswordHash
 		guard.VerifiedTOTPEnabled = account.TOTPEnabled
 	}
-	write, err := s.judgeStateWrite(ctx, accountID, input)
+	write, err := s.judgeStateWrite(ctx, account.ID, input)
 	if err != nil {
 		return models.RegistryHead{}, 0, stateWriteError(err)
 	}
