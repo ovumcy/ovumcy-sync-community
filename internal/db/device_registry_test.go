@@ -465,6 +465,31 @@ func TestRegistryRowsNeedAnAccount(t *testing.T) {
 	}
 }
 
+// A sort would load every body of the chain, up to 32 MB, to answer one page.
+func TestListRegistryEntriesReadsInIndexOrder(t *testing.T) {
+	store := openTestStore(t)
+	rows, err := store.db.QueryContext(context.Background(), `EXPLAIN QUERY PLAN `+listRegistryEntriesSQL, "owner", 0)
+	if err != nil {
+		t.Fatalf("query plan: %v", err)
+	}
+	defer func() { _ = rows.Close() }()
+	steps := 0
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatalf("scan plan: %v", err)
+		}
+		steps++
+		if strings.Contains(detail, "TEMP B-TREE") || strings.HasPrefix(detail, "SCAN device_registry_entries") {
+			t.Fatalf("a page does not follow the index: %s", detail)
+		}
+	}
+	if err := rows.Err(); err != nil || steps == 0 {
+		t.Fatalf("plan has %d steps, %v", steps, err)
+	}
+}
+
 // A stored column of the wrong type is a read error, never an empty registry.
 func TestListRegistryEntriesSurfacesACorruptRow(t *testing.T) {
 	store := openTestStore(t)
