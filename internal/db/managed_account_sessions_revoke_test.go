@@ -101,6 +101,7 @@ func seedSessionRevokeAccount(t *testing.T, store *Store, accountID string, mode
 	}
 	seedRevokeTombstone(t, store, accountID, now.UnixNano())
 	seedPendingPasswordReset(t, store, accountID, now)
+	seedRegistryState(t, store, accountID)
 }
 
 // seedRevokeTombstone writes a managed_revoke_tombstones row directly: the

@@ -94,4 +94,10 @@ type CapabilityDocument struct {
 	// LoginDeviceID reports that POST /auth/login accepts the optional
 	// device_id; older servers answer 400 invalid_json to it.
 	LoginDeviceID bool `json:"login_device_id"`
+	// ProtocolVersions lists the sync protocols this server carries in full.
+	// 2 joins it with the route that writes the signed device registry; the
+	// read routes alone are not protocol 2.
+	ProtocolVersions []int `json:"protocol_versions"`
+	// Features names optional parts of a listed protocol; never null.
+	Features []string `json:"features"`
 }

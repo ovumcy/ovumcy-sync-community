@@ -21,7 +21,10 @@ An operator with full database access and the server's environment (including `F
 - blob size, schema version, generation, SHA-256 checksum and update times, which reveal how often
   and how much a user syncs;
 - whether TOTP is enabled, and the TOTP secret itself (the key is held by the operator, see below);
-- the recovery package's algorithm, KDF name, word count and `phrase_fingerprint_hex`.
+- the recovery package's algorithm, KDF name, word count and `phrase_fingerprint_hex`;
+- from a signed device registry (sync protocol 2, which no route writes yet): how many devices the
+  account has and had, their ids and public keys, which were removed, and how often the devices, the
+  phrase and the backup key changed. Device names in it are encrypted.
 
 The same operator **cannot** learn, from the server side alone:
 
@@ -39,12 +42,21 @@ rests on client-side authenticated encryption, not on the server. The recovery p
 fingerprint of the phrase, not the phrase; offline guessing against a stolen package is bounded by
 the strength of the phrase and the client KDF, which are client concerns and outside this repository.
 
+The device registry is signed by the account's own devices, so an operator cannot add a device to it
+that a client accepts. The checks in `internal/registry` keep a faulty or hostile client from storing
+a broken registry; they are not what protects a client from the server. A client verifies every entry
+itself, and an operator can still withhold the newest entries or show an older registry. The epoch
+keys are sealed with X-Wing, a combined X25519 and ML-KEM-768 method that is an Internet-Draft; its
+implementation is in the client, and this server only checks that a listed public key is usable.
+
 ## Assets
 
 | Asset | Where it lives | Notes |
 | --- | --- | --- |
 | Ciphertext blobs | `encrypted_blobs` | Opaque; size capped by `MAX_BLOB_BYTES` (default 16 MiB) |
 | Recovery-key packages | `recovery_key_packages` | Wrapped master key, nonce, fingerprint |
+| Signed device registry | `device_registry_entries` | Device ids, public keys and encrypted names, with signatures; its integrity rests on the signatures, not on the server |
+| Sealed epoch keys | `epoch_key_deliveries`, `recovery_packages_v2` | The backup key sealed to each device and to the recovery phrase's public key; the server holds none of the private keys |
 | Account, session, device metadata | `accounts`, `sessions`, `devices` | Linkable usage metadata |
 | Password and recovery-code hashes | `accounts.password_hash`, `accounts.recovery_code_hash` | bcrypt cost 12 |
 | Session, reset and challenge token hashes | `sessions.token_hash`, `password_reset_tokens.token_hash`, `totp_challenges.challenge_id_hash` | 32-byte random tokens, SHA-256 at rest |
@@ -190,6 +202,7 @@ operations, and are the ones to review first when changing the code or sizing a 
 | `modernc.org/sqlite` | Embedded, transpiled SQL engine that runs inside the server process, so a defect is a defect in the process; every query goes through `internal/db` | Parameterized, account-scoped statements only; one database file, single writer; WAL truncated after erasures |
 | Database connection | The store opens exactly one SQLite connection (`SetMaxOpenConns(1)`), so every query is serialized | A request that finds the connection busy waits for it in the pool rather than opening another, until its own context ends; a lock held by another process (a CLI run) is waited out for at most `busy_timeout` (5 s), after which the statement fails with a busy error instead of hanging |
 | `golang.org/x/crypto` | bcrypt and HKDF, which guard credentials and derive the TOTP-secret key (the AEAD itself is the standard library's AES-GCM) | Used from `internal/security` and the login-timing placeholder in `internal/services`; kept current under the remediation schedule above |
+| `filippo.io/edwards25519` | Decodes the Ed25519 public keys a registry entry lists, to refuse the ones a signature check would accept for anyone (small order) or that have a second spelling | Used only by `internal/registry`; no route reaches it yet |
 | bcrypt at cost 12 | Each password or recovery-code check costs on the order of a hundred milliseconds of CPU, which unauthenticated callers can request | The anonymous credential routes are rate-limited per client IP, login also per login identifier; a placeholder hash keeps unknown-login timing equal |
 | Blob transfers | A max-size upload holds about 7× `MAX_BLOB_BYTES` in memory while it is processed (a download about 4×) | `MAX_BLOB_BYTES` (default 16 MiB, at most 64 MiB) and a request body limit; at most 4 transfers server-wide and one per account, the rest answer `503 blob_transfer_busy`; blob generation is a compare-and-swap in the write statement |
 | `FIELD_ENCRYPTION_KEY` | Opens every stored TOTP secret | Held only in the process environment, never in the database or its backup |

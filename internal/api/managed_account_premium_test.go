@@ -346,6 +346,9 @@ func TestServerSyncRoutesEnforceSyncDisabled(t *testing.T) {
 		{http.MethodGet, "/sync/blob", nil},
 		{http.MethodPut, "/sync/blob", map[string]any{}},
 		{http.MethodPut, "/sync/rekey", map[string]any{}},
+		{http.MethodGet, "/sync/registry", nil},
+		{http.MethodGet, "/sync/registry/delivery", nil},
+		{http.MethodGet, "/sync/recovery-package", nil},
 	}
 	for _, route := range routes {
 		response := performJSONRequest(t, handler, route.method, route.path, route.body, sessionToken, http.StatusForbidden)

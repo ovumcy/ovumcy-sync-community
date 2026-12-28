@@ -3,6 +3,7 @@ module github.com/ovumcy/ovumcy-sync-community
 go 1.27.5
 
 require (
+	filippo.io/edwards25519 v1.2.0
 	github.com/AdamKorcz/go-118-fuzz-build v0.0.0-20250520111509-a70c2aa677fa
 	github.com/prometheus/client_golang v1.25.0
 	golang.org/x/crypto v0.62.0

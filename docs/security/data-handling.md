@@ -37,6 +37,9 @@ decrypted payloads.
 | `devices` | `account_id`, `device_id`, `device_label`, `created_at`, `last_seen_at` | Metadata | The label is client-supplied text; clients should not put personal data in it |
 | `encrypted_blobs` | `account_id`, `schema_version`, `generation`, `checksum_sha256`, `ciphertext`, `ciphertext_size`, `created_at`, `updated_at` | Ciphertext, metadata | One row per account; the checksum and size are visible to the operator |
 | `recovery_key_packages` | `account_id`, `algorithm`, `kdf`, `mnemonic_word_count`, `wrap_nonce_hex`, `wrapped_master_key_hex`, `phrase_fingerprint_hex`, `updated_at` | Ciphertext, credential | Wrapped master key; the phrase is not stored |
+| `device_registry_entries` | `account_id`, `seq`, `epoch`, `entry_hash`, `sig`, `cosig`, `body` | Metadata, ciphertext | The signed device registry of sync protocol 2, append-only: `body` is the exact signed bytes and lists device ids, public keys, removed ids and encrypted device names. No timestamps. No route writes it yet |
+| `epoch_key_deliveries` | `account_id`, `recipient_id`, `epoch`, `sig`, `body` | Ciphertext, metadata | The current backup key sealed to one listed device; a new epoch replaces the rows. No route writes it yet |
+| `recovery_packages_v2` | `account_id`, `recovery_key_id`, `epoch`, `sig`, `body` | Ciphertext, metadata | The current backup key sealed to the recovery phrase's public key; `recovery_key_id` is a one-way tag of that public key. No route writes it yet |
 | `password_reset_tokens` | `account_id`, `token_hash`, `created_at`, `expires_at`, `consumed_at` | Credential (hash) | One row per account; token valid for 30 minutes and single-use |
 | `totp_challenges` | `challenge_id_hash`, `account_id`, `created_at`, `expires_at`, `failed_attempts` | Credential (hash) | Valid for 5 minutes, locked after 5 failed attempts |
 | `managed_revoke_tombstones` | `account_id`, `revoked_as_of` | Metadata | Managed accounts only: the newest stamped bridge revoke for an id that had no account row when the revoke arrived (kept after the first mint creates it) or whose account was erased, so a mint authorized before it issues no session |
@@ -47,7 +50,7 @@ decrypted payloads.
 
 | Data | Leaves the database when |
 | --- | --- |
-| Everything for an account | The account is deleted: one transaction removes rows from `sessions`, `devices`, `encrypted_blobs`, `recovery_key_packages`, `password_reset_tokens`, `totp_challenges`, `totp_failure_windows` and `managed_revoke_tombstones`, then the `accounts` row. A managed account with a stamped revoke keeps one row: a `managed_revoke_tombstones` row with its id and the newest revoke time, so a stale managed sign-in cannot recreate it. `DELETE /account` (`Store.DeleteAccountForSession`), the managed-bridge purge (`Store.DeleteManagedAccount`) and the lapsed-account sweep (`Store.DeleteLapsedManagedAccount`) all clear the same table list (`accountChildTables`, `internal/db/repositories.go`) |
+| Everything for an account | The account is deleted: one transaction removes rows from `sessions`, `devices`, `encrypted_blobs`, `recovery_key_packages`, `device_registry_entries`, `epoch_key_deliveries`, `recovery_packages_v2`, `password_reset_tokens`, `totp_challenges`, `totp_failure_windows` and `managed_revoke_tombstones`, then the `accounts` row. A managed account with a stamped revoke keeps one row: a `managed_revoke_tombstones` row with its id and the newest revoke time, so a stale managed sign-in cannot recreate it. `DELETE /account` (`Store.DeleteAccountForSession`), the managed-bridge purge (`Store.DeleteManagedAccount`) and the lapsed-account sweep (`Store.DeleteLapsedManagedAccount`) all clear the same table list (`accountChildTables`, `internal/db/repositories.go`) |
 | A managed account on bridge request | `DELETE /managed/accounts/{account_id}` behind the managed-bridge token purges the account |
 | A single session | Logout, a password change (every other session), or a recovery-based reset |
 | Managed revoke tombstones | The expired-rows sweep removes a tombstone stamped more than 30 days ago: a managed sign-in authorized that long ago is refused anyway, so the row orders nothing |
@@ -56,7 +59,8 @@ decrypted payloads.
 | A device record | The user removes the device, or the account is deleted |
 
 The sweeps are enabled by default in the server process. Rows with no expiry (`devices`,
-`encrypted_blobs`, `recovery_key_packages`) stay until the account is deleted. Self-hosted
+`encrypted_blobs`, `recovery_key_packages`, `device_registry_entries`, `epoch_key_deliveries`,
+`recovery_packages_v2`) stay until the account is deleted. Self-hosted
 accounts have no automatic retention limit unless the operator sets `INACTIVE_ACCOUNT_RETENTION`
 (off by default, at least `720h` when set): a self-hosted account then is erased, with every row
 it owns, once it has gone that long without a sign-in, an authenticated request, or a device,

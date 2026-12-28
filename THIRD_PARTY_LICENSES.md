@@ -46,13 +46,14 @@ third-party surface here is exactly this repo's Go dependency graph.
 Regenerate this file whenever `go.mod`/`go.sum` changes in a way that adds, removes, or
 upgrades a dependency across a license boundary.
 
-As of this writing, `go list -deps -test ./...` resolves to **18 third-party modules**
+As of this writing, `go list -deps -test ./...` resolves to **19 third-party modules**
 (the table below), out of **62 modules** in the full `go list -m all` graph for this repo.
 
 ## Direct dependencies (`go.mod` `require`, non-indirect)
 
 | Module | License |
 | --- | --- |
+| [filippo.io/edwards25519](https://github.com/FiloSottile/edwards25519) | BSD-3-Clause |
 | [github.com/prometheus/client_golang](https://github.com/prometheus/client_golang) | Apache-2.0 |
 | [golang.org/x/crypto](https://cs.opensource.google/go/x/crypto) | BSD-3-Clause |
 | [modernc.org/sqlite](https://gitlab.com/cznic/sqlite) | BSD-3-Clause |
@@ -62,6 +63,7 @@ As of this writing, `go list -deps -test ./...` resolves to **18 third-party mod
 
 | Module | Version | License |
 | --- | --- | --- |
+| filippo.io/edwards25519 | v1.2.0 | BSD-3-Clause |
 | github.com/beorn7/perks | v1.0.1 | MIT |
 | github.com/cespare/xxhash/v2 | v2.3.0 | MIT |
 | github.com/dustin/go-humanize | v1.0.1 | MIT |

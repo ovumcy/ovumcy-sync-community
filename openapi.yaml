@@ -1992,6 +1992,133 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
               example: { error: totp_not_configured }
 
+  /sync/registry:
+    get:
+      tags: [sync]
+      operationId: getDeviceRegistry
+      summary: Read the signed device registry
+      description: |
+        Returns the account's signed registry entries in `seq` order, starting
+        at `from_seq`, with the name of the newest stored entry. The bodies are
+        the exact bytes a client signed; a client verifies the chain itself.
+        A page holds at most 1 MiB of entry bodies: when the last entry
+        returned is older than `newest`, ask again with the next `from_seq`.
+        An account without a registry answers `200` with `newest: null` and no
+        entries. No route writes a registry yet, so every account answers that
+        for now, and `protocol_versions` in the capability document does not
+        list `2`.
+      security:
+        - sessionBearerAuth: []
+      parameters:
+        - name: from_seq
+          in: query
+          required: false
+          description: First `seq` to return. Absent means 0.
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: One page of registry entries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RegistryResponse"
+        "400":
+          $ref: "#/components/responses/InvalidRegistryQuery"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/SyncDisabled"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /sync/registry/delivery:
+    get:
+      tags: [sync]
+      operationId: getEpochDelivery
+      summary: Read the epoch key sealed to one device
+      description: |
+        Returns the current epoch key sealed to the signed device named by
+        `device_id`. Any session of the account may read it: only that
+        device's private key, which the server never holds, opens it.
+      security:
+        - sessionBearerAuth: []
+      parameters:
+        - name: device_id
+          in: query
+          required: true
+          description: The signed device id from the registry entry (not the id of `POST /sync/devices`).
+          schema:
+            type: string
+            pattern: "^[0-9a-f]{32}$"
+      responses:
+        "200":
+          description: The sealed epoch key.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignedObject"
+        "400":
+          $ref: "#/components/responses/InvalidRegistryQuery"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/SyncDisabled"
+        "404":
+          description: No epoch key is stored for this device.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                notFound:
+                  value: { error: delivery_not_found }
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /sync/recovery-package:
+    get:
+      tags: [sync]
+      operationId: getRecoveryPackage
+      summary: Read the epoch key sealed to the recovery key
+      description: |
+        Returns the protocol 2 recovery package: the current epoch key sealed
+        to the public key derived from the recovery phrase. It stands apart
+        from the protocol 1 package of `GET /sync/recovery-key`.
+      security:
+        - sessionBearerAuth: []
+      responses:
+        "200":
+          description: The sealed epoch key and the recovery key it is sealed to.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RecoveryPackageResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/SyncDisabled"
+        "404":
+          description: No protocol 2 recovery package is stored for this account.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                notFound:
+                  value: { error: recovery_package_not_found }
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /sync/blob:
     get:
       tags: [sync]
@@ -2233,8 +2360,17 @@ components:
           examples:
             unauthorized:
               value: { error: unauthorized }
+    InvalidRegistryQuery:
+      description: A query parameter of a registry route is missing or malformed.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          examples:
+            invalidRegistryQuery:
+              value: { error: invalid_registry_query }
     SyncDisabled:
-      description: The session's account reports `sync_enabled=false` (a managed account without premium); device, recovery-key and blob routes are refused. `GET /sync/capabilities` still answers.
+      description: The session's account reports `sync_enabled=false` (a managed account without premium); device, recovery-key, registry and blob routes are refused. `GET /sync/capabilities` still answers.
       content:
         application/json:
           schema:
@@ -2744,6 +2880,16 @@ components:
         login_device_id:
           type: boolean
           description: True when `POST /auth/login` accepts the optional `device_id`. Absent on older servers, which answer `400 invalid_json` to it; clients then omit the field.
+        protocol_versions:
+          type: array
+          items:
+            type: integer
+          description: The sync protocol versions this server can store; `[1]` today. Absent on older servers, which speak version 1 only.
+        features:
+          type: array
+          items:
+            type: string
+          description: Names of optional abilities this server offers; empty today. A client ignores a name it does not know.
       required:
         - mode
         - sync_enabled
@@ -3013,6 +3159,58 @@ components:
         - wrap_nonce_hex
         - wrapped_master_key_hex
         - phrase_fingerprint_hex
+      additionalProperties: false
+
+    SignedObject:
+      type: object
+      description: A signed object of sync protocol 2, as the client that made it signed it.
+      properties:
+        body:
+          type: string
+          format: byte
+          description: The exact signed bytes, in base64.
+        sig:
+          type: string
+          description: Ed25519 signature, 128 lowercase hex characters.
+        cosig:
+          type: string
+          description: The co-signature of a registry entry that changes the recovery keys, in the form of `sig`. Absent on every other object.
+      required: [body, sig]
+      additionalProperties: false
+
+    RegistryResponse:
+      type: object
+      properties:
+        newest:
+          description: The newest stored entry, or null when the account has no registry.
+          oneOf:
+            - type: object
+              properties:
+                seq:
+                  type: integer
+                  format: int64
+                entry_hash:
+                  type: string
+                  description: The entry hash of the protocol, 64 lowercase hex characters.
+              required: [seq, entry_hash]
+              additionalProperties: false
+            - type: "null"
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/SignedObject"
+      required: [newest, entries]
+      additionalProperties: false
+
+    RecoveryPackageResponse:
+      type: object
+      properties:
+        recovery_key_id:
+          type: string
+          description: 32 lowercase hex characters naming the recovery public key the package is sealed to.
+        package:
+          $ref: "#/components/schemas/SignedObject"
+      required: [recovery_key_id, package]
       additionalProperties: false
 
     RecoveryKeyPackageResponse:

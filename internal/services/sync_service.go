@@ -128,6 +128,8 @@ func (s *SyncService) Capabilities() models.CapabilityDocument {
 		AtomicRekey:        true,
 		BlobCreateIfAbsent: true,
 		LoginDeviceID:      true,
+		ProtocolVersions:   []int{1},
+		Features:           []string{},
 	}
 }
 
@@ -146,6 +148,8 @@ func (s *SyncService) CapabilitiesForAccount(account models.Account) models.Capa
 			AtomicRekey:        true,
 			BlobCreateIfAbsent: true,
 			LoginDeviceID:      true,
+			ProtocolVersions:   []int{1},
+			Features:           []string{},
 		}
 	}
 
