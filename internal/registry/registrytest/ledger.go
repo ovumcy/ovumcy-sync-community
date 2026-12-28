@@ -60,11 +60,9 @@ func NewPhrase() Party {
 	return phrase
 }
 
-// Listed is the party as an entry with addedSeq lists it.
-func (p Party) Listed(addedSeq int64) registry.Device {
-	return registry.Device{
-		DeviceID: p.ID, SigPK: p.SigPK, KEMSuite: 1, KEMPK: p.KEMPK, AddedSeq: addedSeq, LabelCT: random(56),
-	}
+// Listed is the party as an entry lists it, under a new sealed name each time.
+func (p Party) Listed() registry.Device {
+	return registry.Device{DeviceID: p.ID, SigPK: p.SigPK, KEMSuite: 1, KEMPK: p.KEMPK, LabelCT: random(104)}
 }
 
 func (p Party) signature(label string, digest [sha256.Size]byte) string {
@@ -82,8 +80,9 @@ func NewLedger(phrase, device Party) *Ledger {
 	ledger := &Ledger{Phrase: phrase}
 	ledger.sign(registry.EntryBody{
 		Format: 1, ScopeID: hex.EncodeToString(random(16)), Prev: strings.Repeat("0", 64), Epoch: 1,
-		MinProtocol: 2, RecoverySigPK: phrase.SigPK, RecoveryKEMSuite: 1, RecoveryKEMPK: phrase.KEMPK,
-		Devices: []registry.Device{device.Listed(0)}, Revoked: []string{}, Signer: registry.Recovery,
+		EpochKeyCommit: hex.EncodeToString(random(32)), MinProtocol: 2,
+		RecoverySigPK: phrase.SigPK, RecoveryKEMSuite: 1, RecoveryKEMPK: phrase.KEMPK,
+		Devices: []registry.Device{device.Listed()}, Signer: registry.Recovery,
 	}, phrase, nil)
 	return ledger
 }
@@ -94,17 +93,22 @@ func (l *Ledger) Newest() registry.Entry {
 }
 
 // Append adds the entry that edit makes of an unchanged successor, signed by
-// signer, and returns it. No rule is checked.
+// signer, and returns it. An entry that edit moves to another epoch commits to
+// a key of its own. No rule is checked.
 func (l *Ledger) Append(signer Party, edit func(next *registry.EntryBody)) registry.Signed {
 	next := l.successor(signer)
+	epoch := next.Epoch
 	edit(&next)
+	if next.Epoch != epoch {
+		next.EpochKeyCommit = hex.EncodeToString(random(32))
+	}
 	return l.sign(next, signer, nil)
 }
 
 // AddDevice appends the entry with which signer lists device.
 func (l *Ledger) AddDevice(signer, device Party) registry.Signed {
 	return l.Append(signer, func(next *registry.EntryBody) {
-		next.Devices = append(next.Devices, device.Listed(next.Seq))
+		next.Devices = append(next.Devices, device.Listed())
 	})
 }
 
@@ -112,7 +116,6 @@ func (l *Ledger) AddDevice(signer, device Party) registry.Signed {
 func (l *Ledger) Revoke(signer, device Party) registry.Signed {
 	return l.Append(signer, func(next *registry.EntryBody) {
 		next.Devices = slices.DeleteFunc(next.Devices, func(listed registry.Device) bool { return listed.DeviceID == device.ID })
-		next.Revoked = append(next.Revoked, device.ID)
 		next.Epoch++
 	})
 }
@@ -123,6 +126,7 @@ func (l *Ledger) ChangePhrase(signer, phrase Party) registry.Signed {
 	cosigner := registry.Recovery
 	next.RecoverySigPK, next.RecoveryKEMPK, next.Cosigner = phrase.SigPK, phrase.KEMPK, &cosigner
 	next.Epoch++
+	next.EpochKeyCommit = hex.EncodeToString(random(32))
 	l.Phrase = phrase
 	return l.sign(next, signer, &phrase)
 }

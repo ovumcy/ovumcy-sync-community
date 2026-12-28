@@ -17,6 +17,13 @@ var (
 	ErrInvalidStateWrite     = errors.New("invalid_state_write")
 	ErrInvalidRegistryEntry  = errors.New("invalid_registry_entry")
 	ErrRegistryEntryTooLarge = errors.New("registry_entry_too_large")
+	// ErrRegistryEntryUnsupported: an entry of a later format or protocol than
+	// this server reads. Stored, it would shut out every device that reads no
+	// more than the server does.
+	ErrRegistryEntryUnsupported = errors.New("registry_entry_unsupported")
+	// ErrRegistryLastPlaces: the chain is almost full, and a device may only
+	// remove devices there.
+	ErrRegistryLastPlaces = errors.New("registry_last_places")
 	// ErrRegistryFull: the chain takes no further entry; only a start-over helps.
 	ErrRegistryFull    = errors.New("registry_full")
 	ErrInvalidDelivery = errors.New("invalid_delivery")
@@ -345,6 +352,10 @@ func entryError(err error) error {
 	switch {
 	case errors.Is(err, registry.ErrTooLarge):
 		return ErrRegistryEntryTooLarge
+	case errors.Is(err, registry.ErrUnsupported):
+		return ErrRegistryEntryUnsupported
+	case errors.Is(err, registry.ErrLastPlaces):
+		return ErrRegistryLastPlaces
 	case errors.Is(err, registry.ErrChainFull):
 		return ErrRegistryFull
 	}

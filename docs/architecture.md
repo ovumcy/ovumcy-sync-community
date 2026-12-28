@@ -84,7 +84,8 @@ is the only place the layers are wired together.
    `withManagedBridge` instead. Anonymous auth routes skip this step.
 4. Inside the handler: the rate limiter first (client IP resolved by `clientIPForRateLimit` for per-IP
    keys, the account id for per-account keys; see the policy document for each route's limiter and key),
-   then the body cap and strict JSON decode (unknown fields and trailing data are rejected, `decodeJSON`).
+   then the body cap and strict JSON decode (unknown fields and trailing data are rejected, `decodeJSON`;
+   a signed object of protocol 2 decodes itself and passes over unknown members, `registry.Signed`).
    Because `withAuth` runs first, per-account limiting applies only to callers holding a valid session.
    The three blob-carrying routes (`PUT` / `GET /sync/blob` and `PUT /sync/rekey`, which writes the
    recovery-key package and the blob in one transaction) then take one of four server-wide transfer slots,
