@@ -301,6 +301,11 @@ func TestChainRefusesEachBrokenRule(t *testing.T) {
 			n.RecoverySigPK, n.RecoveryKEMPK, n.Cosigner = smallOrder, newPhrase.kemPK, cosignedByRecovery()
 			n.Epoch++
 		}},
+		{name: "recovery sealing key nobody can seal to", cosigner: &newPhrase, want: ErrUnusableKey, edit: func(n *EntryBody) {
+			unusable := append(slices.Clone(newPhrase.kemPK[:mlkemKeyBytes]), make([]byte, 32)...)
+			n.RecoverySigPK, n.RecoveryKEMPK, n.Cosigner = newPhrase.sigPK, unusable, cosignedByRecovery()
+			n.Epoch++
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before, _ := h.chain.Newest()

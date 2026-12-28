@@ -177,8 +177,11 @@ func TestMigration0020KeepsAPopulatedPreviousSchema(t *testing.T) {
 	); err != nil {
 		t.Fatalf("create account: %v", err)
 	}
-	if _, err := store.UpsertEncryptedBlob(ctx, "old-token", noGenerationCeiling, models.EncryptedBlob{
-		AccountID: "old", SchemaVersion: 5, Generation: 7, ChecksumSHA256: "aa", Ciphertext: []byte("v1 backup"), CiphertextSize: 9, UpdatedAt: now,
+	// The public blob write looks for a registry, which this schema lacks.
+	if err := inTx(t, store, func(ctx context.Context, tx *sql.Tx) error {
+		return writeEncryptedBlob(ctx, tx, noGenerationCeiling, models.EncryptedBlob{
+			AccountID: "old", SchemaVersion: 5, Generation: 7, ChecksumSHA256: "aa", Ciphertext: []byte("v1 backup"), CiphertextSize: 9, UpdatedAt: now,
+		}, nil)
 	}); err != nil {
 		t.Fatalf("store blob: %v", err)
 	}
