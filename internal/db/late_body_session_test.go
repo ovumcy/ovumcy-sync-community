@@ -50,7 +50,7 @@ func seedLateBodyAccount(t *testing.T, store *Store, accountID string) {
 		t.Fatalf("create session: %v", err)
 	}
 	now := time.Now().UTC()
-	if _, err := store.UpsertDevice(ctx, models.Device{
+	if _, err := upsertDevice(ctx, store.db, models.Device{
 		DeviceID: "device-a", AccountID: accountID, DeviceLabel: "phone", CreatedAt: now, LastSeenAt: now,
 	}, 5); err != nil {
 		t.Fatalf("create device: %v", err)

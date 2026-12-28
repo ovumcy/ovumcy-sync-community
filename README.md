@@ -109,7 +109,7 @@ go run ./cmd/ovumcy-sync-community serve
 | `DB_PATH` | `./data/ovumcy-sync-community.sqlite` | SQLite database file |
 | `SESSION_TTL` | `720h` | Session token lifetime |
 | `SESSION_IDLE_TTL` | `336h` (or `SESSION_TTL` when shorter) | A session with no authenticated request for this long ends before `SESSION_TTL`; `0` disables it; otherwise at least `1m` and at most `SESSION_TTL` |
-| `MAX_DEVICES` | `5` | Devices attachable per account. The setting has no upper bound, but one entry of the signed device registry (sync protocol 2, not offered yet) holds about 30 devices, fewer as devices are removed over time |
+| `MAX_DEVICES` | `5` | Device rows per account. A row ties a device to its sessions. At the limit a new device is refused with `409 too_many_devices`; on an account with a signed device registry (sync protocol 2, not offered yet) it replaces the device unused for longest instead, which has to sign in again. The setting has no upper bound, but one registry entry holds about 30 devices, fewer as devices are removed over time |
 | `REGISTRATION_ENABLED` | `true` | Whether `POST /auth/register` creates accounts; set `false` after creating your account, and registration answers `403 registration_disabled` |
 | `MAX_ACCOUNTS` | unset (`0`, no limit) | Most self-hosted accounts registration may create; past it `POST /auth/register` answers `403 account_limit_reached`. Existing accounts and the managed bridge are unaffected |
 | `MAX_BLOB_BYTES` | `16777216` | Ciphertext size cap (16 MiB) |

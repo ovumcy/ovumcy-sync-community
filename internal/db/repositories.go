@@ -43,8 +43,9 @@ var ErrManagedAuthorizationRevoked = errors.New("managed_authorization_revoked")
 // supplies the expected value and never decides on its own (TOCTOU).
 var ErrRecoveryKeyConflict = errors.New("recovery_key_conflict")
 
-// ErrDeviceLimitReached is returned by UpsertDevice when the account is already
-// at its device ceiling and the incoming device is not one it already owns. The
+// ErrDeviceLimitReached is returned by AttachDeviceForSession when an account
+// without a signed device registry is already at its device ceiling and the
+// incoming device is not one it already owns. The
 // ceiling is enforced inside the SQL statement; service code must surface this
 // as the public too-many-devices error and never pre-check via
 // CountDevicesForAccount (TOCTOU).
@@ -2374,7 +2375,61 @@ func (s *Store) FindDevice(ctx context.Context, accountID string, deviceID strin
 	return scanDevice(row)
 }
 
-// UpsertDevice attaches a device, enforcing maxDevices inside the statement.
+// surplusDeviceRowsSQL selects, as a JSON array of rowids, the device rows a
+// new device ?2 pushes out of account ?1 to fit under ?3 rows: the ones unused
+// for longest, by the later of the last attach and the last request of a
+// session bound to the row. It selects nothing for an account without a signed
+// device registry, or when ?2 already has a row.
+const surplusDeviceRowsSQL = `SELECT json_group_array(id) FROM (
+	SELECT d.rowid AS id FROM devices d
+	WHERE d.account_id = ?1
+	  AND EXISTS (SELECT 1 FROM device_registry_entries WHERE account_id = ?1)
+	  AND NOT EXISTS (SELECT 1 FROM devices WHERE account_id = ?1 AND device_id = ?2)
+	ORDER BY max(
+	           COALESCE(julianday(d.last_seen_at), 0),
+	           COALESCE((SELECT max(julianday(s.last_seen_at)) FROM sessions s
+	                     WHERE s.account_id = d.account_id AND s.device_id = d.device_id), 0)
+	         ) DESC, d.rowid DESC
+	LIMIT -1 OFFSET ?3 - 1)`
+
+// dropSurplusDevices makes room for a new device of an account whose devices
+// sign their own registry. There a device row only ties sessions to a device,
+// so a full table must not stop a phone that recovers with the phrase. The
+// sessions bound to a dropped row go with it: without the row the owner could
+// no longer see that device or end its sessions.
+func dropSurplusDevices(ctx context.Context, tx *sql.Tx, accountID, newDeviceID string, maxDevices int) error {
+	var surplus string
+	if err := tx.QueryRowContext(ctx, surplusDeviceRowsSQL, accountID, newDeviceID, maxDevices).Scan(&surplus); err != nil {
+		return fmt.Errorf("select surplus devices: %w", err)
+	}
+	if surplus == "[]" {
+		return nil
+	}
+	if _, err := tx.ExecContext(
+		ctx,
+		`DELETE FROM sessions WHERE account_id = ?1 AND device_id IN (
+	SELECT device_id FROM devices WHERE account_id = ?1 AND rowid IN (SELECT value FROM json_each(?2)))`,
+		accountID,
+		surplus,
+	); err != nil {
+		return fmt.Errorf("delete surplus device sessions: %w", err)
+	}
+	if _, err := tx.ExecContext(
+		ctx,
+		`DELETE FROM devices WHERE account_id = ?1 AND rowid IN (SELECT value FROM json_each(?2))`,
+		accountID,
+		surplus,
+	); err != nil {
+		return fmt.Errorf("delete surplus devices: %w", err)
+	}
+	return nil
+}
+
+type execer interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// upsertDevice attaches a device, enforcing maxDevices inside the statement.
 // The per-account ceiling is evaluated by the WHERE sub-select in the same
 // statement that inserts, so concurrent attaches that all passed the same
 // baseline cannot each add a row. Callers must not count devices and compare
@@ -2387,19 +2442,8 @@ func (s *Store) FindDevice(ctx context.Context, accountID string, deviceID strin
 //
 // Returns ErrDeviceLimitReached when the row is absent and the account is
 // already at maxDevices (RowsAffected == 0); the caller should map this to its
-// public too-many-devices error.
-func (s *Store) UpsertDevice(
-	ctx context.Context,
-	device models.Device,
-	maxDevices int,
-) (models.Device, error) {
-	return upsertDevice(ctx, s.db, device, maxDevices)
-}
-
-type execer interface {
-	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-}
-
+// public too-many-devices error. It does not check the caller's session: the
+// attach path is AttachDeviceForSession.
 func upsertDevice(
 	ctx context.Context,
 	exec execer,
@@ -2473,8 +2517,9 @@ func (s *Store) ListDevicesForAccount(ctx context.Context, accountID string) ([]
 }
 
 // AttachDeviceForSession binds the session identified by tokenHash to the
-// device and upserts the device (UpsertDevice's in-statement ceiling), in one
-// transaction. A session binds once: when it is already bound to a different
+// device and upserts the device (upsertDevice's in-statement ceiling), in one
+// transaction. An account with a signed device registry never meets the
+// ceiling: its least recently used rows make room (dropSurplusDevices). A session binds once: when it is already bound to a different
 // device the attach fails with ErrSessionDeviceBound before the device is
 // created or refreshed. The bound-device check is the UPDATE ... RETURNING
 // itself, so no concurrent attach can slip between a read and the write; a
@@ -2518,6 +2563,9 @@ RETURNING device_id`,
 		return models.Device{}, ErrSessionDeviceBound
 	}
 
+	if err := dropSurplusDevices(ctx, tx, device.AccountID, device.DeviceID, maxDevices); err != nil {
+		return models.Device{}, err
+	}
 	attached, err := upsertDevice(ctx, tx, device, maxDevices)
 	if err != nil {
 		return models.Device{}, err

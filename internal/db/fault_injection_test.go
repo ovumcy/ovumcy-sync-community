@@ -901,7 +901,7 @@ func TestBlobAndRecoveryUpsertsReturnErrorWhenTablesAreDropped(t *testing.T) {
 }
 
 // TestDeviceAndSessionQueriesReturnErrorWhenTablesAreDropped exercises the
-// generic error branches of CountDevicesForAccount, UpsertDevice,
+// generic error branches of CountDevicesForAccount, upsertDevice,
 // ListDevicesForAccount, DeleteDevice, CreateSession, and TouchSession that
 // dropTable-based tests elsewhere in this file do not already reach.
 func TestDeviceAndSessionQueriesReturnErrorWhenTablesAreDropped(t *testing.T) {
@@ -916,7 +916,7 @@ func TestDeviceAndSessionQueriesReturnErrorWhenTablesAreDropped(t *testing.T) {
 	if _, err := store.CountDevicesForAccount(ctx, target.ID); err == nil {
 		t.Fatal("expected error counting devices after devices table is dropped")
 	}
-	if _, err := store.UpsertDevice(ctx, models.Device{
+	if _, err := upsertDevice(ctx, store.db, models.Device{
 		DeviceID:    "device-1",
 		AccountID:   target.ID,
 		DeviceLabel: "Pixel 7",

@@ -207,7 +207,8 @@ func mapAttachError(device models.Device, err error) (models.Device, error) {
 	}
 }
 
-// ListDevices returns every device attached to the account, account-scoped.
+// ListDevices returns every device attached to the account, account-scoped: the
+// devices sessions are bound to, not the devices its signed registry lists.
 func (s *SyncService) ListDevices(ctx context.Context, accountID string) ([]models.Device, error) {
 	return s.store.ListDevicesForAccount(ctx, accountID)
 }
@@ -221,8 +222,8 @@ func (s *SyncService) ListDevices(ctx context.Context, accountID string) ([]mode
 //
 // A TOTP-enrolled account must re-enter its password and present a current
 // code (password first, so a wrong one spends no code step), so a stolen
-// session alone can neither evict the owner's devices nor spend the step-up
-// TOTP budget. An account without TOTP needs only its session, as before.
+// session alone can neither remove a device here nor spend the step-up TOTP
+// budget. An account without TOTP needs only its session, as before.
 // Any credential change by another session revokes this one, which the
 // delete's session predicate catches; one by this same session (a TOTP
 // enrollment, a password change) landing during the checks makes the delete

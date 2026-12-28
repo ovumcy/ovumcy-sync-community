@@ -37,7 +37,7 @@ func TestMigrationsBootstrapAndRepositories(t *testing.T) {
 		t.Fatalf("create session: %v", err)
 	}
 
-	if _, err := store.UpsertDevice(context.Background(), models.Device{
+	if _, err := upsertDevice(context.Background(), store.db, models.Device{
 		AccountID:   account.ID,
 		DeviceID:    "device-1",
 		DeviceLabel: "Pixel 7",
@@ -105,7 +105,7 @@ func TestRepositoriesDoNotShareDeviceOwnershipAcrossAccounts(t *testing.T) {
 	}
 
 	for _, accountID := range []string{"account-1", "account-2"} {
-		if _, err := store.UpsertDevice(context.Background(), models.Device{
+		if _, err := upsertDevice(context.Background(), store.db, models.Device{
 			AccountID:   accountID,
 			DeviceID:    "shared-device",
 			DeviceLabel: accountID,
