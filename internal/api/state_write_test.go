@@ -373,6 +373,25 @@ func TestAWholeChainIsSentAgainInOneRequest(t *testing.T) {
 	requireRecoveryKeyID(t, f, f.ledger.Phrase)
 }
 
+// The server went back to a copy from before a start-over: a self-hosted
+// account takes the later chain back whole with its password.
+func TestAStartOverCarriesAWholeChain(t *testing.T) {
+	f := newStateFixture(t, serverTestOptions{}).setUp(t)
+	head := f.ledger.Newest().HashHex()
+	lost := registrytest.NewDevice()
+	f.ledger = registrytest.NewLedger(registrytest.NewPhrase(), f.device)
+	f.ledger.AddDevice(f.device, lost)
+	f.ledger.ChangePhrase(f.device, registrytest.NewPhrase())
+	f.ledger.Revoke(f.device, lost)
+	change := stateChange(f.ledger, f.device, 1, f.ledger.Entries...)
+
+	f.refuse(t, http.MethodPost, "/sync/state", startOver(change, head, 1, ""), http.StatusUnauthorized, "invalid_current_password")
+	f.refuse(t, http.MethodPost, "/sync/state",
+		with(startOver(change, head, 1, ownerPassword), map[string]any{"recovery_package": nil}), http.StatusBadRequest, "invalid_state_write")
+	requireStored(t, f, f.post(t, startOver(change, head, 1, ownerPassword), http.StatusOK), 1)
+	requireRecoveryKeyID(t, f, f.ledger.Phrase)
+}
+
 // Only the first part of the chain is left: the rest is appended to it.
 func TestTheMissingEndOfAChainIsAppended(t *testing.T) {
 	f := newStateFixture(t, serverTestOptions{}).setUp(t)
@@ -444,7 +463,9 @@ func TestStateWriteRefusesABrokenRequest(t *testing.T) {
 		{"unknown operation", map[string]any{"operation": "replace"}, 400, "invalid_state_write"},
 		{"no operation", map[string]any{"operation": nil}, 400, "invalid_state_write"},
 		{"no entry", map[string]any{"entries": []any{}}, 400, "invalid_state_write"},
-		{"start-over with two entries", map[string]any{"operation": "start_over", "entries": signedJSON(advance, advance), "current_password": ownerPassword}, 400, "invalid_state_write"},
+		{"start-over without a first entry", map[string]any{"operation": "start_over", "current_password": ownerPassword}, 400, "invalid_registry_entry"},
+		{"start-over with two first entries", map[string]any{"operation": "start_over", "entries": signedJSON(elsewhere.Entries[0], elsewhere.Entries[0]), "current_password": ownerPassword}, 400, "invalid_registry_entry"},
+		{"start-over that goes on in another scope", map[string]any{"operation": "start_over", "entries": signedJSON(elsewhere.Entries[0], advance), "current_password": ownerPassword}, 400, "invalid_registry_entry"},
 		{"malformed expected hash", map[string]any{"expected_registry_hash": "AB"}, 400, "invalid_state_write"},
 		{"no expected generation", map[string]any{"expected_generation": nil}, 400, "invalid_state_write"},
 		{"negative expected generation", map[string]any{"expected_generation": -1}, 400, "invalid_state_write"},

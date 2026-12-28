@@ -138,28 +138,135 @@ func TestAMintWithoutPermissionsKeepsARegistryOpen(t *testing.T) {
 	requireStored(t, f, f.post(t, stateChange(f.ledger, f.device, 1, f.ledger.Entries...), http.StatusOK), 1)
 }
 
+// upTo is the ledger as it was when it held length entries.
+func upTo(ledger *registrytest.Ledger, length int) *registrytest.Ledger {
+	return &registrytest.Ledger{Phrase: ledger.Phrase, Entries: slices.Clone(ledger.Entries[:length])}
+}
+
 // A database restored to before a start-over holds the replaced chain and no
-// record of its replacement: the entry the bridge remembers is missing, which
-// is the safe side, and another permitted start-over ends the wait.
-func TestADatabaseFromBeforeAStartOverMissesTheNewEntry(t *testing.T) {
+// record of its replacement, so the entry the bridge remembers is missing. A
+// phone that has the later chain brings it back whole without a permission; a
+// chain without that entry needs one, and so does a phrase change after it.
+func TestADatabaseFromBeforeAStartOverTakesTheLaterChainBack(t *testing.T) {
 	f := newManagedStateFixture(t, serverTestOptions{}).setUp(t)
-	restarted := registrytest.NewLedger(registrytest.NewPhrase(), f.device)
-	if !f.named(t, restarted.Newest()).NamedEntryMissing {
+	stored := f.ledger
+	head := stored.Newest().HashHex()
+	removed := registrytest.NewDevice()
+	later := registrytest.NewLedger(registrytest.NewPhrase(), f.device)
+	later.AddDevice(f.device, removed)
+	later.ChangePhrase(f.device, registrytest.NewPhrase())
+	later.Revoke(f.device, removed)
+	restart := func(ledger *registrytest.Ledger, author registrytest.Party) map[string]any {
+		return startOver(stateChange(ledger, author, 1, ledger.Entries...), head, 1, "")
+	}
+
+	// Until the bridge names an entry, a whole chain is a start-over like any other.
+	f.refuse(t, http.MethodPost, "/sync/state", restart(later, f.device), http.StatusForbidden, "state_permission_required")
+	if !f.named(t, later.Newest()).NamedEntryMissing {
 		t.Fatal("an entry of the later scope is not missed")
 	}
-	head := f.ledger.Newest().HashHex()
-	entry := f.ledger.AddDevice(f.device, registrytest.NewDevice())
+
+	older := upTo(stored, 1)
+	entry := older.AddDevice(f.device, registrytest.NewDevice())
 	f.refuse(t, http.MethodPost, "/sync/state", map[string]any{
 		"operation": "append", "entries": signedJSON(entry), "expected_registry_hash": head, "expected_generation": 1,
 	}, http.StatusConflict, "named_entry_missing")
 
-	f.ledger = restarted
-	again := startOver(stateChange(restarted, f.device, 1, restarted.Entries...), head, 1, "")
-	again["permission"] = permit(t, f.handler, managedStateAccount, "start_over", restarted.Phrase)
-	requireStored(t, f, f.post(t, again, http.StatusOK), 1)
-	if f.named(t, restarted.Newest()).NamedEntryMissing {
-		t.Fatal("the entry that came back is still missing")
+	// The removed phone knows the chain up to its removal and may go on from there.
+	shorter := upTo(later, 3)
+	f.refuse(t, http.MethodPost, "/sync/state", restart(shorter, removed), http.StatusForbidden, "state_permission_required")
+	shorter.Revoke(removed, f.device)
+	f.refuse(t, http.MethodPost, "/sync/state", restart(shorter, removed), http.StatusForbidden, "state_permission_required")
+	f.refuse(t, http.MethodPost, "/sync/state", restart(later, removed), http.StatusBadRequest, "invalid_delivery")
+
+	broken := restart(later, f.device)
+	entries := signedJSON(later.Entries...)
+	entries[1]["sig"] = strings.Repeat("0", 128)
+	broken["entries"] = entries
+	f.refuse(t, http.MethodPost, "/sync/state", broken, http.StatusBadRequest, "invalid_registry_entry")
+
+	// A phrase change after the named entry takes a permission for exactly that.
+	longer := upTo(later, len(later.Entries))
+	longer.ChangePhrase(f.device, registrytest.NewPhrase())
+	change := restart(longer, f.device)
+	f.refuse(t, http.MethodPost, "/sync/state", change, http.StatusForbidden, "state_permission_required")
+	change["permission"] = permit(t, f.handler, managedStateAccount, "start_over", longer.Phrase)
+	f.refuse(t, http.MethodPost, "/sync/state", change, http.StatusForbidden, "state_permission_required")
+
+	// Entries after the named one that change no phrase come along.
+	later.AddDevice(f.device, registrytest.NewDevice())
+	f.ledger = later
+	requireStored(t, f, f.post(t, restart(later, f.device), http.StatusOK), 1)
+	for name, known := range map[string]registry.Entry{
+		"the named entry": upTo(later, 4).Newest(), "the newest entry": later.Newest(), "the replaced entry": stored.Newest(),
+	} {
+		if f.named(t, known).NamedEntryMissing {
+			t.Fatalf("%s is missing after the chain came back", name)
+		}
 	}
+
+	// The chain that came back is not noted as replaced: a second loss is missed.
+	f.loseSyncState(t)
+	if !f.named(t, upTo(later, 4).Newest()).NamedEntryMissing {
+		t.Fatal("the named entry is not missed when it is lost again")
+	}
+}
+
+func TestAPhraseChangeAfterTheNamedEntryComesBackWithAPermission(t *testing.T) {
+	f := newManagedStateFixture(t, serverTestOptions{}).setUp(t)
+	head := f.ledger.Newest().HashHex()
+	f.ledger = registrytest.NewLedger(registrytest.NewPhrase(), f.device)
+	f.named(t, f.ledger.Newest())
+	f.ledger.ChangePhrase(f.device, registrytest.NewPhrase())
+	restart := startOver(stateChange(f.ledger, f.device, 1, f.ledger.Entries...), head, 1, "")
+	restart["permission"] = permit(t, f.handler, managedStateAccount, "phrase_change", f.ledger.Phrase)
+	requireStored(t, f, f.post(t, restart, http.StatusOK), 1)
+	requireRecoveryKeyID(t, f, f.ledger.Phrase)
+}
+
+// The server replaced a chain, then lost everything, the record of the
+// replacement included, and the bridge still names the replaced chain. The
+// chain that took its place comes back whole with a permission, and the name is
+// noted as replaced again.
+func TestAChainComesBackAfterTheRecordOfItsStartOverWasLost(t *testing.T) {
+	f := newManagedStateFixture(t, serverTestOptions{}).setUp(t)
+	replaced := f.ledger.Newest()
+	f.ledger = registrytest.NewLedger(registrytest.NewPhrase(), f.device)
+	f.ledger.AddDevice(f.device, registrytest.NewDevice())
+	f.ledger.ChangePhrase(f.device, registrytest.NewPhrase())
+	f.loseSyncState(t)
+	if !f.named(t, replaced).NamedEntryMissing {
+		t.Fatal("the replaced entry is not missed")
+	}
+	restart := startOver(stateChange(f.ledger, f.device, 1, f.ledger.Entries...), nil, 0, "")
+	f.refuse(t, http.MethodPost, "/sync/state", restart, http.StatusForbidden, "state_permission_required")
+	restart["permission"] = permit(t, f.handler, managedStateAccount, "start_over", f.ledger.Phrase)
+	requireStored(t, f, f.post(t, restart, http.StatusOK), 1)
+	if f.named(t, replaced).NamedEntryMissing {
+		t.Fatal("the replaced entry is missed again")
+	}
+}
+
+// A minted session reaches the sync routes. The device it attaches is a row for
+// sessions: the signed registry does not list it, and nothing it signs is taken.
+func TestAMintedSessionAddsNoDeviceToTheRegistry(t *testing.T) {
+	f := newManagedStateFixture(t, serverTestOptions{}).setUp(t)
+	before := syncState(t, f.handler, f.owner.SessionToken)
+	head := f.ledger.Newest().HashHex()
+
+	f.owner.SessionToken = mintManaged(t, f.handler, managedStateAccount, map[string]any{"state_permissions": true}).SessionToken
+	unlisted := registrytest.NewDevice()
+	attachTestDevice(t, f.handler, f.owner.SessionToken, unlisted.ID, "Unlisted")
+	if after := syncState(t, f.handler, f.owner.SessionToken); after != before {
+		t.Fatalf("a mint and an attach changed the account\nbefore: %s\nafter: %s", before, after)
+	}
+
+	f.refuse(t, http.MethodPut, "/sync/blob",
+		with(blobJSON(6, 2, f.ledger.Envelope(unlisted, 2)), map[string]any{"expected_generation": 1}), http.StatusConflict, "blob_registry_mismatch")
+	f.refuse(t, http.MethodPost, "/sync/state", map[string]any{
+		"operation": "append", "entries": signedJSON(upTo(f.ledger, 1).AddDevice(unlisted, unlisted)),
+		"expected_registry_hash": head, "expected_generation": 1,
+	}, http.StatusBadRequest, "invalid_registry_entry")
 }
 
 func TestAMintRefusesAnImpossibleExpectedEntry(t *testing.T) {

@@ -60,20 +60,64 @@ func managedStartOver() StateWrite {
 	return write
 }
 
+// managedReturn is a start-over whose chain contains the outstanding entry it
+// names on store.
+func managedReturn(t *testing.T, store *Store) StateWrite {
+	t.Helper()
+	if _, err := store.db.Exec(`UPDATE managed_expected_entries SET seq = 1, entry_hash = 'returned'`); err != nil {
+		t.Fatalf("name an entry: %v", err)
+	}
+	write := managedStartOver()
+	write.Entries = registryEntries(0, 3)
+	write.Entries[0].EntryHashHex = "first"
+	write.Entries[1].EntryHashHex = "returned"
+	return write
+}
+
+// A start-over that brings the outstanding entry back spends no permission and
+// does not note that entry as replaced.
+func TestAStartOverThatReturnsTheOutstandingEntry(t *testing.T) {
+	store := seedManagedState(t)
+	if err := store.WriteState(context.Background(), managedReturn(t, store), managedCaller); err != nil {
+		t.Fatalf("start over: %v", err)
+	}
+	if countStateRows(t, store, "managed_state_permissions") != 1 || countStateRows(t, store, "managed_expected_entries") != 0 {
+		t.Fatal("the permission was spent or the outstanding entry stayed")
+	}
+	var replaced string
+	if err := store.db.QueryRow(`SELECT group_concat(entry_hash) FROM replaced_registry_entries`).Scan(&replaced); err != nil {
+		t.Fatalf("read replaced names: %v", err)
+	}
+	if replaced != registryHash(0) {
+		t.Fatalf("replaced names are %q, want the stored entry only", replaced)
+	}
+}
+
 // A fault at any step a managed start-over adds leaves the old state, the
 // outstanding entry and the unspent permission.
 func TestAFaultInAManagedStartOverSpendsNothing(t *testing.T) {
-	for _, step := range []string{
-		"DELETE ON managed_state_permissions", "INSERT ON replaced_registry_entries",
-		"DELETE ON managed_expected_entries", "INSERT ON encrypted_blobs",
+	permitted := func(*testing.T, *Store) StateWrite { return managedStartOver() }
+	for _, tc := range []struct {
+		name  string
+		step  string
+		write func(t *testing.T, store *Store) StateWrite
+	}{
+		{"permission", "DELETE ON managed_state_permissions", permitted},
+		{"replaced names", "INSERT ON replaced_registry_entries", permitted},
+		{"outstanding entry", "DELETE ON managed_expected_entries", permitted},
+		{"blob", "INSERT ON encrypted_blobs", permitted},
+		{"replaced names of a return", "INSERT ON replaced_registry_entries", managedReturn},
+		{"second entry of a return", "INSERT ON device_registry_entries WHEN NEW.seq = 1", managedReturn},
+		{"blob of a return", "INSERT ON encrypted_blobs", managedReturn},
 	} {
-		t.Run(step, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			store := seedManagedState(t)
+			write := tc.write(t, store)
 			before := dumpState(t, store)
-			if _, err := store.db.Exec(`CREATE TRIGGER fault BEFORE ` + step + ` BEGIN SELECT RAISE(ABORT, 'injected'); END`); err != nil {
+			if _, err := store.db.Exec(`CREATE TRIGGER fault BEFORE ` + tc.step + ` BEGIN SELECT RAISE(ABORT, 'injected'); END`); err != nil {
 				t.Fatalf("install fault: %v", err)
 			}
-			err := store.WriteState(context.Background(), managedStartOver(), managedCaller)
+			err := store.WriteState(context.Background(), write, managedCaller)
 			if err == nil || !strings.Contains(err.Error(), "injected") {
 				t.Fatalf("expected the injected fault, got %v", err)
 			}

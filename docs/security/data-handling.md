@@ -41,7 +41,7 @@ decrypted payloads.
 | `epoch_key_deliveries` | `account_id`, `recipient_id`, `epoch`, `sig`, `body` | Ciphertext, metadata | The current backup key sealed to one listed device; a new epoch replaces the rows |
 | `recovery_packages_v2` | `account_id`, `recovery_key_id`, `epoch`, `sig`, `body` | Ciphertext, metadata | The current backup key sealed to the recovery phrase's public key; `recovery_key_id` is a one-way tag of that public key |
 | `managed_expected_entries` | `account_id`, `seq`, `entry_hash`, `named_as_of` | Metadata | Managed accounts only: the newest registry entry the managed service remembers, while the stored registry lacks it |
-| `replaced_registry_entries` | `account_id`, `entry_hash` | Metadata | Managed accounts only: hashes of the entries a permitted start-over replaced |
+| `replaced_registry_entries` | `account_id`, `entry_hash` | Metadata | Managed accounts only: hashes of the entries a start-over replaced |
 | `managed_state_permissions` | `account_id`, `token_hash`, `operation`, `recovery_key_id`, `valid_until` | Credential (hash) | Managed accounts only: one permission for one phrase change or start-over, valid for 10 minutes and single-use; the token is stored as SHA-256 only |
 | `password_reset_tokens` | `account_id`, `token_hash`, `created_at`, `expires_at`, `consumed_at` | Credential (hash) | One row per account; token valid for 30 minutes and single-use |
 | `totp_challenges` | `challenge_id_hash`, `account_id`, `created_at`, `expires_at`, `failed_attempts` | Credential (hash) | Valid for 5 minutes, locked after 5 failed attempts |
