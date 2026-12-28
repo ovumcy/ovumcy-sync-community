@@ -273,9 +273,15 @@ snapshot.
   also turns on the device-row rule above. The owner's data is not touched:
   nothing was stored, and the owner's app does not accept a registry its phone
   is not listed in. The owner's own first write then answers `409
-  registry_conflict`, and the way out is `operation: "start_over"` on `POST
-  /sync/state` with the password (and the TOTP code when enrolled), which
-  replaces the planted registry whole. Accepted: a password at first setup would
+  registry_conflict` (`409 protocol_2_required` to an app that writes protocol 1
+  only, which stores no backup until it is updated), and the way out is
+  `operation: "start_over"` on `POST /sync/state` with the password (and the
+  TOTP code when enrolled), which replaces the planted registry whole. While the
+  stolen session lives it can hold that write up: it spends the account's
+  budget for the route and for wrong passwords (`429`), or keeps changing the
+  state the write has to name (`409`). So the owner first ends the other
+  sessions by changing the password, or by a recovery-code reset when the
+  password budget is spent, and then starts over. Accepted: a password at first setup would
   ask every owner for it to protect an empty account. A managed account has no
   password to start over with, so it can store no registry at all (`403
   managed_account_step_up`). Pinned by `TestStartOverReplacesWhateverIsStored`
