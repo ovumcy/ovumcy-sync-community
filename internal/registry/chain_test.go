@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -571,6 +572,7 @@ func TestReadingAnEntryTakesItsStepsInOrder(t *testing.T) {
 		{"co-signature empty", object(map[string]any{"body": valid.Body, "sig": valid.Sig, "cosig": ""}), ErrMalformed},
 		{"body as a list of bytes", object(map[string]any{"body": []int{123}, "sig": valid.Sig}), ErrMalformed},
 		{"body with a line end", object(map[string]any{"body": base64.StdEncoding.EncodeToString(valid.Body) + "\n", "sig": valid.Sig}), ErrMalformed},
+		{"body too long to decode", object(map[string]any{"body": strings.Repeat("*", 2*MaxEntryBytes), "sig": valid.Sig}), ErrTooLarge},
 		{"null", []byte("null"), ErrMalformed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -587,8 +589,37 @@ func TestReadingAnEntryTakesItsStepsInOrder(t *testing.T) {
 			}
 		})
 	}
-	if json.Unmarshal([]byte(`"text"`), new(Signed)) == nil {
-		t.Fatal("a text is taken for a signed object")
+	for _, broken := range []string{``, `"text"`, `[]`, `{1:2}`, `{"body"`, `{"other":`} {
+		if new(Signed).UnmarshalJSON([]byte(broken)) == nil {
+			t.Errorf("%q is taken for a signed object", broken)
+		}
+	}
+}
+
+// Members that are passed over leave nothing behind, so a small request cannot
+// take many times its size in memory.
+func TestUnknownMembersAreNotKept(t *testing.T) {
+	const members = 100_000
+	var object bytes.Buffer
+	object.WriteString(`{"sig":"00"`)
+	for i := range members {
+		fmt.Fprintf(&object, `,"%x":1`, i)
+	}
+	object.WriteString(`}`)
+
+	var signed Signed
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	if err := signed.UnmarshalJSON(object.Bytes()); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	runtime.ReadMemStats(&after)
+	if signed.Sig != "00" {
+		t.Fatalf("got signature %q", signed.Sig)
+	}
+	// A map of the members takes over 100 bytes for each.
+	if perMember := (after.TotalAlloc - before.TotalAlloc) / members; perMember > 80 {
+		t.Fatalf("a member that is passed over takes %d bytes", perMember)
 	}
 }
 
