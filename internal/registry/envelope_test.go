@@ -1,0 +1,76 @@
+package registry_test
+
+import (
+	"errors"
+	"slices"
+	"testing"
+
+	"github.com/ovumcy/ovumcy-sync-community/internal/registry"
+	"github.com/ovumcy/ovumcy-sync-community/internal/registry/registrytest"
+)
+
+func TestVerifyEnvelopeHoldsABlobToTheNewestEntry(t *testing.T) {
+	const generation = 7
+	device, removed := registrytest.NewDevice(), registrytest.NewDevice()
+	ledger := registrytest.NewLedger(registrytest.NewPhrase(), device)
+	ledger.AddDevice(device, removed)
+	earlierEpoch := ledger.Envelope(device, generation)
+	ledger.Revoke(device, removed)
+	good := ledger.Envelope(device, generation)
+
+	flipped := func(at int) []byte {
+		envelope := slices.Clone(good)
+		envelope[(at+len(envelope))%len(envelope)] ^= 1
+		return envelope
+	}
+	for _, tc := range []struct {
+		name       string
+		envelope   []byte
+		generation int64
+		want       error
+	}{
+		{"a listed device's blob", good, generation, nil},
+		{"counter below the generation", good, generation + 1, registry.ErrEnvelope},
+		{"generation zero", ledger.Envelope(device, 0), 0, registry.ErrEnvelope},
+		{"empty", nil, generation, registry.ErrEnvelope},
+		{"one byte short of the smallest envelope", good[:86+24+4+16+64-1], generation, registry.ErrEnvelope},
+		{"another format", flipped(0), generation, registry.ErrEnvelope},
+		{"another suite", flipped(1), generation, registry.ErrEnvelope},
+		{"another scope", flipped(2), generation, registry.ErrEnvelopeState},
+		{"an earlier epoch", earlierEpoch, generation, registry.ErrEnvelopeState},
+		{"a removed author", ledger.Envelope(removed, generation), generation, registry.ErrEnvelopeState},
+		{"changed registry_seq", flipped(30), generation, registry.ErrEnvelope},
+		{"changed nonce", flipped(86), generation, registry.ErrEnvelope},
+		{"changed ciphertext", flipped(86 + 24), generation, registry.ErrEnvelope},
+		{"changed signature", flipped(-1), generation, registry.ErrEnvelope},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := registry.VerifyEnvelope(ledger.Newest(), tc.envelope, tc.generation); !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// The helper other packages build their requests with follows the same rules.
+func TestLedgerMakesAChainTheRulesAccept(t *testing.T) {
+	a, b := registrytest.NewDevice(), registrytest.NewDevice()
+	ledger := registrytest.NewLedger(registrytest.NewPhrase(), a)
+	ledger.AddDevice(a, b)
+	ledger.Revoke(a, b)
+	ledger.ChangePhrase(a, registrytest.NewPhrase())
+	chain, err := registry.Restore(nil)
+	if err != nil {
+		t.Fatalf("empty chain: %v", err)
+	}
+	for seq, signed := range ledger.Entries {
+		if _, err := chain.Append(signed); err != nil {
+			t.Fatalf("entry %d: %v", seq, err)
+		}
+	}
+	for _, signed := range append(ledger.DeliverAll(a), ledger.Deliver(a, registry.Recovery)) {
+		if _, err := registry.VerifyDelivery(ledger.Newest(), signed); err != nil {
+			t.Fatalf("delivery: %v", err)
+		}
+	}
+}

@@ -22,8 +22,8 @@ type registryPayload struct {
 }
 
 // seedRegistry writes entry bodies, one delivery and a recovery package for
-// the account through a second connection: no route writes them yet. The
-// second entry carries a co-signature.
+// the account through a second connection. The bytes are no signed objects, so
+// the write route would refuse them. The second entry carries a co-signature.
 func seedRegistry(t *testing.T, dbPath, accountID string, bodies ...[]byte) {
 	t.Helper()
 	raw, err := sql.Open("sqlite", dbPath)
@@ -189,18 +189,19 @@ func TestRegistryReadStoreFailuresAreInternal(t *testing.T) {
 	}
 }
 
-// Protocol 2 is advertised only once the server can also write a registry.
-func TestCapabilitiesListProtocolOneOnly(t *testing.T) {
+// A managed account has no password to change its phrase or start over with, so
+// it is not told protocol 2.
+func TestCapabilitiesListTheProtocolsAnAccountCanUseInFull(t *testing.T) {
 	handler := newTestServer(t)
 	managed := provisionManagedAccountWithData(t, handler, "managedacct4321")
-	for _, token := range []string{registerOwner(t, handler).SessionToken, managed} {
+	for token, want := range map[string][]int{registerOwner(t, handler).SessionToken: {1, 2}, managed: {1}} {
 		var document struct {
 			ProtocolVersions []int     `json:"protocol_versions"`
 			Features         *[]string `json:"features"`
 		}
 		response := performJSONRequest(t, handler, http.MethodGet, "/sync/capabilities", nil, token, http.StatusOK)
 		decodeResponse(t, response.Body.Bytes(), &document)
-		if !slices.Equal(document.ProtocolVersions, []int{1}) || document.Features == nil || len(*document.Features) != 0 {
+		if !slices.Equal(document.ProtocolVersions, want) || document.Features == nil || len(*document.Features) != 0 {
 			t.Fatalf("unexpected protocol advertisement: %s", response.Body.String())
 		}
 	}

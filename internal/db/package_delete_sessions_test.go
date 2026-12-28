@@ -70,7 +70,10 @@ func TestPackageRemovalPatternSeesEverySpelling(t *testing.T) {
 // account's package. It stays sound only while no path removes a package row
 // and leaves that account's sessions live: the only removals are the
 // accountChildTables loop, which deletes sessions in the same transaction, and
-// the accounts-row cascade, which takes both.
+// the accounts-row cascade, which takes both. The start-over in state_write.go
+// is the one exception and keeps the sessions: it stores a registry in the same
+// transaction, and while one is stored no session can put a package
+// (TestAStartOverLeavesNoRoomForAPackage).
 func TestEveryPackageDeleteAlsoDeletesSessions(t *testing.T) {
 	children := accountChildTables[:]
 	if !slices.Contains(children, "recovery_key_packages") || !slices.Contains(children, "sessions") {
@@ -94,7 +97,14 @@ func TestEveryPackageDeleteAlsoDeletesSessions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", source, err)
 		}
-		if match := packageRemoval.Find(body); match != nil {
+		matches := packageRemoval.FindAll(body, -1)
+		if source == "state_write.go" {
+			if len(matches) != 1 {
+				t.Errorf("%s removes package rows in %d places, want the start-over's one", source, len(matches))
+			}
+			matches = nil
+		}
+		for _, match := range matches {
 			t.Errorf("%s removes package rows directly (%q): delete them through deleteAccountChildRows so sessions go too", source, match)
 		}
 		if strings.HasSuffix(source, ".go") {

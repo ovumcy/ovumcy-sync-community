@@ -308,17 +308,10 @@ func (s *SyncService) PutBlob(
 	// expected generation of 0 inserts only while no blob is stored.
 	stored, err := s.store.UpsertEncryptedBlobAtRegistry(ctx, sessionTokenHash, registryHash, ceiling, blob, input.ExpectedGeneration)
 	if err != nil {
-		switch {
-		case errors.Is(err, db.ErrRegistryConflict):
-			return models.EncryptedBlob{}, ErrRegistryConflict
-		case errors.Is(err, db.ErrStaleGeneration):
-			return models.EncryptedBlob{}, ErrStaleGeneration
-		case errors.Is(err, db.ErrGenerationOutOfRange):
+		if errors.Is(err, db.ErrGenerationOutOfRange) {
 			return models.EncryptedBlob{}, ErrInvalidBlob
-		case errors.Is(err, db.ErrSessionRevoked), errors.Is(err, db.ErrNotFound):
-			return models.EncryptedBlob{}, ErrUnauthorized
 		}
-		return models.EncryptedBlob{}, err
+		return models.EncryptedBlob{}, stateWriteError(err)
 	}
 	return stored, nil
 }
