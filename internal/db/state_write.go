@@ -28,6 +28,8 @@ type StateHead struct {
 	// ExpectedEntry is the entry the managed service remembers while the chain
 	// lacks it; nil otherwise and on every self-hosted account.
 	ExpectedEntry *models.RegistryHead
+	// BridgeStateWrites is models.Account's, read with the rest of the head.
+	BridgeStateWrites bool
 }
 
 const stateHeadSQL = `
@@ -37,7 +39,8 @@ SELECT
   COALESCE((SELECT generation FROM encrypted_blobs WHERE account_id = ?1), 0),
   EXISTS (SELECT 1 FROM recovery_key_packages WHERE account_id = ?1),
   (SELECT seq FROM managed_expected_entries WHERE account_id = ?1),
-  (SELECT entry_hash FROM managed_expected_entries WHERE account_id = ?1)`
+  (SELECT entry_hash FROM managed_expected_entries WHERE account_id = ?1),
+  EXISTS (SELECT 1 FROM accounts WHERE id = ?1 AND bridge_state_writes)`
 
 // ReadStateHead reads the account's state head. Outside a transaction it is
 // advisory: WriteState reads it again before it writes.
@@ -50,7 +53,8 @@ func readStateHead(ctx context.Context, querier rowQueryer, accountID string) (S
 	var expectedSeq sql.NullInt64
 	var expectedHash sql.NullString
 	if err := querier.QueryRowContext(ctx, stateHeadSQL, accountID).Scan(
-		&head.RegistryHashHex, &head.NewestBody, &head.BlobGeneration, &head.HasRecoveryPackageV1, &expectedSeq, &expectedHash); err != nil {
+		&head.RegistryHashHex, &head.NewestBody, &head.BlobGeneration, &head.HasRecoveryPackageV1,
+		&expectedSeq, &expectedHash, &head.BridgeStateWrites); err != nil {
 		return StateHead{}, fmt.Errorf("read state head: %w", err)
 	}
 	if expectedSeq.Valid {
@@ -191,6 +195,9 @@ func (s *Store) admitStateWrite(ctx context.Context, tx *sql.Tx, write StateWrit
 	}
 	if !guard.Managed {
 		return nil
+	}
+	if !head.BridgeStateWrites {
+		return ErrStateWritesClosed
 	}
 	if err := s.permitManagedWrite(ctx, tx, write, head, guard.PermissionHash); err != nil {
 		return err

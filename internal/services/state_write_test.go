@@ -60,15 +60,27 @@ func TestChainReadAfterAnotherWriteIsAConflict(t *testing.T) {
 	}
 }
 
-func TestStateWriteWithoutItsSessionStoresNothing(t *testing.T) {
+// What the request read before its transaction may be out of date by then: its
+// session is gone, or a mint without permissions closed the managed account's
+// state writes.
+func TestStateWriteOvertakenByARevokeOrAMintStoresNothing(t *testing.T) {
 	syncService, registered := newRekeyFixture(t)
 	ctx := context.Background()
 	device := registrytest.NewDevice()
 	ledger := registrytest.NewLedger(registrytest.NewPhrase(), device)
-	if _, _, err := syncService.WriteState(ctx, models.Account{ID: registered.AccountID}, StepUp{SessionTokenHash: "gone"}, genesisInput(ledger, device)); !errors.Is(err, ErrUnauthorized) {
-		t.Fatalf("got %v, want ErrUnauthorized", err)
-	}
-	if listed, err := syncService.store.HasRegistry(ctx, registered.AccountID); err != nil || listed {
-		t.Fatalf("registry stored = %v, %v", listed, err)
+	for _, tc := range []struct {
+		account models.Account
+		stepUp  StepUp
+		want    error
+	}{
+		{models.Account{ID: registered.AccountID}, StepUp{SessionTokenHash: "gone"}, ErrUnauthorized},
+		{models.Account{ID: registered.AccountID, Mode: "managed", BridgeStateWrites: true}, ownerStepUp(registered), ErrManagedStepUp},
+	} {
+		if _, _, err := syncService.WriteState(ctx, tc.account, tc.stepUp, genesisInput(ledger, device)); !errors.Is(err, tc.want) {
+			t.Fatalf("got %v, want %v", err, tc.want)
+		}
+		if listed, err := syncService.store.HasRegistry(ctx, registered.AccountID); err != nil || listed {
+			t.Fatalf("registry stored = %v, %v", listed, err)
+		}
 	}
 }

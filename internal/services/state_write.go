@@ -362,6 +362,8 @@ func stateWriteError(err error) error {
 		return ErrNamedEntryMissing
 	case errors.Is(err, db.ErrStatePermissionRequired):
 		return ErrStatePermissionRequired
+	case errors.Is(err, db.ErrStateWritesClosed):
+		return ErrManagedStepUp
 	}
 	return stepUpWriteError(err)
 }

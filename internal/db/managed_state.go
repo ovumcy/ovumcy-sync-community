@@ -17,6 +17,9 @@ var (
 	// ErrStatePermissionRequired refuses a managed phrase change or start-over
 	// without a live permission for exactly this account, operation and key.
 	ErrStatePermissionRequired = errors.New("state_permission_required")
+	// ErrStateWritesClosed refuses a managed write that a mint without
+	// permissions overtook.
+	ErrStateWritesClosed = errors.New("state_writes_closed")
 )
 
 // The operations a managed state permission is issued for.
