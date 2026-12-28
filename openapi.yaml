@@ -2416,7 +2416,7 @@ paths:
                 $ref: "#/components/schemas/StateWriteResponse"
         "400":
           description: |
-            `invalid_state_write`: an unknown `operation`, no entry, a malformed `expected_registry_hash`, an absent or negative `expected_generation`, or a new epoch without its blob, recovery package or a delivery per listed device. `invalid_registry_entry`: an entry breaks a rule of the registry (form, keys, signature, order, or a `start_over` that keeps the stored `scope_id`). `registry_entry_unsupported`: an entry has a `format` or `min_protocol` later than this server reads; keep everything stored on the device and ask for an update of the server, because the entry itself may be right. It is judged before any signature. `invalid_delivery`: a delivery is malformed, wrongly signed, for no listed device, or sent twice. `invalid_recovery_package`: the same for the recovery package. `invalid_blob`: the blob fails `PUT /sync/blob`'s validation, has a `schema_version` under 6, or its envelope is malformed, wrongly signed or counts another generation. `invalid_ciphertext`: ciphertext_base64 is not valid base64. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`).
+            `invalid_state_write`: an unknown `operation`, no entry, more than 512 entries or 32 deliveries (whatever they hold: the lists are counted before an object is read), a malformed `expected_registry_hash`, an absent or negative `expected_generation`, or a new epoch without its blob, recovery package or a delivery per listed device. `invalid_registry_entry`: an entry breaks a rule of the registry (form, keys, signature, order, or a `start_over` that keeps the stored `scope_id`). `registry_entry_unsupported`: an entry has a `format` or `min_protocol` later than this server reads; keep everything stored on the device and ask for an update of the server, because the entry itself may be right. It is judged before any signature. `invalid_delivery`: a delivery is malformed, wrongly signed, for no listed device, or sent twice. `invalid_recovery_package`: the same for the recovery package. `invalid_blob`: the blob fails `PUT /sync/blob`'s validation, has a `schema_version` under 6, or its envelope is malformed, wrongly signed or counts another generation. `invalid_ciphertext`: ciphertext_base64 is not valid base64. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`).
           content:
             application/json:
               schema:
@@ -3505,12 +3505,14 @@ components:
         entries:
           type: array
           minItems: 1
-          description: The new registry entries, oldest first; for `start_over` a whole chain from its first entry.
+          maxItems: 512
+          description: The new registry entries, oldest first; for `start_over` a whole chain from its first entry. A registry holds 512 entries at most.
           items:
             $ref: "#/components/schemas/SignedObject"
         deliveries:
           type: array
-          description: The epoch key sealed to devices the newest entry lists, at most one per device.
+          maxItems: 32
+          description: The epoch key sealed to devices the newest entry lists, at most one per device. An entry of 64 KiB has room for 32 devices.
           items:
             $ref: "#/components/schemas/SignedObject"
         recovery_package:

@@ -2,10 +2,12 @@ package api
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/models"
+	"github.com/ovumcy/ovumcy-sync-community/internal/registry"
 	"github.com/ovumcy/ovumcy-sync-community/internal/security"
 	"github.com/ovumcy/ovumcy-sync-community/internal/services"
 )
@@ -17,7 +19,55 @@ const (
 	// chainRequestBytes takes a whole chain sent again: 512 entries of 64 KB in
 	// base64 with their signatures. Such a request holds the one chain slot.
 	chainRequestBytes = 44 << 20
+	// maxStateDeliveries is one delivery for each device that fits into an entry
+	// (registry.MaxEntryBytes).
+	maxStateDeliveries = 32
 )
+
+// signedList is a JSON array of at most limit signed objects. The array is
+// counted before any object is built: an empty object takes 3 bytes of the
+// request and many times that in memory. tooMany is a field and no decode
+// error, which would reach the client as invalid_json.
+type signedList struct {
+	limit   int
+	objects []services.SignedObject
+	tooMany bool
+}
+
+func (l *signedList) UnmarshalJSON(data []byte) error {
+	l.objects, l.tooMany = nil, arrayIsLonger(data, l.limit)
+	if l.tooMany {
+		return nil
+	}
+	return json.Unmarshal(data, &l.objects)
+}
+
+// arrayIsLonger reports whether data, one valid JSON value, is an array of more
+// than limit elements. It reads no further than the first one past the limit.
+func arrayIsLonger(data []byte, limit int) bool {
+	if len(data) == 0 || data[0] != '[' {
+		return false
+	}
+	depth, commas, inText := 0, 0, false
+	for i := 0; i < len(data); i++ {
+		switch c := data[i]; {
+		case inText && c == '\\':
+			i++
+		case c == '"':
+			inText = !inText
+		case inText:
+		case c == '[' || c == '{':
+			depth++
+		case c == ']' || c == '}':
+			depth--
+		case c == ',' && depth == 1:
+			if commas++; commas >= limit {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // stateWriteRequest is POST /sync/state's body. A null or absent
 // expected_registry_hash says that the client saw no registry;
@@ -26,23 +76,31 @@ const (
 // request: the app reads one the same way, and an entry of a later format can
 // carry others.
 type stateWriteRequest struct {
-	Operation            string                  `json:"operation"`
-	Entries              []services.SignedObject `json:"entries"`
-	Deliveries           []services.SignedObject `json:"deliveries"`
-	RecoveryPackage      *services.SignedObject  `json:"recovery_package"`
-	Blob                 *rekeyBlobRequest       `json:"blob"`
-	ExpectedRegistryHash *string                 `json:"expected_registry_hash"`
-	ExpectedGeneration   *int64                  `json:"expected_generation"`
-	CurrentPassword      string                  `json:"current_password"`
-	Code                 string                  `json:"code"`
-	Permission           string                  `json:"permission"`
+	Operation            string                 `json:"operation"`
+	Entries              signedList             `json:"entries"`
+	Deliveries           signedList             `json:"deliveries"`
+	RecoveryPackage      *services.SignedObject `json:"recovery_package"`
+	Blob                 *rekeyBlobRequest      `json:"blob"`
+	ExpectedRegistryHash *string                `json:"expected_registry_hash"`
+	ExpectedGeneration   *int64                 `json:"expected_generation"`
+	CurrentPassword      string                 `json:"current_password"`
+	Code                 string                 `json:"code"`
+	Permission           string                 `json:"permission"`
+}
+
+// newStateWriteRequest returns a request to decode into, with its limits set.
+func newStateWriteRequest() stateWriteRequest {
+	return stateWriteRequest{
+		Entries:    signedList{limit: registry.MaxChainEntries},
+		Deliveries: signedList{limit: maxStateDeliveries},
+	}
 }
 
 func (r stateWriteRequest) input() (services.StateWriteInput, error) {
 	input := services.StateWriteInput{
 		Operation:               r.Operation,
-		Entries:                 r.Entries,
-		Deliveries:              r.Deliveries,
+		Entries:                 r.Entries.objects,
+		Deliveries:              r.Deliveries.objects,
 		RecoveryPackage:         r.RecoveryPackage,
 		ExpectedRegistryHashHex: r.ExpectedRegistryHash,
 		ExpectedGeneration:      r.ExpectedGeneration,
@@ -96,8 +154,12 @@ func (s *Server) handlePostState(
 		limit = s.maxBlobRequestBytes + chainRequestBytes
 	}
 
-	var payload stateWriteRequest
+	payload := newStateWriteRequest()
 	if !decodeJSON(writer, request, &payload, limit) {
+		return
+	}
+	if payload.Entries.tooMany || payload.Deliveries.tooMany {
+		writeStateError(writer, services.ErrInvalidStateWrite)
 		return
 	}
 	input, err := payload.input()
