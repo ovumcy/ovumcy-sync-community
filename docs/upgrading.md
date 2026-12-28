@@ -208,6 +208,22 @@ managed service works with this server as before.
 An older image refuses the migrated database, so rolling back means restoring the backup taken
 before `migrate`.
 
+## Restarts end the sessions of managed accounts
+
+From the first release after v0.4.7, every start of `serve` ends all sessions of managed accounts and
+every open state permission before it listens, and logs the number of sessions. A database restored
+from a backup would otherwise accept the sessions of its time again. Self-hosted accounts stay signed
+in; `migrate` and the other commands end nothing.
+
+- The managed service issues a new session when an app next syncs. A managed sync that is running
+  during the restart gets a `401`, and the app may then ask that person to sign in again. Restart
+  when few people sync.
+- Run one `serve` per database. If a second one starts while the first still runs, it ends the
+  sessions the first has just issued, and those clients get a `401` once more.
+- If the step fails, for example because another process holds the database's write lock or the disk
+  is full, `serve` exits with `end managed sessions: ...` and ends nothing. Fix the cause and start it
+  again.
+
 ## Rollback limits
 
 - Migrations are forward-only; there are no down-migrations.
@@ -223,9 +239,10 @@ before `migrate`.
 - **A restore also undoes security changes made since the backup.** Sessions signed out or revoked
   since then work again until they expire, and a changed password, recovery code or 2FA setup is back
   to its old value; an account deleted since then is back too, and so is a recovery-code reset the
-  owner has cancelled, which would then complete at a later sign-in and remove 2FA. After `migrate`
-  and before you start the server on the restored file, end every session and drop every waiting
-  reset:
+  owner has cancelled, which would then complete at a later sign-in and remove 2FA. `serve` ends the
+  sessions of managed accounts by itself (see above), but only from the first release after v0.4.7, and
+  never those of self-hosted accounts. So after `migrate` and before you start the server on the
+  restored file, end every session and drop every waiting reset:
 
   ```sh
   sqlite3 ./data/ovumcy-sync-community.sqlite "DELETE FROM sessions; DELETE FROM password_reset_tokens;"

@@ -106,7 +106,9 @@ sealed to a listed device or to the phrase.
   `MAX_SESSIONS_PER_ACCOUNT` revokes the account's oldest-created sessions, which bounds how many
   sessions an account accumulates; it is not a revocation lever for a stolen token, which survives
   as long as newer sign-ins stay under the cap. Devices can be listed
-  and removed. Expired rows are erased by the sweep.
+  and removed. Expired rows are erased by the sweep. Every start of `serve` ends the sessions and
+  state permissions of managed accounts (`Store.EndManagedSessions`), so a database restored from a
+  backup does not bring them back; for self-hosted accounts the restore runbook ends them.
 - Residual: a stolen token is valid until expiry or revocation. A session binds to the first device
   it attaches and cannot attach another, so removing that device revokes it; but the device id is
   client-asserted, so a holder replaying the token under the same id is indistinguishable, and a

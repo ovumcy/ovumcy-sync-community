@@ -1176,6 +1176,9 @@ paths:
         service replaces what it remembers with the answer unless
         `named_entry_missing` is true.
 
+        A minted session ends at the next start of this server at the latest,
+        and so does an unused state permission: mint again after a 401.
+
         A minted session gives access to the transport only. Neither the mint
         nor a device that the session attaches (`POST /sync/devices`) adds a
         device to the signed registry; only a registry entry signed by a

@@ -297,10 +297,15 @@ snapshot.
   decides, not this server: when the database is lost or restored and
   `ovumcy-managed` has not heard of a removal or start-over yet, the entry it
   remembers is an earlier one, and a phone the owner has since removed could
-  bring that registry back. Accepted: the service hears of every change at the
-  account's next session mint, and the alternative locks owners out of a
-  restored server until they re-authenticate. A self-hosted account always
-  needs its password to replace one registry with another.
+  bring that registry back. The same follows when `ovumcy-managed` is itself
+  restored to an older copy together with this server: it has then forgotten a
+  removal or start-over it had heard of. Accepted: the service hears of every
+  change at the account's next session mint, and the alternative locks owners
+  out of a restored server until they re-authenticate. A session or permission
+  that the restored database brings back is of no use for this: `serve` ends
+  them at its start, so the account is written to only after a new mint, which
+  names the entry the service remembers. A self-hosted account always needs its
+  password to replace one registry with another.
 - **One account can hold the single slot for a whole registry sent again.** A
   `POST /sync/state` over 4 MiB beside its blob, or of undeclared size, takes a
   server-wide slot of its own for as long as its body takes to arrive, at most
@@ -574,6 +579,7 @@ them and verifies every entry itself.
 | A permission is issued only to a live managed account and only for an authorization at most 10 minutes old and newer than the last revoke; it is stored as a SHA-256 and never logged, and a session revoke, a lapse and an account erase drop it | `TestStatePermissionRefusals`, `TestNoStatePermissionReachesTheLogOrTheDatabase` in [internal/api/managed_state_test.go](internal/api/managed_state_test.go); `TestAGrantNeedsALiveManagedAccount`, `TestEndingManagedAccessDropsThePermission` in [internal/db/managed_state_test.go](internal/db/managed_state_test.go) |
 | When the stored registry lacks the entry the managed service remembers (a restored or emptied database), the account accepts only a registry that contains it, or a permitted start-over; a shorter one from a removed device answers 409 `named_entry_missing`, and blobs are refused meanwhile | `TestALostChainComesBackWholeOrNotAtAll`, `TestAPermittedStartOverEndsTheWaitForALostEntry` in [internal/api/managed_state_test.go](internal/api/managed_state_test.go); `TestWritersReCheckTheOutstandingEntry`, `TestAPhraseChangeSpendsAPermissionUnlessItIsRemembered` in [internal/db/managed_state_test.go](internal/db/managed_state_test.go) |
 | A managed start-over needs no permission in one case only: the server lacks the remembered entry and the registry it brings contains it. A phrase change after that entry still needs a `phrase_change` permission, a removed device's shorter registry a `start_over` one, and the entry that came back is not noted as replaced, so a second loss is noticed | `TestADatabaseFromBeforeAStartOverTakesTheLaterChainBack`, `TestAPhraseChangeAfterTheNamedEntryComesBackWithAPermission`, `TestAChainComesBackAfterTheRecordOfItsStartOverWasLost` in [internal/api/managed_state_test.go](internal/api/managed_state_test.go); `TestAStartOverThatReturnsTheOutstandingEntry` in [internal/db/managed_state_test.go](internal/db/managed_state_test.go) |
+| `serve` ends every session of a managed account and every state permission before it listens, on every start, so a restored database does not accept those of its time again; when that fails the server does not start and nothing is ended. Self-hosted sessions stay, no other command ends any, and the log names their number only | `TestEveryStartEndsManagedSessionsAndLogsTheirNumberOnly`, `TestServeStopsWhenManagedSessionsCannotBeEnded`, `TestOtherCommandsEndNoSession` in [cmd/ovumcy-sync-community/end_managed_sessions_test.go](cmd/ovumcy-sync-community/end_managed_sessions_test.go); `TestEndManagedSessionsKeepsSelfHostedOnes`, `TestAFailedEndOfManagedSessionsEndsNone` in [internal/db/managed_state_test.go](internal/db/managed_state_test.go); `TestSessionsOfARestoredCopyCannotForkTheRegistry` in [internal/api/managed_state_test.go](internal/api/managed_state_test.go) |
 | A session minted over the bridge adds no device to the signed registry, and neither does a device row it attaches | `TestAMintedSessionAddsNoDeviceToTheRegistry` in [internal/api/managed_state_test.go](internal/api/managed_state_test.go) |
 | A blob whose envelope names a registry entry later than the newest stored one answers 409 `blob_registry_mismatch`, not the 400 of a bad signature, so a device can tell that the server lost entries | `TestVerifyEnvelopeHoldsABlobToTheNewestEntry` in [internal/registry/envelope_test.go](internal/registry/envelope_test.go) |
 | Migration 0020 leaves the rows of a populated older database as they were | `TestMigration0020KeepsAPopulatedPreviousSchema` in [internal/db/device_registry_test.go](internal/db/device_registry_test.go) |

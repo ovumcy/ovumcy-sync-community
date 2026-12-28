@@ -159,6 +159,18 @@ func warnReservedNamespaceAccounts(ctx context.Context, store *db.Store) {
 	log.Printf("warning: %d self-hosted account(s) hold a login in the reserved managed: namespace; they cannot sign in by password (sessions issued earlier stay valid until they expire) and block the managed bridge for those ids", count)
 }
 
+// endManagedSessions runs on every start, since the server cannot tell a
+// restored database from its own. An error stops the start: the server must not
+// listen with sessions it meant to end.
+func endManagedSessions(ctx context.Context, store *db.Store) error {
+	ended, err := store.EndManagedSessions(ctx)
+	if err != nil {
+		return fmt.Errorf("end managed sessions: %w", err)
+	}
+	log.Printf("ended %d managed session(s) from before this start", ended)
+	return nil
+}
+
 func runServe(cfg config.Config) error {
 	// Before the database opens: an unreadable certificate stops startup
 	// without touching the volume.
@@ -186,6 +198,9 @@ func runServe(cfg config.Config) error {
 		return fmt.Errorf("database schema is not initialized; run `ovumcy-sync-community migrate` first")
 	}
 	if err := checkFieldKeyStrength(readyCtx, store, cfg); err != nil {
+		return err
+	}
+	if err := endManagedSessions(readyCtx, store); err != nil {
 		return err
 	}
 	warnReservedNamespaceAccounts(readyCtx, store) // codecov:ignore -- process wiring reached only by a full serve; the function is covered by its own tests.

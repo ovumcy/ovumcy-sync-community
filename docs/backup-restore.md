@@ -100,7 +100,9 @@ docker compose run --rm ovumcy-sync-community migrate
 4. End the sessions and waiting password resets the backup brought back. The
    restore undoes every sign-out, revoke and credential change made since the
    backup; the commands and what to tell account owners are in
-   [upgrading.md](upgrading.md) ("Rollback limits").
+   [upgrading.md](upgrading.md) ("Rollback limits"). The sessions of managed
+   accounts end by themselves when `serve` starts; those of self-hosted
+   accounts end only by this step.
 
 5. Start the service again:
 

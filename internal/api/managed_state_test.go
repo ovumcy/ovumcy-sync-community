@@ -2,12 +2,15 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ovumcy/ovumcy-sync-community/internal/db"
 	"github.com/ovumcy/ovumcy-sync-community/internal/logging"
 	"github.com/ovumcy/ovumcy-sync-community/internal/registry"
 	"github.com/ovumcy/ovumcy-sync-community/internal/registry/registrytest"
@@ -257,6 +260,61 @@ func TestAChainComesBackAfterTheRecordOfItsStartOverWasLost(t *testing.T) {
 	requireStored(t, f, f.post(t, restart, http.StatusOK), 1)
 	if f.named(t, replaced).NamedEntryMissing {
 		t.Fatal("the replaced entry is missed again")
+	}
+}
+
+// A copy from before a device's removal holds that device's session and an open
+// permission. With them the device could continue or replace the older chain
+// before the first mint names the lost entry; once they are ended, the owner's
+// chain comes back as after any restore.
+func TestSessionsOfARestoredCopyCannotForkTheRegistry(t *testing.T) {
+	for _, operation := range []string{"append", "start_over"} {
+		t.Run(operation, func(t *testing.T) {
+			f := newManagedStateFixture(t, serverTestOptions{})
+			removed := registrytest.NewDevice()
+			f.ledger.AddDevice(f.device, removed)
+			f.setUp(t)
+			head := f.ledger.Newest().HashHex()
+			following := func(change map[string]any) map[string]any {
+				return with(change, map[string]any{"expected_registry_hash": head, "expected_generation": 1})
+			}
+
+			var takeover map[string]any
+			if operation == "append" {
+				fork := upTo(f.ledger, len(f.ledger.Entries))
+				takeover = following(stateChange(fork, removed, 2, fork.Revoke(removed, f.device)))
+			} else {
+				own := registrytest.NewLedger(registrytest.NewPhrase(), removed)
+				takeover = startOver(stateChange(own, removed, 1, own.Entries...), head, 1, "")
+				takeover["permission"] = permit(t, f.handler, managedStateAccount, "start_over", own.Phrase)
+			}
+
+			copyPath := filepath.Join(t.TempDir(), "copy.db")
+			f.exec(t, `VACUUM INTO '`+copyPath+`'`)
+			f.post(t, takeover, http.StatusOK) // Where nothing ends the session, the takeover succeeds.
+
+			restored, err := db.Open(copyPath)
+			if err != nil {
+				t.Fatalf("open the copy: %v", err)
+			}
+			t.Cleanup(func() { _ = restored.Close() })
+			f.store, f.dbPath = restored, copyPath
+			f.handler = newTestServerWithOptions(t, serverTestOptions{store: restored, authRateLimitCount: 1000})
+			if ended, err := restored.EndManagedSessions(context.Background()); err != nil || ended != 1 {
+				t.Fatalf("ended %d sessions, error %v; want the one of the copy", ended, err)
+			}
+			f.post(t, takeover, http.StatusUnauthorized)
+
+			change := following(stateChange(f.ledger, f.device, 2, f.ledger.Revoke(f.device, removed)))
+			if !f.named(t, f.ledger.Newest()).NamedEntryMissing {
+				t.Fatal("the removal is not missed")
+			}
+			if operation == "start_over" {
+				// The permission is gone too, not only the session.
+				f.refuse(t, http.MethodPost, "/sync/state", takeover, http.StatusForbidden, "state_permission_required")
+			}
+			requireStored(t, f, f.post(t, change, http.StatusOK), 2)
+		})
 	}
 }
 
