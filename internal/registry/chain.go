@@ -19,7 +19,7 @@ var (
 	ErrCosignature   = errors.New("registry: missing, unexpected or invalid co-signature")
 	ErrUnusableKey   = errors.New("registry: unusable public key")
 	ErrDevices       = errors.New("registry: device list changed in a way no entry may")
-	ErrLastPlaces    =errors.New("registry: in the last places a device may only remove devices")
+	ErrLastPlaces    = errors.New("registry: in the last places a device may only remove devices")
 	ErrKnownDevice   = errors.New("registry: added device id or key stands in the chain already")
 	ErrRecoveryKeys  = errors.New("registry: only one of the two recovery keys changed")
 	ErrKnownRecovery = errors.New("registry: new recovery key stands in the chain already")

@@ -73,14 +73,49 @@ type Signed struct {
 // body that is missing, no text or in a second base64 spelling leaves Body
 // empty, and a signature of the wrong type becomes text that is none: both are
 // refused later, after an entry of a later format has been told apart.
+//
+// Unknown members are not kept: a map of them would take many times the size of
+// the request.
 func (s *Signed) UnmarshalJSON(data []byte) error {
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(data, &members); err != nil {
+	*s = Signed{}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	opening, err := decoder.Token()
+	if err != nil {
 		return err
 	}
-	*s = Signed{Sig: signatureText(members["sig"]), Cosig: signatureText(members["cosig"])}
+	if opening == nil { // null, as for any other struct
+		return nil
+	}
+	if opening != json.Delim('{') {
+		return errors.New("registry: signed object is no JSON object")
+	}
+	var encoded, sig, cosig, skipped json.RawMessage
+	for decoder.More() {
+		name, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		member := &skipped
+		switch name {
+		case "body":
+			member = &encoded
+		case "sig":
+			member = &sig
+		case "cosig":
+			member = &cosig
+		}
+		if err := decoder.Decode(member); err != nil {
+			return err
+		}
+	}
+	s.Sig, s.Cosig = signatureText(sig), signatureText(cosig)
 	var text string
-	if json.Unmarshal(members["body"], &text) != nil {
+	if json.Unmarshal(encoded, &text) != nil {
+		return nil
+	}
+	// Longer than any object may be: kept only as far as the size check needs.
+	if len(text) > base64.StdEncoding.EncodedLen(MaxEntryBytes) {
+		s.Body = []byte(text[:MaxEntryBytes+1])
 		return nil
 	}
 	body, err := base64.StdEncoding.DecodeString(text)
