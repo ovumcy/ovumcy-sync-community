@@ -517,7 +517,8 @@ func TestStateWriteRefusesABrokenRequest(t *testing.T) {
 func TestAStateWriteHoldsAWholeChainAndADeliveryPerDevice(t *testing.T) {
 	f := newStateFixture(t, serverTestOptions{maxBlobBytes: 1 << 20})
 	for len(f.ledger.Entries) < registry.MaxChainEntries-1 {
-		f.ledger.Append(f.ledger.Phrase, func(*registry.EntryBody) {})
+		// A new label, because an entry has to change something.
+		f.ledger.Append(f.ledger.Phrase, func(next *registry.EntryBody) { next.Devices = []registry.Device{f.device.Listed()} })
 	}
 	devices := []registry.Device{f.device.Listed()}
 	for len(devices) < maxStateDeliveries {
