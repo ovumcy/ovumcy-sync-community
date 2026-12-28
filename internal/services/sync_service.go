@@ -21,6 +21,7 @@ const (
 	MaxDeviceIDBytes    = 128
 	MaxDeviceLabelBytes = 64
 )
+
 var ErrTooManyDevices = errors.New("too_many_devices")
 var ErrSessionDeviceBound = errors.New("session_device_bound")
 var ErrDeviceNotFound = errors.New("device_not_found")

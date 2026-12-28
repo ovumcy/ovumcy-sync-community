@@ -1027,7 +1027,7 @@ func (s *AuthService) createSessionForVerifiedPassword(
 	}
 	session, result, err := s.newSession(accountID, s.now().UTC())
 	if err != nil {
-		refund() // codecov:ignore -- newSession's crypto-primitive failure, see below.
+		refund()                 // codecov:ignore -- newSession's crypto-primitive failure, see below.
 		return AuthResult{}, err // codecov:ignore -- newSession fails only on a crypto-primitive error that cannot occur in practice (see its own codecov:ignore annotations).
 	}
 	if err := s.store.CreateSessionForVerifiedPassword(ctx, session, verifiedHash, s.maxSessions); err != nil {
@@ -1055,7 +1055,7 @@ func (s *AuthService) createSessionConsumingChallenge(
 	}
 	session, result, err := s.newSession(accountID, s.now().UTC())
 	if err != nil {
-		refund() // codecov:ignore -- newSession's crypto-primitive failure, see below.
+		refund()                 // codecov:ignore -- newSession's crypto-primitive failure, see below.
 		return AuthResult{}, err // codecov:ignore -- newSession fails only on a crypto-primitive error that cannot occur in practice (see its own codecov:ignore annotations).
 	}
 	if err := s.store.ConsumeTOTPChallengeAndCreateSession(ctx, challengeIDHash, session, s.maxSessions, maxTOTPChallengeFailedAttempts); err != nil {
