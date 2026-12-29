@@ -46,14 +46,17 @@ third-party surface here is exactly this repo's Go dependency graph.
 Regenerate this file whenever `go.mod`/`go.sum` changes in a way that adds, removes, or
 upgrades a dependency across a license boundary.
 
-As of this writing, `go list -deps -test ./...` resolves to **19 third-party modules**
-(the table below), out of **62 modules** in the full `go list -m all` graph for this repo.
+As of this writing, `go list -deps -test ./...` resolves to **28 third-party modules**
+(the table below), out of **71 modules** in the full `go list -m all` graph for this repo.
 
 ## Direct dependencies (`go.mod` `require`, non-indirect)
 
 | Module | License |
 | --- | --- |
+| [filippo.io/bigmod](https://github.com/FiloSottile/bigmod) | BSD-3-Clause |
 | [filippo.io/edwards25519](https://github.com/FiloSottile/edwards25519) | BSD-3-Clause |
+| [filippo.io/nistec](https://github.com/FiloSottile/nistec) | BSD-3-Clause |
+| [github.com/bytemare/opaque](https://github.com/bytemare/opaque) | MIT (test-only, see below) |
 | [github.com/prometheus/client_golang](https://github.com/prometheus/client_golang) | Apache-2.0 |
 | [golang.org/x/crypto](https://cs.opensource.google/go/x/crypto) | BSD-3-Clause |
 | [modernc.org/sqlite](https://gitlab.com/cznic/sqlite) | BSD-3-Clause |
@@ -63,10 +66,19 @@ As of this writing, `go list -deps -test ./...` resolves to **19 third-party mod
 
 | Module | Version | License |
 | --- | --- | --- |
+| filippo.io/bigmod | v0.1.0 | BSD-3-Clause |
 | filippo.io/edwards25519 | v1.2.0 | BSD-3-Clause |
+| filippo.io/nistec | v0.0.4 | BSD-3-Clause |
 | github.com/beorn7/perks | v1.0.1 | MIT |
+| github.com/bytemare/ecc | v0.9.0 | MIT |
+| github.com/bytemare/hash | v0.6.2 | MIT |
+| github.com/bytemare/hash2curve | v0.5.4 | MIT |
+| github.com/bytemare/ksf | v0.5.0 | MIT |
+| github.com/bytemare/opaque | v0.18.0 | MIT |
+| github.com/bytemare/secp256k1 | v0.3.0 | MIT |
 | github.com/cespare/xxhash/v2 | v2.3.0 | MIT |
 | github.com/dustin/go-humanize | v1.0.1 | MIT |
+| github.com/gtank/ristretto255 | v0.2.0 | BSD-3-Clause |
 | github.com/mattn/go-isatty | v0.0.20 | MIT |
 | github.com/munnerz/goautoneg | v0.0.0-20191010083416-a7dc8b61c822 | BSD-3-Clause |
 | github.com/ncruces/go-strftime | v1.0.0 | MIT |
@@ -93,6 +105,14 @@ file in the local module cache, not inferred from package metadata.
 running `go test` and is never linked into the `ovumcy-sync-community` binary or container
 image. It is listed here for transparency about the full dependency graph, not because it is
 redistributed.
+
+### Note on `github.com/bytemare/opaque` (MIT)
+
+This other implementation of RFC 9807 is imported only by
+`internal/opaquejudge/judge_test.go`, which lets its client sign in at `internal/opaque`. It
+and the modules it brings (`github.com/bytemare/*`, `github.com/gtank/ristretto255`) are never
+linked into the binary or the image; a test in the same file fails if a product package reaches
+one of them.
 
 ### Note on `modernc.org/mathutil` (BSD-3-Clause)
 

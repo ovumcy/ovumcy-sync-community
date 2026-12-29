@@ -39,6 +39,7 @@ flowchart LR
 | models | `internal/models/sync.go` | Transport-free types shared by the layers | Import another layer |
 | security | `internal/security/` | Primitives: bcrypt password and recovery-code hashing (`password.go`), opaque tokens (`token.go`), TOTP (`totp.go`), AES-256-GCM field encryption (`field_crypto.go`), the in-memory rate limiter (`rate_limiter.go`) | Know about HTTP or storage |
 | registry | `internal/registry/` | The rules of the signed device registry (sync protocol 2): the strict body reader, key checks, signatures and what a new entry may change | Know about HTTP or storage |
+| opaque | `internal/opaque/` | The server's half of a sign-in with OPAQUE (RFC 9807), its tickets and the proof of one action. The project's own code, without an independent review; no other package imports it yet | Know about HTTP or storage, or import another layer |
 
 `internal/config/config.go` reads and validates environment configuration once at startup; `cmd/ovumcy-sync-community/`
 is the only place the layers are wired together.

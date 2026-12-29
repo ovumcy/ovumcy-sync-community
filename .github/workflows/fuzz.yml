@@ -29,7 +29,8 @@ jobs:
       fail-fast: false
       matrix:
         # (target, package) pairs: the client-IP targets live in
-        # internal/api, everything else in internal/security.
+        # internal/api, the sign-in protocol's in internal/opaque, everything
+        # else in internal/security.
         include:
           - target: FuzzNormalizeLogin
             package: ./internal/security/
@@ -45,6 +46,16 @@ jobs:
             package: ./internal/api/
           - target: FuzzForwardedClientIP
             package: ./internal/api/
+          - target: FuzzOpaqueStartRecord
+            package: ./internal/opaque/
+          - target: FuzzOpaqueStartProof
+            package: ./internal/opaque/
+          - target: FuzzOpaqueOpenProof
+            package: ./internal/opaque/
+          - target: FuzzOpaqueFinishRecord
+            package: ./internal/opaque/
+          - target: FuzzOpaqueStoredRecord
+            package: ./internal/opaque/
 
     steps:
       - name: Checkout
@@ -84,7 +95,8 @@ jobs:
       fail-fast: false
       matrix:
         # (target, package) pairs: the client-IP targets live in
-        # internal/api, everything else in internal/security.
+        # internal/api, the sign-in protocol's in internal/opaque, everything
+        # else in internal/security.
         include:
           - target: FuzzNormalizeLogin
             package: ./internal/security/
@@ -100,6 +112,16 @@ jobs:
             package: ./internal/api/
           - target: FuzzForwardedClientIP
             package: ./internal/api/
+          - target: FuzzOpaqueStartRecord
+            package: ./internal/opaque/
+          - target: FuzzOpaqueStartProof
+            package: ./internal/opaque/
+          - target: FuzzOpaqueOpenProof
+            package: ./internal/opaque/
+          - target: FuzzOpaqueFinishRecord
+            package: ./internal/opaque/
+          - target: FuzzOpaqueStoredRecord
+            package: ./internal/opaque/
 
     steps:
       - name: Checkout
