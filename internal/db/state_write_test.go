@@ -369,6 +369,21 @@ func TestAnAppendWithoutABlobIsHeldToTheGenerationOnly(t *testing.T) {
 	}
 }
 
+// A start-over deletes the stored backup, so the store holds it to the name
+// even without a blob, which its caller never lets through.
+func TestAStartOverWithoutABlobStillNamesTheBackup(t *testing.T) {
+	store := seedFullState(t)
+	before := dumpState(t, store)
+	write := stateWriteOf(true)
+	write.Blob, write.ExpectedChecksumHex = nil, ""
+	if err := store.WriteState(context.Background(), write, liveCaller); !errors.Is(err, ErrStaleGeneration) {
+		t.Fatalf("got %v, want ErrStaleGeneration", err)
+	}
+	if after := dumpState(t, store); after != before {
+		t.Fatal("a refused start-over changed the state")
+	}
+}
+
 func TestABlobWriteSurfacesAFailedChecksumLookup(t *testing.T) {
 	store := seedFullState(t)
 	if _, err := store.db.Exec(`DROP TABLE encrypted_blobs`); err != nil {

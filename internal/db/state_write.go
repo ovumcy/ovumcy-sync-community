@@ -76,8 +76,8 @@ type StateWrite struct {
 	StartOver               bool
 	ExpectedRegistryHashHex string
 	ExpectedGeneration      int64
-	// ExpectedChecksumHex names the backup that Blob replaces, empty for none.
-	// It is compared only when the write brings a blob (NamesStoredBlob).
+	// ExpectedChecksumHex names the backup that the write replaces, empty for
+	// none. An append without a blob replaces none (NamesStoredBlob).
 	ExpectedChecksumHex string
 	Entries             []models.RegistryEntry
 	// Epoch is the newest entry's.
@@ -106,12 +106,13 @@ func (w StateWrite) Follows(head StateHead) error {
 	return nil
 }
 
-// NamesStoredBlob reports ErrStaleGeneration for a write whose blob would
-// replace another backup than the one it names. The generation alone does not
-// tell them apart: after a restore of the database a second backup can carry a
-// number that was used before.
+// NamesStoredBlob reports ErrStaleGeneration for a write that would replace
+// another backup than the one it names: one with a blob, and any start-over,
+// which deletes the stored one. The generation alone does not tell them apart:
+// after a restore of the database a second backup can carry a number that was
+// used before.
 func (w StateWrite) NamesStoredBlob(head StateHead) error {
-	if w.Blob != nil && head.BlobChecksumHex != w.ExpectedChecksumHex {
+	if (w.Blob != nil || w.StartOver) && head.BlobChecksumHex != w.ExpectedChecksumHex {
 		return ErrStaleGeneration
 	}
 	return nil
