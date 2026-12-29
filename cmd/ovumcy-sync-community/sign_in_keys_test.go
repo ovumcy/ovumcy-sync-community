@@ -34,31 +34,42 @@ func migratedForServe(t *testing.T) (dbPath string) {
 	return dbPath
 }
 
+// startSignInKeys runs the step of a start that opens the keys. A whole serve
+// that gets past it leaves its sweep loops running after the test.
+func startSignInKeys(t *testing.T, dbPath string, fieldKey []byte) {
+	t.Helper()
+	store, err := db.Open(dbPath)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+	if err := openSignInKeys(context.Background(), store, config.Config{FieldEncryptionKey: fieldKey}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+}
+
 func TestSignInKeysThatDoNotOpenStopTheStart(t *testing.T) {
 	dbPath := migratedForServe(t)
 	right, wrong := hex.EncodeToString(fieldKeyWithDistinctBytes(32)), hex.EncodeToString(fieldKeyWithDistinctBytes(31))
 	logs := captureLog(t)
 
-	t.Setenv("FIELD_ENCRYPTION_KEY", "")
-	if err := run([]string{"serve"}); err == nil || strings.Contains(err.Error(), "sign_in_keys") {
-		t.Fatalf("first start without the variable: got %v, want only the taken address", err)
-	}
-	if !strings.Contains(logs.String(), "WARNING: FIELD_ENCRYPTION_KEY is not set") {
-		t.Fatalf("no warning about unencrypted keys in %q", logs.String())
-	}
-	logs.Reset()
-	if err := run([]string{"serve"}); err == nil || !strings.Contains(logs.String(), "WARNING: FIELD_ENCRYPTION_KEY is not set") {
-		t.Fatalf("the second start is silent about unencrypted keys: %v, %q", err, logs.String())
+	for _, start := range []string{"first", "second"} {
+		logs.Reset()
+		startSignInKeys(t, dbPath, nil)
+		if !strings.Contains(logs.String(), "WARNING: FIELD_ENCRYPTION_KEY is not set") {
+			t.Fatalf("the %s start is silent about unencrypted keys: %q", start, logs.String())
+		}
 	}
 
-	t.Setenv("FIELD_ENCRYPTION_KEY", right)
 	logs.Reset()
-	if err := run([]string{"serve"}); err == nil || strings.Contains(err.Error(), "sign_in_keys") || strings.Contains(logs.String(), "WARNING") || !strings.Contains(logs.String(), "are encrypted under FIELD_ENCRYPTION_KEY now") {
-		t.Fatalf("start with the variable: %v, log %q", err, logs.String())
+	startSignInKeys(t, dbPath, fieldKeyWithDistinctBytes(32))
+	if strings.Contains(logs.String(), "WARNING") || !strings.Contains(logs.String(), "are encrypted under FIELD_ENCRYPTION_KEY now") {
+		t.Fatalf("start with the variable: log %q", logs.String())
 	}
 	logs.Reset()
-	if err := run([]string{"serve"}); err == nil || strings.Contains(logs.String(), "sign-in keys") {
-		t.Fatalf("the next start with it: %v, log %q", err, logs.String())
+	startSignInKeys(t, dbPath, fieldKeyWithDistinctBytes(32))
+	if logs.Len() != 0 {
+		t.Fatalf("the next start with it: log %q", logs.String())
 	}
 
 	for name, value := range map[string]string{"another key": wrong, "no key": ""} {
@@ -85,10 +96,7 @@ func TestSignInKeysThatDoNotOpenStopTheStart(t *testing.T) {
 func TestReplaceSignInKeysCommand(t *testing.T) {
 	dbPath := migratedForServe(t)
 	right, wrong := fieldKeyWithDistinctBytes(32), fieldKeyWithDistinctBytes(31)
-	t.Setenv("FIELD_ENCRYPTION_KEY", hex.EncodeToString(right))
-	if err := run([]string{"serve"}); err == nil || strings.Contains(err.Error(), "sign_in_keys") {
-		t.Fatalf("first start: %v", err)
-	}
+	startSignInKeys(t, dbPath, right)
 
 	for _, step := range []struct {
 		name string
@@ -167,9 +175,7 @@ func TestSignInKeysInABrokenDatabaseSurface(t *testing.T) {
 	if err := replace(); err != nil {
 		t.Fatalf("a damaged set cannot be replaced: %v", err)
 	}
-	if err := run([]string{"serve"}); err == nil || strings.Contains(err.Error(), "sign_in_keys") {
-		t.Fatalf("start after the replacement: %v", err)
-	}
+	startSignInKeys(t, dbPath, nil)
 
 	breakWith(`DROP TABLE opaque_server_keys`)
 	surfaces(run([]string{"serve"}), "open sign-in keys: list opaque server keys")
