@@ -53,7 +53,7 @@ func TestTheHeaderLogFollowsTheStoredBackups(t *testing.T) {
 			return
 		}
 		record, err := base64.StdEncoding.DecodeString(want[len(want)-1])
-		if err != nil || *log.Newest != int64(binary.BigEndian.Uint64(record[38:])) { // #nosec G115 -- a test's own counter
+		if err != nil || *log.Newest != int64(binary.BigEndian.Uint64(record[22:])) { // #nosec G115 -- a test's own counter
 			t.Fatalf("newest = %d, %v", *log.Newest, err)
 		}
 	}
