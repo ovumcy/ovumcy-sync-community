@@ -79,7 +79,8 @@ Notes on the table:
   a valid session.
 - The 30x read budget covers exactly three routes: `GET /auth/session`, `GET /sync/capabilities`,
   `GET /sync/devices`. `GET /sync/blob`, `GET /sync/recovery-key`, `GET /sync/recovery-package`,
-  `GET /sync/header-log` and the two `GET /sync/registry` routes are not in that set and use the 10/min per-account sync budget.
+  `GET /sync/header-log` and the two `GET /sync/registry` routes are not in that set and use the
+  10/min per-account sync budget.
 - Login carries a second ceiling keyed on the normalized login (`login_identifier:<sha256 of login>` in
   the same limiter, so a key has a fixed size and the limiter holds no login in the clear), so a distributed attacker cannot multiply the budget across source IPs. A slot is reserved
   before the password check and refunded when the login issues a session, so only failures (and
