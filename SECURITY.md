@@ -489,6 +489,10 @@ it yet and the released binary does not contain it. The project wrote it itself,
 on curve and hash libraries; it has had no independent review. The vectors, the
 300 cases and the other implementation show agreement with the standard, not more.
 
+Known limit: after `replace-sign-in-keys` an account whose record is still under an
+older key set can be told from an unknown name, because unknown names and new
+records answer under the newest one. Its next password change or reset ends that.
+
 | Claim | Enforced by |
 | --- | --- |
 | The answers equal the published vectors of RFC 9807 for this suite, the app's own vectors and its 300 cases, byte for byte | `TestRFC9807Vectors`, `TestAll300Cases`, `TestPublishedSignInsRunThroughTheServer`, `TestPublishedRegistrationsRunThroughTheServer` in [internal/opaque/vectors_test.go](internal/opaque/vectors_test.go) |
