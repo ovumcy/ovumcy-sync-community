@@ -345,6 +345,24 @@ func TestNewRecordsAreChecked(t *testing.T) {
 	}
 }
 
+func TestOnlyAWholeRecordNamesItsKeySet(t *testing.T) {
+	record := madeUpRecord(t, 9)
+	if id, ok := StoredKeyID("opaque1$k1$1$" + b64(record)); id != "k1" || !ok {
+		t.Fatalf("%q, %v", id, ok)
+	}
+	for name, stored := range map[string]string{
+		"empty":            "",
+		"bcrypt hash":      "$2a$12$abcdefghijklmnopqrstuuF",
+		"record cut short": "opaque1$k1$1$" + b64(record[:recordBytes-1]),
+		"no base64":        "opaque1$k1$1$?",
+		"without a point":  "opaque1$k1$1$" + b64(make([]byte, recordBytes)),
+	} {
+		if id, ok := StoredKeyID(stored); id != "" || ok {
+			t.Errorf("%s: %q, %v", name, id, ok)
+		}
+	}
+}
+
 func TestATicketForANewRecordIsForWhoAskedForIt(t *testing.T) {
 	f := newSignInFixture(t, "change-password") // The account service has all three purposes.
 	record := b64(madeUpRecord(t, 9))
