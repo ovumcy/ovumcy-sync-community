@@ -88,6 +88,9 @@ type PutBlobInput struct {
 	// ExpectedGeneration, when set, is the generation the client last saw
 	// stored; the write commits only while it is still the stored one.
 	ExpectedGeneration *int64
+	// ExpectedChecksum names the backup the write replaces. PutBlob requires it
+	// on an account with a registry and compares it wherever it is sent.
+	ExpectedChecksum ExpectedChecksum
 }
 
 type PutRecoveryKeyPackageInput struct {
@@ -291,7 +294,8 @@ func (s *SyncService) PutBlob(
 	sessionTokenHash string,
 	input PutBlobInput,
 ) (models.EncryptedBlob, error) {
-	if input.ExpectedGeneration != nil && *input.ExpectedGeneration < 0 {
+	if input.ExpectedGeneration != nil && *input.ExpectedGeneration < 0 ||
+		input.ExpectedChecksum.Sent && !input.ExpectedChecksum.fits(input.ExpectedGeneration) {
 		return models.EncryptedBlob{}, ErrInvalidBlob
 	}
 	blob, ceiling, err := s.validatedBlob(accountID, input, input.ExpectedGeneration)
@@ -302,6 +306,9 @@ func (s *SyncService) PutBlob(
 	if err != nil {
 		return models.EncryptedBlob{}, err
 	}
+	if registryHash != "" && !input.ExpectedChecksum.Sent {
+		return models.EncryptedBlob{}, ErrInvalidBlob
+	}
 
 	// Atomic CAS in the repository: the WHERE excluded.generation >
 	// encrypted_blobs.generation guard rejects concurrent writers that
@@ -310,7 +317,7 @@ func (s *SyncService) PutBlob(
 	// generation above ceiling (pre-upgrade) is replaced by any valid write,
 	// or advanced by exactly one under a matching expected generation; an
 	// expected generation of 0 inserts only while no blob is stored.
-	stored, err := s.store.UpsertEncryptedBlobAtRegistry(ctx, sessionTokenHash, registryHash, ceiling, blob, input.ExpectedGeneration)
+	stored, err := s.store.UpsertEncryptedBlobAtRegistry(ctx, sessionTokenHash, registryHash, ceiling, blob, input.ExpectedGeneration, input.ExpectedChecksum.hex())
 	if err != nil {
 		if errors.Is(err, db.ErrGenerationOutOfRange) {
 			return models.EncryptedBlob{}, ErrInvalidBlob

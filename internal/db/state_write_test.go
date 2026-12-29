@@ -83,6 +83,7 @@ func stateWriteOf(startOver bool) StateWrite {
 		StartOver:               startOver,
 		ExpectedRegistryHashHex: registryHash(0),
 		ExpectedGeneration:      10,
+		ExpectedChecksumHex:     rekeyBlob(10, "stored").ChecksumSHA256,
 		Entries:                 registryEntries(1, 2),
 		Epoch:                   2,
 		Deliveries:              []models.EpochDelivery{registryDelivery("device-a", 2), registryDelivery("device-b", 2)},
@@ -191,6 +192,8 @@ func TestWriteStateRefusalsChangeNothing(t *testing.T) {
 		{"no entry expected", func(w *StateWrite) { w.ExpectedRegistryHashHex = "" }, liveCaller, ErrRegistryConflict},
 		{"another generation", func(w *StateWrite) { w.ExpectedGeneration = 9 }, liveCaller, ErrStaleGeneration},
 		{"no blob expected", func(w *StateWrite) { w.ExpectedGeneration = 0 }, liveCaller, ErrStaleGeneration},
+		{"another backup under the same generation", func(w *StateWrite) { w.ExpectedChecksumHex = rekeyBlob(10, "another").ChecksumSHA256 }, liveCaller, ErrStaleGeneration},
+		{"no backup named", func(w *StateWrite) { w.ExpectedChecksumHex = "" }, liveCaller, ErrStaleGeneration},
 		{"a session that ended", func(*StateWrite) {}, StateGuard{SessionTokenHash: "gone"}, ErrSessionRevoked},
 		{"a password changed meanwhile", func(*StateWrite) {}, StateGuard{SessionTokenHash: "caller", StepUp: true, VerifiedHash: "old"}, ErrConflict},
 		{"a second factor enrolled meanwhile", func(*StateWrite) {}, StateGuard{SessionTokenHash: "caller", StepUp: true, VerifiedHash: "hash", VerifiedTOTPEnabled: true}, ErrTOTPStateChanged},
@@ -263,6 +266,7 @@ func TestAFirstEntryOverProtocolOneStateNeedsAStartOver(t *testing.T) {
 			write := stateWriteOf(true)
 			write.ExpectedRegistryHashHex = ""
 			write.ExpectedGeneration = head.BlobGeneration
+			write.ExpectedChecksumHex = head.BlobChecksumHex
 			write.StartOver = false
 			if err := store.WriteState(ctx, write, liveCaller); !errors.Is(err, ErrStartOverRequired) {
 				t.Fatalf("append got %v", err)
@@ -321,9 +325,17 @@ func TestProtocolOneWritersRefuseAnAccountWithARegistry(t *testing.T) {
 			return err
 		}, ErrRegistryConflict},
 		"blob judged against an older entry": {func(store *Store) error {
-			_, err := store.UpsertEncryptedBlobAtRegistry(ctx, "caller", registryHash(7), noGenerationCeiling, rekeyBlob(11, "v5"), nil)
+			_, err := store.UpsertEncryptedBlobAtRegistry(ctx, "caller", registryHash(7), noGenerationCeiling, rekeyBlob(11, "v5"), nil, rekeyBlob(10, "stored").ChecksumSHA256)
 			return err
 		}, ErrRegistryConflict},
+		"blob that names another backup": {func(store *Store) error {
+			_, err := store.UpsertEncryptedBlobAtRegistry(ctx, "caller", registryHash(0), noGenerationCeiling, rekeyBlob(11, "v5"), nil, rekeyBlob(10, "another").ChecksumSHA256)
+			return err
+		}, ErrStaleGeneration},
+		"blob that names no backup": {func(store *Store) error {
+			_, err := store.UpsertEncryptedBlobAtRegistry(ctx, "caller", registryHash(0), noGenerationCeiling, rekeyBlob(11, "v5"), nil, "")
+			return err
+		}, ErrStaleGeneration},
 	} {
 		t.Run(name, func(t *testing.T) {
 			store := seedFullState(t)
@@ -338,8 +350,34 @@ func TestProtocolOneWritersRefuseAnAccountWithARegistry(t *testing.T) {
 	}
 
 	store := seedFullState(t)
-	if _, err := store.UpsertEncryptedBlobAtRegistry(ctx, "caller", registryHash(0), noGenerationCeiling, rekeyBlob(11, "v5"), nil); err != nil {
+	if _, err := store.UpsertEncryptedBlobAtRegistry(ctx, "caller", registryHash(0), noGenerationCeiling, rekeyBlob(11, "v5"), nil, rekeyBlob(10, "stored").ChecksumSHA256); err != nil {
 		t.Fatalf("a blob judged against the newest entry: %v", err)
+	}
+}
+
+// A join that brings no blob replaces none, so it names none either.
+func TestAnAppendWithoutABlobIsHeldToTheGenerationOnly(t *testing.T) {
+	store := seedFullState(t)
+	write := stateWriteOf(false)
+	write.Blob, write.ExpectedChecksumHex = nil, ""
+	if err := store.WriteState(context.Background(), write, liveCaller); err != nil {
+		t.Fatalf("append without a blob: %v", err)
+	}
+	stored, err := store.GetEncryptedBlob(context.Background(), stateAccount)
+	if err != nil || string(stored.Ciphertext) != "stored" {
+		t.Fatalf("stored blob %q, %v", stored.Ciphertext, err)
+	}
+}
+
+func TestABlobWriteSurfacesAFailedChecksumLookup(t *testing.T) {
+	store := seedFullState(t)
+	if _, err := store.db.Exec(`DROP TABLE encrypted_blobs`); err != nil {
+		t.Fatalf("drop: %v", err)
+	}
+	_, err := store.UpsertEncryptedBlobAtRegistry(context.Background(), "caller", registryHash(0), noGenerationCeiling,
+		rekeyBlob(11, "v5"), nil, rekeyBlob(10, "stored").ChecksumSHA256)
+	if err == nil || errors.Is(err, ErrStaleGeneration) {
+		t.Fatalf("got %v, want a store failure", err)
 	}
 }
 

@@ -2738,7 +2738,7 @@ func (s *Store) UpsertEncryptedBlobExpecting(
 	blob models.EncryptedBlob,
 	expectedGeneration *int64,
 ) (models.EncryptedBlob, error) {
-	return s.UpsertEncryptedBlobAtRegistry(ctx, sessionTokenHash, "", generationCeiling, blob, expectedGeneration)
+	return s.UpsertEncryptedBlobAtRegistry(ctx, sessionTokenHash, "", generationCeiling, blob, expectedGeneration, "")
 }
 
 // UpsertEncryptedBlobAtRegistry is UpsertEncryptedBlobExpecting for a blob
@@ -2747,6 +2747,10 @@ func (s *Store) UpsertEncryptedBlobExpecting(
 // time of the write, a device removed meanwhile included, it stores nothing:
 // ErrRegistryConflict. So it does while the chain lacks the entry the managed
 // service remembers: ErrNamedEntryMissing.
+//
+// expectedChecksumHex names the backup the write replaces. With a registry it
+// is always compared, empty meaning that none is stored; without one an empty
+// value is no condition. Another stored backup is ErrStaleGeneration.
 func (s *Store) UpsertEncryptedBlobAtRegistry(
 	ctx context.Context,
 	sessionTokenHash string,
@@ -2754,6 +2758,7 @@ func (s *Store) UpsertEncryptedBlobAtRegistry(
 	generationCeiling int64,
 	blob models.EncryptedBlob,
 	expectedGeneration *int64,
+	expectedChecksumHex string,
 ) (models.EncryptedBlob, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -2775,6 +2780,11 @@ func (s *Store) UpsertEncryptedBlobAtRegistry(
 	}
 	if err := requireNoExpectedEntry(ctx, tx, blob.AccountID); err != nil {
 		return models.EncryptedBlob{}, err
+	}
+	if registryHashHex != "" || expectedChecksumHex != "" {
+		if err := requireStoredChecksum(ctx, tx, blob.AccountID, expectedChecksumHex); err != nil {
+			return models.EncryptedBlob{}, err
+		}
 	}
 	if err := writeEncryptedBlob(ctx, tx, generationCeiling, blob, expectedGeneration); err != nil {
 		return models.EncryptedBlob{}, err

@@ -1635,6 +1635,7 @@ func (s *Server) handlePutBlob(
 		Ciphertext:     ciphertext,
 
 		ExpectedGeneration: payload.ExpectedGeneration,
+		ExpectedChecksum:   payload.ExpectedChecksum,
 	})
 	if err != nil {
 		writeBlobPutError(writer, err)
@@ -2599,7 +2600,8 @@ type blobPutRequest struct {
 	ChecksumSHA256   string `json:"checksum_sha256"`
 	CiphertextBase64 string `json:"ciphertext_base64"`
 
-	ExpectedGeneration *int64 `json:"expected_generation"`
+	ExpectedGeneration *int64                    `json:"expected_generation"`
+	ExpectedChecksum   services.ExpectedChecksum `json:"expected_checksum_sha256"`
 }
 
 type blobResponse struct {

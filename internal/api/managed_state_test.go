@@ -130,7 +130,7 @@ func TestAMintWithoutPermissionsKeepsARegistryOpen(t *testing.T) {
 	f := newManagedStateFixture(t, serverTestOptions{}).setUp(t)
 	f.owner.SessionToken = mintManaged(t, f.handler, managedStateAccount, nil).SessionToken
 	performJSONRequest(t, f.handler, http.MethodPut, "/sync/blob",
-		with(blobJSON(6, 2, f.ledger.Envelope(f.device, 2)), map[string]any{"expected_generation": 1}), f.owner.SessionToken, http.StatusOK)
+		replacing(blobJSON(6, 2, f.ledger.Envelope(f.device, 2)), 1, f.checksum(t)), f.owner.SessionToken, http.StatusOK)
 	head := f.ledger.Newest().HashHex()
 	entry := f.ledger.AddDevice(f.device, registrytest.NewDevice())
 	f.post(t, map[string]any{"operation": "append", "entries": signedJSON(entry), "expected_registry_hash": head, "expected_generation": 2}, http.StatusOK)
@@ -159,8 +159,9 @@ func TestADatabaseFromBeforeAStartOverTakesTheLaterChainBack(t *testing.T) {
 	later.AddDevice(f.device, removed)
 	later.ChangePhrase(f.device, registrytest.NewPhrase())
 	later.Revoke(f.device, removed)
+	replaced := f.checksum(t)
 	restart := func(ledger *registrytest.Ledger, author registrytest.Party) map[string]any {
-		return startOver(stateChange(ledger, author, 1, ledger.Entries...), head, 1, "")
+		return startOver(stateChange(ledger, author, 1, ledger.Entries...), head, 1, replaced, "")
 	}
 
 	// Until the bridge names an entry, a whole chain is a start-over like any other.
@@ -221,7 +222,7 @@ func TestAPhraseChangeAfterTheNamedEntryComesBackWithAPermission(t *testing.T) {
 	f.ledger = registrytest.NewLedger(registrytest.NewPhrase(), f.device)
 	f.named(t, f.ledger.Newest())
 	f.ledger.ChangePhrase(f.device, registrytest.NewPhrase())
-	restart := startOver(stateChange(f.ledger, f.device, 1, f.ledger.Entries...), head, 1, "")
+	restart := startOver(stateChange(f.ledger, f.device, 1, f.ledger.Entries...), head, 1, f.checksum(t), "")
 	restart["permission"] = permit(t, f.handler, managedStateAccount, "phrase_change", f.ledger.Phrase)
 	requireStored(t, f, f.post(t, restart, http.StatusOK), 1)
 	requireRecoveryKeyID(t, f, f.ledger.Phrase)
@@ -236,8 +237,8 @@ func TestTheNamedChainComesBackOverAProtocolOneBackup(t *testing.T) {
 	f.ledger.AddDevice(f.device, registrytest.NewDevice())
 	f.named(t, f.ledger.Newest())
 	change := stateChange(f.ledger, f.device, 1, f.ledger.Entries...)
-	f.refuse(t, http.MethodPost, "/sync/state", with(change, map[string]any{"expected_generation": 40}), http.StatusConflict, "start_over_required")
-	requireStored(t, f, f.post(t, startOver(change, nil, 40, ""), http.StatusOK), 1)
+	f.refuse(t, http.MethodPost, "/sync/state", replacing(change, 40, f.checksum(t)), http.StatusConflict, "start_over_required")
+	requireStored(t, f, f.post(t, startOver(change, nil, 40, f.checksum(t), ""), http.StatusOK), 1)
 }
 
 // The server replaced a chain, then lost everything, the record of the
@@ -254,7 +255,7 @@ func TestAChainComesBackAfterTheRecordOfItsStartOverWasLost(t *testing.T) {
 	if !f.named(t, replaced).NamedEntryMissing {
 		t.Fatal("the replaced entry is not missed")
 	}
-	restart := startOver(stateChange(f.ledger, f.device, 1, f.ledger.Entries...), nil, 0, "")
+	restart := startOver(stateChange(f.ledger, f.device, 1, f.ledger.Entries...), nil, 0, nil, "")
 	f.refuse(t, http.MethodPost, "/sync/state", restart, http.StatusForbidden, "state_permission_required")
 	restart["permission"] = permit(t, f.handler, managedStateAccount, "start_over", f.ledger.Phrase)
 	requireStored(t, f, f.post(t, restart, http.StatusOK), 1)
@@ -275,8 +276,11 @@ func TestSessionsOfARestoredCopyCannotForkTheRegistry(t *testing.T) {
 			f.ledger.AddDevice(f.device, removed)
 			f.setUp(t)
 			head := f.ledger.Newest().HashHex()
+			stored := f.checksum(t)
 			following := func(change map[string]any) map[string]any {
-				return with(change, map[string]any{"expected_registry_hash": head, "expected_generation": 1})
+				return with(change, map[string]any{
+					"expected_registry_hash": head, "expected_generation": 1, "expected_checksum_sha256": stored,
+				})
 			}
 
 			var takeover map[string]any
@@ -285,7 +289,7 @@ func TestSessionsOfARestoredCopyCannotForkTheRegistry(t *testing.T) {
 				takeover = following(stateChange(fork, removed, 2, fork.Revoke(removed, f.device)))
 			} else {
 				own := registrytest.NewLedger(registrytest.NewPhrase(), removed)
-				takeover = startOver(stateChange(own, removed, 1, own.Entries...), head, 1, "")
+				takeover = startOver(stateChange(own, removed, 1, own.Entries...), head, 1, stored, "")
 				takeover["permission"] = permit(t, f.handler, managedStateAccount, "start_over", own.Phrase)
 			}
 
@@ -333,7 +337,7 @@ func TestAMintedSessionAddsNoDeviceToTheRegistry(t *testing.T) {
 	}
 
 	f.refuse(t, http.MethodPut, "/sync/blob",
-		with(blobJSON(6, 2, f.ledger.Envelope(unlisted, 2)), map[string]any{"expected_generation": 1}), http.StatusConflict, "blob_registry_mismatch")
+		replacing(blobJSON(6, 2, f.ledger.Envelope(unlisted, 2)), 1, f.checksum(t)), http.StatusConflict, "blob_registry_mismatch")
 	f.refuse(t, http.MethodPost, "/sync/state", map[string]any{
 		"operation": "append", "entries": signedJSON(upTo(f.ledger, 1).AddDevice(unlisted, unlisted)),
 		"expected_registry_hash": head, "expected_generation": 1,
@@ -380,7 +384,9 @@ func TestAManagedAccountSpendsPermissions(t *testing.T) {
 	head = f.ledger.Newest().HashHex()
 	phrase := registrytest.NewPhrase()
 	entry = f.ledger.ChangePhrase(f.device, phrase)
-	change := with(stateChange(f.ledger, f.device, 2, entry), map[string]any{"expected_registry_hash": head, "expected_generation": 1})
+	change := with(stateChange(f.ledger, f.device, 2, entry), map[string]any{
+		"expected_registry_hash": head, "expected_generation": 1, "expected_checksum_sha256": f.checksum(t),
+	})
 	f.refuse(t, http.MethodPost, "/sync/state", change, http.StatusForbidden, "state_permission_required")
 	change["permission"] = permit(t, f.handler, managedStateAccount, "phrase_change", phrase)
 	requireStored(t, f, f.post(t, change, http.StatusOK), 2)
@@ -388,7 +394,7 @@ func TestAManagedAccountSpendsPermissions(t *testing.T) {
 	before := f.ledger
 	head = f.ledger.Newest().HashHex()
 	f.ledger = registrytest.NewLedger(registrytest.NewPhrase(), f.device)
-	restart := startOver(stateChange(f.ledger, f.device, 1, f.ledger.Entries...), head, 2, "")
+	restart := startOver(stateChange(f.ledger, f.device, 1, f.ledger.Entries...), head, 2, f.checksum(t), "")
 	restart["permission"] = permit(t, f.handler, managedStateAccount, "start_over", f.ledger.Phrase)
 	requireStored(t, f, f.post(t, restart, http.StatusOK), 1)
 
@@ -442,7 +448,7 @@ func TestAPermissionCoversOneChangeOnly(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newManagedStateFixture(t, serverTestOptions{}).setUp(t)
 			fresh := registrytest.NewLedger(registrytest.NewPhrase(), f.device)
-			restart := startOver(stateChange(fresh, f.device, 1, fresh.Entries...), f.ledger.Newest().HashHex(), 1, "")
+			restart := startOver(stateChange(fresh, f.device, 1, fresh.Entries...), f.ledger.Newest().HashHex(), 1, f.checksum(t), "")
 			restart["permission"] = grant(t, f, fresh.Phrase)
 			f.refuse(t, http.MethodPost, "/sync/state", restart, http.StatusForbidden, "state_permission_required")
 		})
@@ -454,10 +460,11 @@ func TestARefusedWriteKeepsThePermissionAndAUsedOneIsGone(t *testing.T) {
 	head := f.ledger.Newest().HashHex()
 	f.ledger = registrytest.NewLedger(registrytest.NewPhrase(), f.device)
 	token := permit(t, f.handler, managedStateAccount, "start_over", f.ledger.Phrase)
-	restart := startOver(stateChange(f.ledger, f.device, 1, f.ledger.Entries...), head, 1, "")
+	restart := startOver(stateChange(f.ledger, f.device, 1, f.ledger.Entries...), head, 1, f.checksum(t), "")
 	restart["permission"] = token
 
 	f.refuse(t, http.MethodPost, "/sync/state", with(restart, map[string]any{"expected_generation": 7}), http.StatusConflict, "stale_generation")
+	f.refuse(t, http.MethodPost, "/sync/state", replacing(restart, 1, strings.Repeat("0", 64)), http.StatusConflict, "stale_generation")
 	f.refuse(t, http.MethodPost, "/sync/state", with(restart, map[string]any{"deliveries": nil}), http.StatusBadRequest, "invalid_state_write")
 	f.exec(t, `CREATE TRIGGER fault BEFORE INSERT ON encrypted_blobs BEGIN SELECT RAISE(ABORT, 'injected'); END`)
 	f.refuse(t, http.MethodPost, "/sync/state", restart, http.StatusInternalServerError, "internal_error")
@@ -465,7 +472,7 @@ func TestARefusedWriteKeepsThePermissionAndAUsedOneIsGone(t *testing.T) {
 	f.post(t, restart, http.StatusOK)
 
 	again := registrytest.NewLedger(f.ledger.Phrase, f.device)
-	repeat := startOver(stateChange(again, f.device, 1, again.Entries...), f.ledger.Newest().HashHex(), 1, "")
+	repeat := startOver(stateChange(again, f.device, 1, again.Entries...), f.ledger.Newest().HashHex(), 1, f.checksum(t), "")
 	repeat["permission"] = token
 	f.refuse(t, http.MethodPost, "/sync/state", repeat, http.StatusForbidden, "state_permission_required")
 }
@@ -501,9 +508,10 @@ func TestALostChainComesBackWholeOrNotAtAll(t *testing.T) {
 			if tc.kept > 0 {
 				head = fork.Newest().HashHex()
 			}
+			stored := f.checksum(t)
 			at := func(change map[string]any) map[string]any {
-				change["expected_registry_hash"], change["expected_generation"] = head, tc.generation
-				return change
+				change["expected_registry_hash"] = head
+				return replacing(change, tc.generation, stored)
 			}
 			next := tc.generation + 1
 
@@ -512,7 +520,7 @@ func TestALostChainComesBackWholeOrNotAtAll(t *testing.T) {
 			fork.Revoke(removed, f.device)
 			f.refuse(t, http.MethodPost, "/sync/state", at(stateChange(fork, removed, next, fork.Entries[tc.kept:]...)), http.StatusConflict, "named_entry_missing")
 			f.refuse(t, http.MethodPut, "/sync/blob",
-				with(blobJSON(6, next, shorter.Envelope(f.device, next)), map[string]any{"expected_generation": tc.generation}), http.StatusConflict, "named_entry_missing")
+				replacing(blobJSON(6, next, shorter.Envelope(f.device, next)), tc.generation, stored), http.StatusConflict, "named_entry_missing")
 			f.refuse(t, http.MethodPut, "/sync/blob",
 				with(blobJSON(5, next, []byte("protocol 1")), map[string]any{"expected_generation": tc.generation}), http.StatusConflict, "protocol_2_required")
 			f.refuse(t, http.MethodPut, "/sync/recovery-key", recoveryKeyBody(strings.Repeat("d", 16), nil), http.StatusConflict, "protocol_2_required")
@@ -527,7 +535,7 @@ func TestALostChainComesBackWholeOrNotAtAll(t *testing.T) {
 				t.Fatal("the entry that came back is still missing")
 			}
 			performJSONRequest(t, f.handler, http.MethodPut, "/sync/blob",
-				with(blobJSON(6, next+1, f.ledger.Envelope(f.device, next+1)), map[string]any{"expected_generation": next}), f.owner.SessionToken, http.StatusOK)
+				replacing(blobJSON(6, next+1, f.ledger.Envelope(f.device, next+1)), next, f.checksum(t)), f.owner.SessionToken, http.StatusOK)
 		})
 	}
 }
@@ -541,7 +549,7 @@ func TestAPermittedStartOverEndsTheWaitForALostEntry(t *testing.T) {
 		t.Fatal("the lost entry is not missed")
 	}
 	f.ledger = registrytest.NewLedger(registrytest.NewPhrase(), f.device)
-	restart := startOver(stateChange(f.ledger, f.device, 1, f.ledger.Entries...), nil, 0, "")
+	restart := startOver(stateChange(f.ledger, f.device, 1, f.ledger.Entries...), nil, 0, nil, "")
 	f.refuse(t, http.MethodPost, "/sync/state", restart, http.StatusForbidden, "state_permission_required")
 	restart["permission"] = permit(t, f.handler, managedStateAccount, "start_over", f.ledger.Phrase)
 	requireStored(t, f, f.post(t, restart, http.StatusOK), 1)
@@ -600,7 +608,7 @@ func TestNoStatePermissionReachesTheLogOrTheDatabase(t *testing.T) {
 	f := newManagedStateFixture(t, serverTestOptions{logger: logging.NewJSONLogger(&sink)}).setUp(t)
 	fresh := registrytest.NewLedger(registrytest.NewPhrase(), f.device)
 	token := permit(t, f.handler, managedStateAccount, "start_over", fresh.Phrase)
-	restart := startOver(stateChange(fresh, f.device, 1, fresh.Entries...), f.ledger.Newest().HashHex(), 9, "")
+	restart := startOver(stateChange(fresh, f.device, 1, fresh.Entries...), f.ledger.Newest().HashHex(), 9, f.checksum(t), "")
 	restart["permission"] = token
 	f.post(t, restart, http.StatusConflict)
 

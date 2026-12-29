@@ -2292,7 +2292,13 @@ paths:
         On an account with a signed device registry the blob needs a
         `schema_version` of at least 6 and an envelope that names the newest
         entry's scope and epoch, counts `generation` and is signed by a listed
-        device.
+        device. There `expected_checksum_sha256` is required too and names the
+        backup that the write replaces, by the `checksum_sha256` that
+        `GET /sync/blob` and the answer to this request carry. After a restore
+        of the server a different backup can be stored under the same
+        generation; the write is then refused with `409 stale_generation`.
+        Without a registry the field may be left out; when it is sent, it is
+        checked and compared in the same way.
       security:
         - sessionBearerAuth: []
       requestBody:
@@ -2310,7 +2316,7 @@ paths:
                 $ref: "#/components/schemas/BlobResponse"
         "400":
           description: |
-            `invalid_blob`: non-positive schema_version/generation, absent, null or negative expected_generation, a generation more than 15 minutes ahead of server time (other than `expected_generation` + 1 with `expected_generation` itself above that bound — when that is not the stored row the answer is 409 `stale_generation`, see above), empty ciphertext, ciphertext over `MAX_BLOB_BYTES`, malformed checksum_sha256, or a checksum that does not match the ciphertext. `invalid_ciphertext`: ciphertext_base64 is not valid base64. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`); an oversize request body (over base64(`MAX_BLOB_BYTES`) plus 8 KiB) answers 413 `payload_too_large` (see `PayloadTooLarge`), while a body inside that cap whose decoded ciphertext is over `MAX_BLOB_BYTES` answers `invalid_blob`.
+            `invalid_blob`: non-positive schema_version/generation, absent, null or negative expected_generation, a generation more than 15 minutes ahead of server time (other than `expected_generation` + 1 with `expected_generation` itself above that bound — when that is not the stored row the answer is 409 `stale_generation`, see above), empty ciphertext, ciphertext over `MAX_BLOB_BYTES`, malformed checksum_sha256, a checksum that does not match the ciphertext, a malformed `expected_checksum_sha256`, one that is null beside a positive `expected_generation` or a value beside `0`, or none on an account with a signed device registry. `invalid_ciphertext`: ciphertext_base64 is not valid base64. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`); an oversize request body (over base64(`MAX_BLOB_BYTES`) plus 8 KiB) answers 413 `payload_too_large` (see `PayloadTooLarge`), while a body inside that cap whose decoded ciphertext is over `MAX_BLOB_BYTES` answers `invalid_blob`.
           content:
             application/json:
               schema:
@@ -2327,7 +2333,7 @@ paths:
         "403":
           $ref: "#/components/responses/SyncDisabled"
         "409":
-          description: generation is not strictly greater than the currently stored generation (a concurrent writer already advanced it), or `expected_generation` was sent and does not equal the stored generation (or no blob is stored, or `0` was sent while one is). Nothing is written. A stored generation more than 15 minutes ahead of server time never counts as newer; only an `expected_generation` mismatch can still refuse a write over it. On an account with a signed device registry also `protocol_2_required` (a `schema_version` under 6), `blob_registry_mismatch` (made for another scope or epoch, by a device not listed, or naming a registry entry later than the newest stored one), `named_entry_missing` (a managed account whose stored registry lacks the entry its managed service remembers; send the registry again with `POST /sync/state`) and `registry_conflict` (the registry changed during the request).
+          description: generation is not strictly greater than the currently stored generation (a concurrent writer already advanced it), or `expected_generation` was sent and does not equal the stored generation (or no blob is stored, or `0` was sent while one is), or `expected_checksum_sha256` was sent and is not the stored blob's checksum, even when the generation is equal. Nothing is written; read the blob again. A stored generation more than 15 minutes ahead of server time never counts as newer; only an `expected_generation` or `expected_checksum_sha256` mismatch can still refuse a write over it. On an account with a signed device registry also `protocol_2_required` (a `schema_version` under 6), `blob_registry_mismatch` (made for another scope or epoch, by a device not listed, or naming a registry entry later than the newest stored one), `named_entry_missing` (a managed account whose stored registry lacks the entry its managed service remembers; send the registry again with `POST /sync/state`) and `registry_conflict` (the registry changed during the request).
           content:
             application/json:
               schema:
@@ -2383,6 +2389,12 @@ paths:
 
         `expected_registry_hash` and `expected_generation` name what the client
         last saw. If either moved, the answer is 409 and nothing is stored.
+        A request that carries a blob also names the backup it replaces, in
+        `expected_checksum_sha256`: the `checksum_sha256` that `GET /sync/blob`
+        returns, or null when none is stored. After a restore of the server a
+        different backup can be stored under the same generation; that is a
+        `409 stale_generation` too. A request without a blob replaces no backup
+        and leaves the field out.
 
         `start_over`, and an `append` with an entry that changes the recovery
         phrase (it carries `cosig`), need `current_password`, checked before
@@ -2416,7 +2428,7 @@ paths:
                 $ref: "#/components/schemas/StateWriteResponse"
         "400":
           description: |
-            `invalid_state_write`: an unknown `operation`, no entry, more than 512 entries or 32 deliveries (whatever they hold: the lists are counted before an object is read), one of these lists sent twice, a malformed `expected_registry_hash`, an absent or negative `expected_generation`, or a new epoch without its blob, recovery package or a delivery per listed device. `invalid_registry_entry`: an entry breaks a rule of the registry (form, keys, signature, order, or a `start_over` that keeps the stored `scope_id`). `registry_entry_unsupported`: an entry has a `format` or `min_protocol` later than this server reads; keep everything stored on the device and ask for an update of the server, because the entry itself may be right. It is judged before any signature. `invalid_delivery`: a delivery is malformed, wrongly signed, for no listed device, or sent twice. `invalid_recovery_package`: the same for the recovery package. `invalid_blob`: the blob fails `PUT /sync/blob`'s validation, has a `schema_version` under 6, or its envelope is malformed, wrongly signed or counts another generation. `invalid_ciphertext`: ciphertext_base64 is not valid base64. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`).
+            `invalid_state_write`: an unknown `operation`, no entry, more than 512 entries or 32 deliveries (whatever they hold: the lists are counted before an object is read), one of these lists sent twice, a malformed `expected_registry_hash`, an absent or negative `expected_generation`, a blob without `expected_checksum_sha256`, that field without a blob, malformed, null beside a positive `expected_generation` or a value beside `0`, or a new epoch without its blob, recovery package or a delivery per listed device. `invalid_registry_entry`: an entry breaks a rule of the registry (form, keys, signature, order, or a `start_over` that keeps the stored `scope_id`). `registry_entry_unsupported`: an entry has a `format` or `min_protocol` later than this server reads; keep everything stored on the device and ask for an update of the server, because the entry itself may be right. It is judged before any signature. `invalid_delivery`: a delivery is malformed, wrongly signed, for no listed device, or sent twice. `invalid_recovery_package`: the same for the recovery package. `invalid_blob`: the blob fails `PUT /sync/blob`'s validation, has a `schema_version` under 6, or its envelope is malformed, wrongly signed or counts another generation. `invalid_ciphertext`: ciphertext_base64 is not valid base64. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`).
           content:
             application/json:
               schema:
@@ -2435,7 +2447,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: "`registry_conflict`: `expected_registry_hash` is not the newest stored entry; read the registry again. `stale_generation`: `expected_generation` is not the stored one, or the blob's generation does not advance it. `start_over_required`: a first entry over a protocol 1 backup or package. `registry_last_places`: the registry has reached its last 64 places (`seq` 448 to 511), where an entry signed by a device must remove a device and add none; say that the list is almost full and offer a removal, an entry signed with the recovery phrase, or a `start_over`. `registry_full`: the registry holds 512 entries and only a `start_over` goes on. `blob_registry_mismatch`: the blob was made for another scope or epoch, by a device the newest entry does not list, or names a registry entry later than the newest one. `named_entry_missing`: the registry after an `append` would still lack the entry that the account's managed service remembers; send the whole registry, with `start_over` when the stored one has another `scope_id`. Nothing is written."
+          description: "`registry_conflict`: `expected_registry_hash` is not the newest stored entry; read the registry again. `stale_generation`: `expected_generation` is not the stored one, `expected_checksum_sha256` is not the stored blob's (the generation can be equal and the backup another one), or the blob's generation does not advance it; read the blob again. `start_over_required`: a first entry over a protocol 1 backup or package. `registry_last_places`: the registry has reached its last 64 places (`seq` 448 to 511), where an entry signed by a device must remove a device and add none; say that the list is almost full and offer a removal, an entry signed with the recovery phrase, or a `start_over`. `registry_full`: the registry holds 512 entries and only a `start_over` goes on. `blob_registry_mismatch`: the blob was made for another scope or epoch, by a device the newest entry does not list, or names a registry entry later than the newest one. `named_entry_missing`: the registry after an `append` would still lack the entry that the account's managed service remembers; send the whole registry, with `start_over` when the stored one has another `scope_id`. Nothing is written."
           content:
             application/json:
               schema:
@@ -3275,6 +3287,10 @@ components:
           type: integer
           format: int64
           description: Required (an absent or null field answers `400 invalid_blob`). The generation the client last read or wrote, or `0` when it saw no blob. It must not be negative, and the write commits only while the stored generation equals it (`0`, only while no blob is stored); otherwise 409 `stale_generation` and nothing is written. A server without `blob_create_if_absent` answers `0` with `400 invalid_blob`; a server older than this field rejects the body as `400 invalid_json` (unknown field).
+        expected_checksum_sha256:
+          type: ["string", "null"]
+          description: The `checksum_sha256` of the stored blob that the write replaces, as the client last read or wrote it; null exactly when `expected_generation` is `0`. Required on an account with a signed device registry, optional on any other. The write commits only while the stored blob still has this checksum; otherwise 409 `stale_generation`. Lowercase hex only. A server without `2` in `protocol_versions` can be older than this field and then rejects the body as `400 invalid_json` (unknown field).
+          pattern: "^[a-f0-9]{64}$"
       required: [schema_version, generation, checksum_sha256, ciphertext_base64, expected_generation]
       additionalProperties: false
 
@@ -3314,7 +3330,7 @@ components:
 
     RekeyBlob:
       type: object
-      description: The blob part of `RekeyRequest`; fields and validation as in `BlobPutRequest`, without `expected_generation`.
+      description: The blob part of `RekeyRequest`; fields and validation as in `BlobPutRequest`, without `expected_generation` and `expected_checksum_sha256`.
       properties:
         schema_version:
           type: integer
@@ -3533,6 +3549,10 @@ components:
           format: int64
           minimum: 0
           description: Required. The stored blob's generation as the client saw it, `0` for none.
+        expected_checksum_sha256:
+          type: ["string", "null"]
+          description: Required with `blob` and refused without it. The `checksum_sha256` of the stored blob that the request replaces, as the client last read or wrote it; null exactly when `expected_generation` is `0`. Lowercase hex only.
+          pattern: "^[a-f0-9]{64}$"
         current_password:
           type: string
           description: Required for `start_over` and for an entry that changes the recovery phrase.

@@ -19,11 +19,13 @@ var (
 )
 
 // StateHead names the state a write replaces. RegistryHashHex is empty and
-// NewestBody nil without a registry; BlobGeneration is 0 without a blob.
+// NewestBody nil without a registry; BlobGeneration is 0 and BlobChecksumHex
+// empty without a blob.
 type StateHead struct {
 	RegistryHashHex      string
 	NewestBody           []byte
 	BlobGeneration       int64
+	BlobChecksumHex      string
 	HasRecoveryPackageV1 bool
 	// ExpectedEntry is the entry the managed service remembers while the chain
 	// lacks it; nil otherwise and on every self-hosted account.
@@ -37,6 +39,7 @@ SELECT
   COALESCE((SELECT entry_hash FROM device_registry_entries WHERE account_id = ?1 ORDER BY seq DESC LIMIT 1), ''),
   (SELECT body FROM device_registry_entries WHERE account_id = ?1 ORDER BY seq DESC LIMIT 1),
   COALESCE((SELECT generation FROM encrypted_blobs WHERE account_id = ?1), 0),
+  COALESCE((SELECT checksum_sha256 FROM encrypted_blobs WHERE account_id = ?1), ''),
   EXISTS (SELECT 1 FROM recovery_key_packages WHERE account_id = ?1),
   (SELECT seq FROM managed_expected_entries WHERE account_id = ?1),
   (SELECT entry_hash FROM managed_expected_entries WHERE account_id = ?1),
@@ -53,7 +56,7 @@ func readStateHead(ctx context.Context, querier rowQueryer, accountID string) (S
 	var expectedSeq sql.NullInt64
 	var expectedHash sql.NullString
 	if err := querier.QueryRowContext(ctx, stateHeadSQL, accountID).Scan(
-		&head.RegistryHashHex, &head.NewestBody, &head.BlobGeneration, &head.HasRecoveryPackageV1,
+		&head.RegistryHashHex, &head.NewestBody, &head.BlobGeneration, &head.BlobChecksumHex, &head.HasRecoveryPackageV1,
 		&expectedSeq, &expectedHash, &head.BridgeStateWrites); err != nil {
 		return StateHead{}, fmt.Errorf("read state head: %w", err)
 	}
@@ -73,7 +76,10 @@ type StateWrite struct {
 	StartOver               bool
 	ExpectedRegistryHashHex string
 	ExpectedGeneration      int64
-	Entries                 []models.RegistryEntry
+	// ExpectedChecksumHex names the backup that Blob replaces, empty for none.
+	// It is compared only when the write brings a blob (NamesStoredBlob).
+	ExpectedChecksumHex string
+	Entries             []models.RegistryEntry
 	// Epoch is the newest entry's.
 	Epoch int64
 	// RecoveryKeyID names the newest entry's recovery key.
@@ -95,6 +101,17 @@ func (w StateWrite) Follows(head StateHead) error {
 	case !w.StartOver && head.RegistryHashHex == "" && (head.BlobGeneration != 0 || head.HasRecoveryPackageV1):
 		return ErrStartOverRequired
 	case head.BlobGeneration != w.ExpectedGeneration:
+		return ErrStaleGeneration
+	}
+	return nil
+}
+
+// NamesStoredBlob reports ErrStaleGeneration for a write whose blob would
+// replace another backup than the one it names. The generation alone does not
+// tell them apart: after a restore of the database a second backup can carry a
+// number that was used before.
+func (w StateWrite) NamesStoredBlob(head StateHead) error {
+	if w.Blob != nil && head.BlobChecksumHex != w.ExpectedChecksumHex {
 		return ErrStaleGeneration
 	}
 	return nil
@@ -191,6 +208,9 @@ func (s *Store) admitStateWrite(ctx context.Context, tx *sql.Tx, write StateWrit
 	if err := write.Follows(head); err != nil {
 		return err
 	}
+	if err := write.NamesStoredBlob(head); err != nil {
+		return err
+	}
 	if err := write.BringsExpectedEntry(head); err != nil {
 		return err
 	}
@@ -247,6 +267,20 @@ func requireNoRegistry(ctx context.Context, tx *sql.Tx, accountID string) error 
 	}
 	if listed {
 		return ErrRegistryExists
+	}
+	return nil
+}
+
+// requireStoredChecksum holds a blob write to the backup it names, empty for
+// none; any other stored one is ErrStaleGeneration.
+func requireStoredChecksum(ctx context.Context, tx *sql.Tx, accountID, expectedChecksumHex string) error {
+	var stored string
+	err := tx.QueryRowContext(ctx, `SELECT checksum_sha256 FROM encrypted_blobs WHERE account_id = ?`, accountID).Scan(&stored)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("stored blob checksum lookup: %w", err)
+	}
+	if stored != expectedChecksumHex {
+		return ErrStaleGeneration
 	}
 	return nil
 }
