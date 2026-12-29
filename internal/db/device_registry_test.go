@@ -412,14 +412,15 @@ func TestDeleteRegistryStateClearsOneAccountInTheCallersTransaction(t *testing.T
 	}); !errors.Is(err, stop) {
 		t.Fatalf("got %v", err)
 	}
-	if rows("owner") != 3 {
+	// seedRegistryState stores one row in each table.
+	if rows("owner") != len(registryStateTables) {
 		t.Fatal("a rolled back start-over erased the old state")
 	}
 
 	if err := inTx(t, store, func(ctx context.Context, tx *sql.Tx) error { return deleteRegistryState(ctx, tx, "owner") }); err != nil {
 		t.Fatalf("delete state: %v", err)
 	}
-	if rows("owner") != 0 || rows("other") != 3 {
+	if rows("owner") != 0 || rows("other") != len(registryStateTables) {
 		t.Fatalf("rows left: owner %d, other %d", rows("owner"), rows("other"))
 	}
 	if err := appendRegistry(t, store, "owner", "", registryEntries(0, 1)); err != nil {
