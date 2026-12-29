@@ -144,10 +144,24 @@ log call, not as a guarantee about third-party error text.
 
 - Logs contain account ids, paths and counts. They are low sensitivity but still metadata: a deleted
   account id remains in historical logs.
-- Retain logs only as long as you need them for operations. A short fixed window (for example 7 to
-  30 days) is enough; the application writes nothing that must be kept for audit.
-- Your reverse proxy is outside this document and normally logs client addresses, paths and
-  timing. Apply the same retention to it, and keep `Authorization` headers and request bodies out of
-  its logs.
-- Rotate logs with your container runtime or service manager; the process does not rotate its own.
+- Keep the reverse proxy's access log off, as the
+  [proxy examples](../examples/reverse-proxy/README.md#access-logs) do: it records the address and
+  time of every call. Apply the retention below to the proxy's error log, and keep `Authorization`
+  headers and request bodies out of its logs.
 - If a log excerpt is shared for a bug report, remove account ids first.
+
+### How long logs live
+
+Keep logs for a short fixed time, for example 7 to 30 days; the application writes nothing that must
+be kept for audit. The process does not rotate or delete its own output, so the container runtime or
+service manager decides, and its default is often "forever":
+
+- Docker's `json-file` driver does not rotate by default. The log grows until the container is
+  removed, which `docker compose down` or an upgrade does. `max-size` and `max-file` (the `logging:`
+  options of a compose service) limit the size, not the age: on a quiet server 10 MB can hold years.
+- For a limit by age use a store that has one, for example the `journald` driver with
+  `MaxRetentionSec=30day` in `journald.conf`.
+- A copy counts too: a log shipped elsewhere, a host backup or a snapshot keeps its entries until it
+  is deleted itself.
+
+Coarse or missing times in the database protect less when a log beside it holds exact ones.

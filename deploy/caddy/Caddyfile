@@ -1,4 +1,7 @@
 {$SYNC_SITE_ADDRESS} {
+	# No "log" directive on purpose: without one Caddy keeps no access log,
+	# which would record the address and time of every call.
+
 	# The app sets no HSTS itself; the TLS edge must. Add includeSubDomains
 	# only when every subdomain is served over HTTPS, and preload only if you
 	# intend to submit the domain to the preload list (hard to undo).
