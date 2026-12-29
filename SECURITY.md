@@ -482,6 +482,23 @@ the project's own and has had no independent review.
 | A password proof is marked as used in the transaction of the action it proves, a second use is refused, and the sweep keeps the mark for at least an hour after the proof expired | `TestATicketWorksOnce`, `TestATicketIsMarkedInTheTransactionOfItsAction`, `TestSweepDropsOnlyTicketsPastTheirTime` in [internal/db/opaque_test.go](internal/db/opaque_test.go) |
 | The mark names no account and no time finer than an hour | `TestAUsedTicketSaysNothingFinerThanAnHour` in [internal/db/opaque_test.go](internal/db/opaque_test.go) |
 
+### Sign-In Protocol (OPAQUE)
+
+The server's half of the protocol is the package `internal/opaque`. No route uses
+it yet and the released binary does not contain it. The project wrote it itself,
+on curve and hash libraries; it has had no independent review. The vectors, the
+300 cases and the other implementation show agreement with the standard, not more.
+
+| Claim | Enforced by |
+| --- | --- |
+| The answers equal the published vectors of RFC 9807 for this suite, the app's own vectors and its 300 cases, byte for byte | `TestRFC9807Vectors`, `TestAll300Cases`, `TestPublishedSignInsRunThroughTheServer`, `TestPublishedRegistrationsRunThroughTheServer` in [internal/opaque/vectors_test.go](internal/opaque/vectors_test.go) |
+| The client of another implementation registers, signs in and changes its password here, with fresh random values on every run; that module is in no product package | `TestAnotherClientSignsInHere`, `TestTheProductDoesNotContainTheOtherImplementation` in [internal/opaquejudge/judge_test.go](internal/opaquejudge/judge_test.go) |
+| Every check on a received value has a test that fails when that check alone is taken out | `TestEveryCheckIsMissedWhenItIsTakenOut` in [internal/opaque/removed_test.go](internal/opaque/removed_test.go) |
+| A received point is 33 bytes, on the curve and not the identity: blinded element, client key share and client key, at registration and at sign-in | `TestEveryReceivedPointIsChecked`, `TestOnlyTheCompressedFormOfAPointIsRead` in [internal/opaque/checks_test.go](internal/opaque/checks_test.go) |
+| A proof of the password holds for one purpose, one target, one body, one account and its present credential, for two minutes and in one process | `TestATicketOpensForItsPurposeOnly`, `TestAProofIsForOneActionOnly`, `TestAProofIsForOneAccountAndItsPresentCredential`, `TestAProofExpires`, `TestATicketOpensInItsProcessOnlyAndUnchanged` in [internal/opaque/checks_test.go](internal/opaque/checks_test.go) |
+| A ticket for a new record works only for the name, reset token or session that asked for it | `TestATicketForANewRecordIsForWhoAskedForIt` in [internal/opaque/checks_test.go](internal/opaque/checks_test.go) |
+| A name without an account, an account without a record and one whose key set is gone get the same answer, with lengths equal to those of an account that has a record | `TestUnusableAccountsAnswerLikeUnknownNames` in [internal/opaque/checks_test.go](internal/opaque/checks_test.go) |
+
 ### Sessions
 
 | Claim | Enforced by |

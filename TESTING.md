@@ -17,7 +17,8 @@ the repository and by CI.
 | **Persistence** | Repository queries, constraints, and cascade behavior | `internal/db/*_test.go` |
 | **Security primitives** | Password hashing, opaque tokens, field encryption, TOTP, login normalization | `internal/security/*_test.go` |
 | **Property-based** | Invariants of the security primitives over thousands of generated inputs | `internal/security/security_property_test.go` (`pgregory.net/rapid`) |
-| **Fuzz** | Robustness of parsers/validators against arbitrary/invalid input | `internal/security/security_fuzz_test.go` (native Go fuzzing) |
+| **Sign-in protocol** | The server's half of OPAQUE (RFC 9807) against published vectors, 300 cases, every check taken out once, and another implementation's client | `internal/opaque/*_test.go`, `internal/opaquejudge/judge_test.go` |
+| **Fuzz** | Robustness of parsers/validators against arbitrary/invalid input | `internal/security/security_fuzz_test.go`, `internal/opaque/fuzz_test.go` (native Go fuzzing) |
 | **Runtime smoke** | A live server is registered against, signs in, exercises TOTP, and uploads/restores a blob | `scripts/runtime-smoke.sh` |
 
 Currently **120+ Go test and fuzz functions** across `internal/`. Tests favor
@@ -32,13 +33,14 @@ logic surface as CI failures rather than intermittent production incidents.
 
 ### Fuzz targets
 
-Seven native Go fuzz targets guard the inputs that sit on the trust boundary:
+Twelve native Go fuzz targets guard the inputs that sit on the trust boundary:
 
 - `FuzzNormalizeLogin`, `FuzzValidateLogin` — login canonicalization/validation (including the reserved `managed:` prefix guard)
 - `FuzzNormalizeRecoveryCode` — recovery-code parsing
 - `FuzzDecodeTOTPSecretBase32` — TOTP secret decoding
 - `FuzzFieldCryptoRoundTrip` — field-encryption encrypt→decrypt round-trip
-- `FuzzParseClientIP`, `FuzzForwardedClientIP` — rate-limit client-IP attribution (these two live in `internal/api`; the rest in `internal/security`)
+- `FuzzParseClientIP`, `FuzzForwardedClientIP` — rate-limit client-IP attribution (these two live in `internal/api`; the ones above in `internal/security`)
+- `FuzzOpaqueStartRecord`, `FuzzOpaqueStartProof`, `FuzzOpaqueOpenProof`, `FuzzOpaqueFinishRecord`, `FuzzOpaqueStoredRecord` — every message of the sign-in protocol that arrives, and the stored record (`internal/opaque`)
 
 CI runs the seed corpus on every push. The `Fuzz` workflow additionally runs
 active fuzzing on GitHub Actions: a short (3m/target) weekly pass over every
@@ -61,6 +63,12 @@ Surviving mutants reveal weak assertions.
   tests and the runtime smoke instead.
 - A weekly CI job (`.github/workflows/mutation.yml`) tracks the trend; it is
   **advisory and never blocks a merge**.
+
+For the sign-in protocol (`internal/opaque`) this is not advisory:
+`TestEveryCheckIsMissedWhenItIsTakenOut` runs the package's tests once for each
+check on a received value, with that check alone taken out, and fails when none
+of them notices. It is part of the required `test` and `race` jobs. `go test
+-short` leaves it out.
 
 Surviving mutants are triaged honestly: a *real* gap gets a new behavior test; an
 *equivalent* mutant (one that cannot change any observable outcome — a log line,

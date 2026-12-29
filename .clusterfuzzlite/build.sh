@@ -7,3 +7,8 @@ compile_native_go_fuzzer github.com/ovumcy/ovumcy-sync-community/internal/securi
 compile_native_go_fuzzer github.com/ovumcy/ovumcy-sync-community/internal/security FuzzFieldCryptoRoundTrip FuzzFieldCryptoRoundTrip
 compile_native_go_fuzzer github.com/ovumcy/ovumcy-sync-community/internal/api FuzzParseClientIP FuzzParseClientIP
 compile_native_go_fuzzer github.com/ovumcy/ovumcy-sync-community/internal/api FuzzForwardedClientIP FuzzForwardedClientIP
+compile_native_go_fuzzer github.com/ovumcy/ovumcy-sync-community/internal/opaque FuzzOpaqueStartRecord FuzzOpaqueStartRecord
+compile_native_go_fuzzer github.com/ovumcy/ovumcy-sync-community/internal/opaque FuzzOpaqueStartProof FuzzOpaqueStartProof
+compile_native_go_fuzzer github.com/ovumcy/ovumcy-sync-community/internal/opaque FuzzOpaqueOpenProof FuzzOpaqueOpenProof
+compile_native_go_fuzzer github.com/ovumcy/ovumcy-sync-community/internal/opaque FuzzOpaqueFinishRecord FuzzOpaqueFinishRecord
+compile_native_go_fuzzer github.com/ovumcy/ovumcy-sync-community/internal/opaque FuzzOpaqueStoredRecord FuzzOpaqueStoredRecord
