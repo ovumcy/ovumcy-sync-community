@@ -134,10 +134,20 @@ jobs:
       - name: go mod verify
         run: go mod verify
 
+      # The next step skips this one package (one-clause BSD, see "Note on
+      # filippo.io/nistec" in THIRD_PARTY_LICENSES.md). The skip holds for the
+      # text that was read: a changed or missing one fails here.
+      - name: Licence text of the skipped package
+        run: |
+          go mod download filippo.io/nistec
+          directory=$(go list -m -f '{{.Dir}}' filippo.io/nistec)
+          echo "b352628303c4d149104f1d6cc41f0f3c462552801da6e3f2b33e992164f95173  $directory/internal/fiat/README" | sha256sum --check --strict -
+
       - name: Licence allowlist
         run: >-
           go run github.com/google/go-licenses/v2@v2.0.1 check ./...
           --ignore github.com/ovumcy/ovumcy-sync-community
+          --ignore filippo.io/nistec/internal/fiat
           --allowed_licenses=Apache-2.0,BSD-3-Clause,MIT
 
   golangci-lint:
