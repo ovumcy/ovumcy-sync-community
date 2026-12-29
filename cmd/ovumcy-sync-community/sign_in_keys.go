@@ -72,7 +72,7 @@ func runReplaceSignInKeys(cfg config.Config, args []string, w io.Writer) error {
 	}
 	found, err := services.ReplaceSignInKeys(ctx, store, cfg.FieldEncryptionKey, cfg.FieldEncryptionKeyPrevious, *confirmed, *deleteLost)
 	if errors.Is(err, services.ErrSignInKeysLocked) {
-		return fmt.Errorf("%w: nothing was changed: %d stored key sets do not open; set FIELD_ENCRYPTION_KEY and FIELD_ENCRYPTION_KEY_PREVIOUS to the values they were encrypted under, or, only if those are lost, set a new FIELD_ENCRYPTION_KEY and add -delete-lost", err, found.Lost)
+		return fmt.Errorf("%w: nothing was changed: %d stored key sets do not open; set FIELD_ENCRYPTION_KEY and FIELD_ENCRYPTION_KEY_PREVIOUS to the values they were encrypted under, or, only if those are lost or the sets are damaged and there is no backup, set a new FIELD_ENCRYPTION_KEY and add -delete-lost", err, found.Lost)
 	}
 	if err != nil {
 		return fmt.Errorf("replace sign-in keys: %w", err)
