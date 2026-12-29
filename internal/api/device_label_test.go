@@ -1,12 +1,17 @@
 package api
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/ovumcy/ovumcy-sync-community/internal/registry/registrytest"
 	"github.com/ovumcy/ovumcy-sync-community/internal/services"
 )
 
@@ -160,15 +165,89 @@ func TestAFailedStateWriteKeepsTheDeviceLabels(t *testing.T) {
 	}
 }
 
+// A name that an older server or a restored database left on an account with a
+// registry goes with the next write of any of its devices, and its bytes leave
+// the database files. When the clearing fails, so does the write.
+func TestEveryWriteClearsTheDeviceLabelsLeftBehind(t *testing.T) {
+	const deviceID, leftBehind = "device-abcd1234", "Name left behind"
+	for name, tc := range map[string]struct {
+		fixture func(*testing.T, serverTestOptions) *stateFixture
+		write   func(t *testing.T, f *stateFixture, wantStatus int)
+	}{
+		"attach": {newStateFixture, func(t *testing.T, f *stateFixture, wantStatus int) {
+			performJSONRequest(t, f.handler, http.MethodPost, "/sync/devices",
+				map[string]string{"device_id": "device-new12345"}, loginOwnerSession(t, f.handler), wantStatus)
+		}},
+		"backup": {newStateFixture, func(t *testing.T, f *stateFixture, wantStatus int) {
+			performJSONRequest(t, f.handler, http.MethodPut, "/sync/blob",
+				replacing(blobJSON(6, 2, f.ledger.Envelope(f.device, 2)), 1, f.checksum(t)), f.owner.SessionToken, wantStatus)
+		}},
+		"registry entry": {newStateFixture, func(t *testing.T, f *stateFixture, wantStatus int) {
+			head := f.ledger.Newest().HashHex()
+			entry := f.ledger.AddDevice(f.device, registrytest.NewDevice())
+			f.post(t, map[string]any{
+				"operation": "append", "entries": signedJSON(entry), "deliveries": signedJSON(f.ledger.DeliverAll(f.device)...),
+				"expected_registry_hash": head, "expected_generation": 1,
+			}, wantStatus)
+		}},
+		"managed sign-in": {newManagedStateFixture, func(t *testing.T, f *stateFixture, wantStatus int) {
+			performJSONRequest(t, f.handler, http.MethodPost, "/managed/session", map[string]any{
+				"account_id": managedStateAccount, "authorized_at": authorizedNow(), "state_permissions": true,
+			}, bridgeToken, wantStatus)
+		}},
+	} {
+		for _, wantStatus := range []int{http.StatusOK, http.StatusInternalServerError} {
+			t.Run(fmt.Sprint(name, " ", wantStatus), func(t *testing.T) {
+				f := tc.fixture(t, serverTestOptions{}).setUp(t)
+				attachTestDevice(t, f.handler, f.owner.SessionToken, deviceID, "Pixel 7")
+				f.exec(t, `UPDATE devices SET device_label = '`+leftBehind+`'`)
+				want := ""
+				if wantStatus != http.StatusOK {
+					f.exec(t, `CREATE TRIGGER fault BEFORE UPDATE OF device_label ON devices BEGIN SELECT RAISE(ABORT, 'injected'); END`)
+					want = leftBehind
+				}
+				tc.write(t, f, wantStatus)
+				for _, file := range []string{f.dbPath, f.dbPath + "-wal"} {
+					content, err := os.ReadFile(file) // #nosec G304 -- the test's own database
+					if err != nil {
+						t.Fatalf("read %s: %v", file, err)
+					}
+					if want == "" && bytes.Contains(content, []byte(leftBehind)) {
+						t.Fatalf("%s still holds the name", filepath.Base(file))
+					}
+				}
+				if got := listedLabels(t, f.handler, f.owner.SessionToken)[deviceID]; got != want {
+					t.Fatalf("the device is named %q, want %q", got, want)
+				}
+			})
+		}
+	}
+}
+
 // A managed account whose registry was lost with a restored database counts as
-// one that has it.
+// one that has it, from the sign-in that names the lost entry on.
 func TestALostRegistryStoresNoDeviceLabelEither(t *testing.T) {
 	const deviceID = "device-abcd1234"
 	f := newManagedStateFixture(t, serverTestOptions{}).setUp(t)
+	attachTestDevice(t, f.handler, f.owner.SessionToken, deviceID, "Pixel 7")
 	f.loseSyncState(t)
+	f.exec(t, `UPDATE devices SET device_label = 'Pixel 7'`)
 	f.named(t, f.ledger.Newest())
-	f.owner.SessionToken = mintManaged(t, f.handler, managedStateAccount, nil).SessionToken
+	if got := listedLabels(t, f.handler, f.owner.SessionToken)[deviceID]; got != "" {
+		t.Fatalf("the restored name %q is listed", got)
+	}
 	if got := attachedLabel(t, f.handler, f.owner.SessionToken, deviceID, "Pixel 7"); got != "" {
+		t.Fatalf("the answer names the device %q", got)
+	}
+}
+
+// Without a registry the row takes what the latest attach says.
+func TestAnAttachWithoutALabelReplacesTheOldOne(t *testing.T) {
+	const deviceID = "device-abcd1234"
+	handler := newTestServer(t)
+	token := registerOwner(t, handler).SessionToken
+	attachTestDevice(t, handler, token, deviceID, "Pixel 7")
+	if got := attachedLabel(t, handler, token, deviceID, nil); got != "" {
 		t.Fatalf("the answer names the device %q", got)
 	}
 }

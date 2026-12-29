@@ -1200,6 +1200,7 @@ func (s *Store) CreateSessionForUnlapsedManagedAccount(ctx context.Context, mint
 		authorizedAtNanos = authorizedAt.UnixNano()
 	}
 	var state models.ManagedState
+	var cleared bool
 	err := s.mintCappedSession(ctx, "insert session for unlapsed managed account", session, mint.MaxSessions, func(tx *sql.Tx) error {
 		var expectedFingerprint any
 		if session.ExpectedPhraseFingerprintHex != "" {
@@ -1229,11 +1230,17 @@ func (s *Store) CreateSessionForUnlapsedManagedAccount(ctx context.Context, mint
 		if err != nil {
 			return err
 		}
-		state, err = applyManagedMint(ctx, tx, mint)
+		if state, err = applyManagedMint(ctx, tx, mint); err != nil {
+			return err
+		}
+		cleared, err = clearDeviceLabels(ctx, tx, session.AccountID)
 		return err
 	})
 	if err != nil {
 		return models.ManagedState{}, err
+	}
+	if cleared {
+		s.CheckpointAfterErase(ctx)
 	}
 	return state, nil
 }
@@ -2600,9 +2607,16 @@ RETURNING device_id`,
 	if err != nil {
 		return models.Device{}, err
 	}
+	cleared, err := clearDeviceLabels(ctx, tx, device.AccountID)
+	if err != nil {
+		return models.Device{}, err
+	}
 
 	if err := tx.Commit(); err != nil {
 		return models.Device{}, fmt.Errorf("commit attach device: %w", err) // codecov:ignore -- on this store's single-connection sqlite (WAL, busy_timeout) a COMMIT whose statements all succeeded has no deterministically injectable in-process failure; needs a fake driver, the same deviation documented for DeleteManagedAccount's commit branch.
+	}
+	if cleared {
+		s.CheckpointAfterErase(ctx)
 	}
 	if dropped {
 		noteSessionsEnded(ctx, models.SessionsEnded{AccountID: device.AccountID, Reason: models.SessionsEndedByDeviceRoom, Sessions: ended})
@@ -2806,9 +2820,16 @@ func (s *Store) UpsertEncryptedBlobAtRegistry(
 	if err := writeBlob(ctx, tx, generationCeiling, blob, expectedGeneration); err != nil {
 		return models.EncryptedBlob{}, err
 	}
+	cleared, err := clearDeviceLabels(ctx, tx, blob.AccountID)
+	if err != nil {
+		return models.EncryptedBlob{}, err
+	}
 
 	if err := tx.Commit(); err != nil {
 		return models.EncryptedBlob{}, fmt.Errorf("commit upsert blob: %w", err) // codecov:ignore -- COMMIT on a transaction whose statements all succeeded needs a fake driver, the same deviation documented for DeleteManagedAccount's COMMIT branch in fault_injection_test.go.
+	}
+	if cleared {
+		s.CheckpointAfterErase(ctx)
 	}
 	return blob, nil
 }

@@ -223,9 +223,11 @@ knows a later backup finds this gap; it still can upload.
 ## Phone names leave accounts with a device registry
 
 No migration. Once an account has a signed device registry, the server stores an empty
-`device_label` for its devices and clears the ones stored before. The names are in the registry,
-encrypted, so the list of devices on an app without sync protocol 2 shows none. A backup of the
-database made earlier still holds the old names. Rolling back the image does not bring them back.
+`device_label` for its devices. Names stored before go with the first registry entry; ones that an
+older build or a restored database left there go with the account's next attach, backup or managed
+sign-in. The names are in the registry, encrypted, so an app without sync protocol 2 lists these
+devices without a name. A backup of the database made earlier still holds the old names. Rolling
+back the image does not bring them back.
 
 ## Restarts end the sessions of managed accounts
 

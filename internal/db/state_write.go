@@ -167,11 +167,9 @@ func (s *Store) WriteState(ctx context.Context, write StateWrite, guard StateGua
 	if err := appendRegistryEntries(ctx, tx, write.AccountID, predecessor, write.Entries); err != nil {
 		return err
 	}
-	// Names attached before the account had a registry go with its first entry;
-	// AttachDeviceForSession stores none afterwards.
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE devices SET device_label = '' WHERE account_id = ? AND device_label <> ''`, write.AccountID); err != nil {
-		return fmt.Errorf("clear device labels: %w", err)
+	cleared, err := clearDeviceLabels(ctx, tx, write.AccountID)
+	if err != nil {
+		return err
 	}
 	if err := storeEpochDeliveries(ctx, tx, write.AccountID, write.Epoch, write.Deliveries); err != nil {
 		return err
@@ -190,7 +188,7 @@ func (s *Store) WriteState(ctx context.Context, write StateWrite, guard StateGua
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit state write: %w", err) // codecov:ignore -- COMMIT on a transaction whose statements all succeeded needs a fake driver, the same deviation documented for DeleteManagedAccount's COMMIT branch in fault_injection_test.go.
 	}
-	if write.StartOver {
+	if write.StartOver || cleared {
 		s.CheckpointAfterErase(ctx)
 	}
 	return nil
