@@ -29,21 +29,26 @@ func openSignInKeys(ctx context.Context, store *db.Store, cfg config.Config) err
 	if !keys.Encrypted {
 		log.Print("WARNING: FIELD_ENCRYPTION_KEY is not set, so the server's sign-in keys are stored unencrypted and a copy of the database is enough to guess passwords; set it to the output of `openssl rand -hex 32`, keep it apart from the database backup, and restart")
 	}
+	if keys.WereReadable {
+		log.Print("the server's sign-in keys were stored unencrypted and are encrypted under FIELD_ENCRYPTION_KEY now; destroy older copies of the database")
+	}
 	return nil
 }
 
 // runReplaceSignInKeys backs the `replace-sign-in-keys` operator subcommand. It
-// adds a new set of sign-in keys and deletes the sets that no longer open.
-// Without -confirm it only reports, as stable key=value lines, what it found.
+// adds a new set of sign-in keys; with -delete-lost it also deletes the sets
+// that no longer open. Without -confirm it only reports, as stable key=value
+// lines, what it found.
 func runReplaceSignInKeys(cfg config.Config, args []string, w io.Writer) error {
 	flagSet := flag.NewFlagSet("replace-sign-in-keys", flag.ContinueOnError)
 	flagSet.SetOutput(io.Discard)
-	confirmed := flagSet.Bool("confirm", false, "make new keys and delete the ones that do not open")
+	confirmed := flagSet.Bool("confirm", false, "make new keys")
+	deleteLost := flagSet.Bool("delete-lost", false, "delete the keys that do not open")
 	if err := flagSet.Parse(args); err != nil {
 		return err
 	}
 	if flagSet.NArg() > 0 {
-		return fmt.Errorf("unexpected argument %q; the only flag is -confirm", flagSet.Arg(0))
+		return fmt.Errorf("unexpected argument %q; the flags are -confirm and -delete-lost", flagSet.Arg(0))
 	}
 
 	store, err := db.Open(cfg.DBPath)
@@ -65,12 +70,17 @@ func runReplaceSignInKeys(cfg config.Config, args []string, w io.Writer) error {
 	if err := checkFieldKeyStrength(ctx, store, cfg); err != nil {
 		return err
 	}
-	found, err := services.ReplaceSignInKeys(ctx, store, cfg.FieldEncryptionKey, cfg.FieldEncryptionKeyPrevious, *confirmed)
+	found, err := services.ReplaceSignInKeys(ctx, store, cfg.FieldEncryptionKey, cfg.FieldEncryptionKeyPrevious, *confirmed, *deleteLost)
+	if errors.Is(err, services.ErrSignInKeysLocked) {
+		return fmt.Errorf("%w: nothing was changed: %d stored key sets do not open; set FIELD_ENCRYPTION_KEY and FIELD_ENCRYPTION_KEY_PREVIOUS to the values they were encrypted under, or, only if those are lost, set a new FIELD_ENCRYPTION_KEY and add -delete-lost", err, found.Lost)
+	}
 	if err != nil {
 		return fmt.Errorf("replace sign-in keys: %w", err)
 	}
-	_, err = fmt.Fprintf(w,
-		"sign_in_keys_opened=%d\nsign_in_keys_lost=%d\nsign_in_keys_replaced=%t\nsign_in_keys_encrypted=%t\n",
-		found.Opened, found.Lost, *confirmed, len(cfg.FieldEncryptionKey) > 0)
+	report := fmt.Sprintf("sign_in_keys_opened=%d\nsign_in_keys_lost=%d\nsign_in_keys_replaced=%t\n", found.Opened, found.Lost, *confirmed)
+	if *confirmed {
+		report += fmt.Sprintf("sign_in_keys_encrypted=%t\n", len(cfg.FieldEncryptionKey) > 0)
+	}
+	_, err = io.WriteString(w, report)
 	return err
 }

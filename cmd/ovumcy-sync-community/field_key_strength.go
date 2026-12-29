@@ -31,6 +31,6 @@ func checkFieldKeyStrength(ctx context.Context, store *db.Store, cfg config.Conf
 	if count == 0 {
 		return errors.New("FIELD_ENCRYPTION_KEY is too weak (too few distinct byte values): set one generated with `openssl rand -hex 32`, and if this server has started with the weak one before, put that first in FIELD_ENCRYPTION_KEY_PREVIOUS for the next start")
 	}
-	log.Printf("WARNING: FIELD_ENCRYPTION_KEY is too weak (too few distinct byte values) and 2FA secrets are stored; rotate it: set FIELD_ENCRYPTION_KEY to the output of `openssl rand -hex 32`, put the old value first in FIELD_ENCRYPTION_KEY_PREVIOUS, and restart")
+	log.Printf("WARNING: FIELD_ENCRYPTION_KEY is too weak (too few distinct byte values), and 2FA secrets and the server's sign-in keys are stored under it; rotate it: set FIELD_ENCRYPTION_KEY to the output of `openssl rand -hex 32`, put the old value first in FIELD_ENCRYPTION_KEY_PREVIOUS, and restart")
 	return nil
 }

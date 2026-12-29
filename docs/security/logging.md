@@ -78,7 +78,7 @@ or route event with `error_class` `panic:<type>`.
 | Startup | Database path, "applied database migrations", the number of managed accounts' sessions `serve` ended, listen address | `main.go` |
 | Exposed secret file | A `WARNING` naming the `*_FILE` or `TLS_KEY_FILE` variable whose file every user can access; never the path or the content | `main.go` |
 | Weak field key | A `WARNING` naming `FIELD_ENCRYPTION_KEY` or `FIELD_ENCRYPTION_KEY_PREVIOUS` with the rotation steps; never the key | `field_key_strength.go` |
-| Unencrypted sign-in keys | A `WARNING` naming `FIELD_ENCRYPTION_KEY` on every start without it; never a key | `sign_in_keys.go` |
+| Unencrypted sign-in keys | A `WARNING` naming `FIELD_ENCRYPTION_KEY` on every start without it, and a notice at the start that encrypts them; never a key | `sign_in_keys.go` |
 | Database close failure | The close error | `main.go` |
 | Fatal startup error | The configuration or startup error | `main.go` |
 | Lapsed-account sweep | Counts examined and deleted; one `account_id=<id>` line per deleted account; the sweep error, if any; a notice when the in-process sweep is disabled | `main.go` |

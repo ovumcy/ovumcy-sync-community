@@ -70,7 +70,7 @@ new column fails the build until both name it.
 | Managed revoke tombstones | The expired-rows sweep removes a tombstone stamped more than 30 days ago: a managed sign-in authorized that long ago is refused anyway, so the row orders nothing |
 | Expired sessions, reset tokens, TOTP challenges | The expired-rows sweep removes rows past `expires_at`. Interval `EXPIRED_ROWS_SWEEP_INTERVAL` (default 24 h; the in-process sweep can be disabled), batch size `EXPIRED_ROWS_SWEEP_LIMIT` (0 uses the built-in default); each run repeats batches until every expired row is gone. Expiry is already enforced at use time, so an expired row is unusable before it is erased |
 | Used password proofs | The expired-rows sweep removes a row of `opaque_used_tickets` once the proof expired one to two hours ago |
-| The server's sign-in keys | Never by themselves. `replace-sign-in-keys -confirm` deletes the sets that `FIELD_ENCRYPTION_KEY` no longer opens |
+| The server's sign-in keys | Never by themselves. `replace-sign-in-keys -confirm -delete-lost` deletes the sets that `FIELD_ENCRYPTION_KEY` no longer opens |
 | A held password reset | The first sign-in or forgot-password after `effective_at` applies it, the owner cancels it, or a newer reset replaces it. A credential change in between voids it; the row then goes at the next of these steps |
 | State permissions | The write that uses one deletes it; a newer one replaces it; a session revoke or lapse over the bridge deletes it. An expired one is refused, and deleted when the bridge next issues a permission to any account |
 | An expected registry entry | A write brings the registry back, or a permitted start-over replaces it. The hashes of replaced entries stay until the account is deleted |

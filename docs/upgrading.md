@@ -249,8 +249,10 @@ database. From then on:
   value stopped only the accounts with 2FA.
 - **Without the variable**, the keys are stored readable, and every start logs a warning. A copy of
   the database is then enough to guess passwords of accounts that sign in with OPAQUE. Set the
-  variable (`openssl rand -hex 32`) and restart: the start encrypts the keys. Copies of the database
-  made before that still hold them readable, so destroy those copies.
+  variable (`openssl rand -hex 32`) and restart while no backup runs: the start encrypts the keys. If
+  it logs that the checkpoint was blocked by a concurrent connection, restart once more, because the
+  database files can still hold the readable keys until then. Copies of the database made before that
+  still hold them, so destroy those copies.
 - **A backup is the database and the key together.** Keep the key in a separate place, and note which
   key belongs to which backup. See [backup-restore.md](backup-restore.md).
 - **Changing the key** needs the old value in `FIELD_ENCRYPTION_KEY_PREVIOUS` for the next start,
