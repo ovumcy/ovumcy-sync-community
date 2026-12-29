@@ -41,6 +41,14 @@ func parseStoredRecord(text string) (storedRecord, error) {
 	return storedRecord{keyID: fields[1], record: record}, nil
 }
 
+// namedKeySet is what stands in the place of the key id, read without checking
+// the rest. For a bcrypt hash it is empty, which is no key set's id.
+func namedKeySet(text string) string {
+	rest, _ := strings.CutPrefix(text, storedPrefix+"$")
+	id, _, _ := strings.Cut(rest, "$")
+	return id
+}
+
 func validKeyID(id string) bool {
 	return id != "" && len(id) <= maxKeyID && strings.Trim(id, "0123456789abcdefghijklmnopqrstuvwxyz") == ""
 }

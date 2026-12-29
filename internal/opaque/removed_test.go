@@ -13,7 +13,8 @@ import (
 // becomes to.
 type removal struct{ name, file, from, to string }
 
-// removals are the checks of the server, one by one. "Used once" is missing:
+// removals are the checks of the server, one by one. The list is kept by hand:
+// a new check on a received value gets a row here. "Used once" is missing:
 // that check is the caller's, and its test is with the table of used tickets.
 var removals = []removal{
 	{"length of a message", "suite.go", "if err != nil || len(raw) != size {", "if err != nil {"},
@@ -48,8 +49,11 @@ var removals = []removal{
 	{"a holder where one is due", "server.go", "if (purpose == Register) != (holder == \"\") {", "if false {"},
 	{"a new record at the end", "server.go", "if err := checkRecord(raw); err != nil {", "if false {"},
 
-	{"key set of a stored record", "server.go", "err == nil && ok && account.ID != \"\"", "err == nil && (ok || true) && account.ID != \"\""},
-	{"an account for a stored record", "server.go", "err == nil && ok && account.ID != \"\"", "err == nil && ok"},
+	{"parts of a proof", "ticket.go", "if len(parts) != 3 {", "if len(parts) < 3 {"},
+	{"a request in a password change only", "server.go", "if (purpose == ChangePassword) != (registrationRequest != \"\") {", "if false {"},
+	{"key set of a stored record", "server.go", "; ok && account.ID != \"\" {", "; (ok || true) && account.ID != \"\" {"},
+	{"an account for a stored record", "server.go", "; ok && account.ID != \"\" {", "; ok {"},
+	{"a damaged stored record", "server.go", "parseStoredRecord(account.Stored); err == nil {", "parseStoredRecord(account.Stored); err == nil || true {"},
 	{"unknown names have no account", "server.go", "\tif known {\n", "\tif known || true {\n"},
 	{"private key below the group order", "suite.go", "bigmod.NewNat().SetBytes(encoded, groupOrder)", "bigmod.NewNat().SetOverflowingBytes(encoded, groupOrder)"},
 }
