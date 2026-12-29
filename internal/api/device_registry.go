@@ -41,15 +41,11 @@ func (s *Server) handleGetRegistry(
 	request *http.Request,
 	account models.Account,
 ) {
-	fromSeq := int64(0)
-	if query := request.URL.Query(); query.Has("from_seq") {
-		var err error
-		if fromSeq, err = strconv.ParseInt(query.Get("from_seq"), 10, 64); err != nil {
-			writeError(writer, http.StatusBadRequest, "invalid_registry_query")
-			return
-		}
+	fromSeq, err := pageStart(request, "from_seq")
+	if err != nil {
+		writeRegistryError(writer, err)
+		return
 	}
-
 	page, err := s.sync.RegistryEntries(request.Context(), account.ID, fromSeq)
 	if err != nil {
 		writeRegistryError(writer, err)
@@ -64,6 +60,50 @@ func (s *Server) handleGetRegistry(
 		response.Entries = append(response.Entries, newSignedObject(entry.Body, entry.SigHex, entry.CosigHex))
 	}
 	writeJSON(writer, http.StatusOK, response)
+}
+
+// headerLogResponse is GET /sync/header-log's answer: 206-byte records in
+// base64, oldest first. Newest is the counter of the newest stored record, null
+// when there is none. A page that ends before Newest is continued with the next
+// from_counter.
+type headerLogResponse struct {
+	Newest  *int64   `json:"newest"`
+	Headers []string `json:"headers"`
+}
+
+func (s *Server) handleGetHeaderLog(
+	writer http.ResponseWriter,
+	request *http.Request,
+	account models.Account,
+) {
+	fromCounter, err := pageStart(request, "from_counter")
+	if err != nil {
+		writeRegistryError(writer, err)
+		return
+	}
+	page, err := s.sync.HeaderLog(request.Context(), account.ID, fromCounter)
+	if err != nil {
+		writeRegistryError(writer, err)
+		return
+	}
+	response := headerLogResponse{Newest: page.NewestCounter, Headers: make([]string, 0, len(page.Records))}
+	for _, record := range page.Records {
+		response.Headers = append(response.Headers, base64.StdEncoding.EncodeToString(record))
+	}
+	writeJSON(writer, http.StatusOK, response)
+}
+
+// pageStart reads where a paged read starts, 0 when the query does not say.
+func pageStart(request *http.Request, name string) (int64, error) {
+	query := request.URL.Query()
+	if !query.Has(name) {
+		return 0, nil
+	}
+	start, err := strconv.ParseInt(query.Get(name), 10, 64)
+	if err != nil {
+		return 0, services.ErrInvalidRegistryQuery
+	}
+	return start, nil
 }
 
 func (s *Server) handleGetEpochDelivery(

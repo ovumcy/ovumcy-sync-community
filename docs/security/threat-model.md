@@ -61,6 +61,7 @@ sealed to a listed device or to the phrase.
 | Ciphertext blobs | `encrypted_blobs` | Opaque; size capped by `MAX_BLOB_BYTES` (default 16 MiB) |
 | Recovery-key packages | `recovery_key_packages` | Wrapped master key, nonce, fingerprint |
 | Signed device registry | `device_registry_entries` | Device ids, public keys and encrypted names, with signatures; its integrity rests on the signatures, not on the server |
+| Backup headers | `backup_headers` | Which listed device made each of the newest 1,024 backups, and their order, signed by that device; a device checks the links itself. The operator can cut the log short, which a device sees as a gap, but cannot add a record |
 | Sealed epoch keys | `epoch_key_deliveries`, `recovery_packages_v2` | The backup key sealed to each device and to the recovery phrase's public key; the server holds none of the private keys |
 | Account, session, device metadata | `accounts`, `sessions`, `devices` | Linkable usage metadata; a device row serves sessions and is no proof that the device belongs to the account |
 | Password and recovery-code hashes | `accounts.password_hash`, `accounts.recovery_code_hash` | bcrypt cost 12 |

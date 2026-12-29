@@ -141,6 +141,7 @@ detected and refused (`internal/db/migrations_schema_ahead_test.go`).
 | `managed_expected_entries` | 0021 | The registry entry the managed service remembers while the stored registry lacks it |
 | `replaced_registry_entries` | 0021 | Hashes of the entries a managed account's start-over replaced |
 | `managed_state_permissions` | 0021 | One hashed, short-lived permission per managed account for a phrase change or start-over |
+| `backup_headers` | 0022 | The header log: the signed public header of each of an account's newest 1,024 protocol 2 backups, written in the backup's own transaction; no times and no rowid |
 
 Every child table except `managed_revoke_tombstones` references `accounts(id)` with `ON DELETE CASCADE`; an erase still deletes each table explicitly (`accountChildTables`) and then keeps one tombstone for a stamped managed account.
 

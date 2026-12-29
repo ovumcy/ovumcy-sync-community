@@ -181,7 +181,7 @@ backup as described below.
 
 Migration 0020 adds three empty tables, `device_registry_entries`, `epoch_key_deliveries` and
 `recovery_packages_v2`, and changes no existing row. `GET /sync/capabilities` gains
-`protocol_versions` (`[1, 2]`; for a managed account see the next section) and `features` (`[]`).
+`protocol_versions` (`[1, 2]`; for a managed account see the next section) and `features`.
 
 An account changes only when its app stores a signed device registry with the new `POST /sync/state`.
 Until then every route answers as before. From then on the account takes protocol 2 writes only: an
@@ -207,6 +207,18 @@ managed service works with this server as before.
 
 An older image refuses the migrated database, so rolling back means restoring the backup taken
 before `migrate`.
+
+## Upgrading to the list of backup headers (migration 0022)
+
+Take a backup of the database before `migrate`, as for every upgrade. Migration 0022 adds one empty
+table, `backup_headers`, and changes no existing row. From then on each protocol 2 backup leaves its
+signed header there, 206 bytes and at most 1,024 per account (about 250 KB). Backups stored before
+the upgrade get no header. `GET /sync/capabilities` lists the new route as `header_log` in
+`features`.
+
+An older image refuses the migrated database, so rolling back means restoring the backup taken
+before `migrate`. A restored database also lacks the headers stored since that backup. A phone that
+knows a later backup finds this gap; it still can upload.
 
 ## Restarts end the sessions of managed accounts
 

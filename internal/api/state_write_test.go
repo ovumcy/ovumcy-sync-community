@@ -100,7 +100,7 @@ func startOver(change map[string]any, expectedHash any, expectedGeneration int64
 func syncState(t *testing.T, handler http.Handler, token string) string {
 	t.Helper()
 	var state strings.Builder
-	for _, path := range []string{"/sync/registry", "/sync/recovery-package", "/sync/recovery-key", "/sync/blob"} {
+	for _, path := range []string{"/sync/registry", "/sync/recovery-package", "/sync/recovery-key", "/sync/blob", "/sync/header-log"} {
 		response := serveJSON(t, handler, http.MethodGet, path, nil, token)
 		if response.Code != http.StatusOK && response.Code != http.StatusNotFound {
 			t.Fatalf("GET %s = %d", path, response.Code)
@@ -207,7 +207,7 @@ func (f *stateFixture) exec(t *testing.T, statements ...string) {
 func (f *stateFixture) loseSyncState(t *testing.T) {
 	t.Helper()
 	f.exec(t, `DELETE FROM device_registry_entries`, `DELETE FROM epoch_key_deliveries`,
-		`DELETE FROM recovery_packages_v2`, `DELETE FROM encrypted_blobs`)
+		`DELETE FROM recovery_packages_v2`, `DELETE FROM encrypted_blobs`, `DELETE FROM backup_headers`)
 }
 
 func requireStored(t *testing.T, f *stateFixture, response *httptest.ResponseRecorder, generation int64) {

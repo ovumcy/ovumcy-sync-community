@@ -118,6 +118,9 @@ func (s *SyncService) AttachTOTPCodeVerifier(verifier TOTPCodeVerifier) {
 	s.totpCodes = verifier
 }
 
+// headerLogFeature is a part of protocol 2: listed only where that is.
+const headerLogFeature = "header_log"
+
 func (s *SyncService) Capabilities() models.CapabilityDocument {
 	return models.CapabilityDocument{
 		Mode:               "self_hosted",
@@ -133,7 +136,7 @@ func (s *SyncService) Capabilities() models.CapabilityDocument {
 		BlobCreateIfAbsent: true,
 		LoginDeviceID:      true,
 		ProtocolVersions:   []int{1, 2},
-		Features:           []string{},
+		Features:           []string{headerLogFeature},
 	}
 }
 
@@ -141,9 +144,9 @@ func (s *SyncService) CapabilitiesForAccount(account models.Account) models.Capa
 	if account.Mode == "managed" {
 		// Without permissions from the bridge the account has no way to change
 		// its phrase or start over.
-		protocols := []int{1}
+		protocols, features := []int{1}, []string{}
 		if account.BridgeStateWrites {
-			protocols = []int{1, 2}
+			protocols, features = []int{1, 2}, []string{headerLogFeature}
 		}
 		return models.CapabilityDocument{
 			Mode:               "managed",
@@ -159,7 +162,7 @@ func (s *SyncService) CapabilitiesForAccount(account models.Account) models.Capa
 			BlobCreateIfAbsent: true,
 			LoginDeviceID:      true,
 			ProtocolVersions:   protocols,
-			Features:           []string{},
+			Features:           features,
 		}
 	}
 
@@ -302,7 +305,7 @@ func (s *SyncService) PutBlob(
 	if err != nil {
 		return models.EncryptedBlob{}, err
 	}
-	registryHash, err := s.blobRegistryHash(ctx, blob)
+	registryHash, err := s.blobRegistryHash(ctx, &blob)
 	if err != nil {
 		return models.EncryptedBlob{}, err
 	}

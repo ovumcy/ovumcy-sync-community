@@ -200,6 +200,7 @@ var registryStateTables = [...]string{
 	"device_registry_entries",
 	"epoch_key_deliveries",
 	"recovery_packages_v2",
+	"backup_headers",
 }
 
 // deleteRegistryState clears the account's protocol 2 state for a start-over.

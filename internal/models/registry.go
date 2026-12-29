@@ -47,6 +47,13 @@ type RegistryPage struct {
 	Entries []RegistryEntry
 }
 
+// HeaderLogPage is a run of header records in counter order beside the newest
+// record's counter, read together. NewestCounter is nil for an empty log.
+type HeaderLogPage struct {
+	NewestCounter *int64
+	Records       [][]byte
+}
+
 // EpochDelivery is the current epoch key sealed to one listed device.
 type EpochDelivery struct {
 	RecipientID string

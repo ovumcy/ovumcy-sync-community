@@ -140,7 +140,7 @@ func TestRegistryReadsRefuseBadQueries(t *testing.T) {
 	token := registerOwner(t, handler).SessionToken
 	paths := []string{"/sync/registry/delivery"}
 	for _, value := range []string{"", "-1", "1.0", "x", "9223372036854775808"} {
-		paths = append(paths, "/sync/registry?from_seq="+url.QueryEscape(value))
+		paths = append(paths, "/sync/registry?from_seq="+url.QueryEscape(value), "/sync/header-log?from_counter="+url.QueryEscape(value))
 	}
 	for _, value := range []string{"recovery", strings.ToUpper(registryTestDevice), registryTestDevice[:30], registryTestDevice + "00"} {
 		paths = append(paths, "/sync/registry/delivery?device_id="+value)
@@ -153,7 +153,7 @@ func TestRegistryReadsRefuseBadQueries(t *testing.T) {
 
 func TestRegistryReadsNeedASession(t *testing.T) {
 	handler := newTestServer(t)
-	for _, path := range []string{"/sync/registry", "/sync/registry/delivery?device_id=" + registryTestDevice, "/sync/recovery-package"} {
+	for _, path := range []string{"/sync/registry", "/sync/registry/delivery?device_id=" + registryTestDevice, "/sync/recovery-package", "/sync/header-log"} {
 		performJSONRequest(t, handler, http.MethodGet, path, nil, "", http.StatusUnauthorized)
 	}
 }
@@ -164,6 +164,7 @@ func TestRegistryReadsAreRateLimitedPerAccount(t *testing.T) {
 		{"/sync/registry", "/sync/registry?from_seq=1"},
 		{"/sync/registry/delivery?device_id=" + registryTestDevice, "/sync/registry/delivery?device_id=" + strings.Repeat("ab", 16)},
 		{"/sync/recovery-package", "/sync/recovery-package"},
+		{"/sync/header-log", "/sync/header-log?from_counter=1"},
 	} {
 		handler := newTestServerWithOptions(t, serverTestOptions{authRateLimitCount: 1})
 		token := registerOwner(t, handler).SessionToken
@@ -179,6 +180,7 @@ func TestRegistryReadStoreFailuresAreInternal(t *testing.T) {
 		"/sync/registry": "device_registry_entries",
 		"/sync/registry/delivery?device_id=" + registryTestDevice: "epoch_key_deliveries",
 		"/sync/recovery-package":                                  "recovery_packages_v2",
+		"/sync/header-log":                                        "backup_headers",
 	} {
 		store, dbPath := newFileBackedTestStore(t)
 		handler := newTestServerWithOptions(t, serverTestOptions{store: store})
@@ -190,19 +192,25 @@ func TestRegistryReadStoreFailuresAreInternal(t *testing.T) {
 }
 
 // A managed account has no password to change its phrase or start over with, so
-// it is not told protocol 2 until its bridge issues permissions
+// it is not told protocol 2 or a part of it until its bridge issues permissions
 // (TestProtocolTwoOpensWithTheBridgesPermissions).
 func TestCapabilitiesListTheProtocolsAnAccountCanUseInFull(t *testing.T) {
 	handler := newTestServer(t)
 	managed := provisionManagedAccountWithData(t, handler, "managedacct4321")
-	for token, want := range map[string][]int{registerOwner(t, handler).SessionToken: {1, 2}, managed: {1}} {
+	type advertised struct {
+		protocols []int
+		features  []string
+	}
+	for token, want := range map[string]advertised{
+		registerOwner(t, handler).SessionToken: {[]int{1, 2}, []string{"header_log"}}, managed: {[]int{1}, []string{}},
+	} {
 		var document struct {
 			ProtocolVersions []int     `json:"protocol_versions"`
 			Features         *[]string `json:"features"`
 		}
 		response := performJSONRequest(t, handler, http.MethodGet, "/sync/capabilities", nil, token, http.StatusOK)
 		decodeResponse(t, response.Body.Bytes(), &document)
-		if !slices.Equal(document.ProtocolVersions, want) || document.Features == nil || len(*document.Features) != 0 {
+		if !slices.Equal(document.ProtocolVersions, want.protocols) || document.Features == nil || !slices.Equal(*document.Features, want.features) {
 			t.Fatalf("unexpected protocol advertisement: %s", response.Body.String())
 		}
 	}

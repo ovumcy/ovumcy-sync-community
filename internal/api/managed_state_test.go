@@ -104,9 +104,13 @@ func TestProtocolTwoOpensWithTheBridgesPermissions(t *testing.T) {
 	handler := newTestServer(t)
 	protocols := func(token string) []int {
 		var document struct {
-			ProtocolVersions []int `json:"protocol_versions"`
+			ProtocolVersions []int    `json:"protocol_versions"`
+			Features         []string `json:"features"`
 		}
 		decodeResponse(t, performJSONRequest(t, handler, http.MethodGet, "/sync/capabilities", nil, token, http.StatusOK).Body.Bytes(), &document)
+		if slices.Contains(document.Features, "header_log") != slices.Contains(document.ProtocolVersions, 2) {
+			t.Fatalf("features %v beside protocols %v", document.Features, document.ProtocolVersions)
+		}
 		return document.ProtocolVersions
 	}
 	for _, step := range []struct {

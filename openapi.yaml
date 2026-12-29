@@ -2142,6 +2142,65 @@ paths:
         "500":
           $ref: "#/components/responses/InternalError"
 
+  /sync/header-log:
+    get:
+      tags: [sync]
+      operationId: getHeaderLog
+      summary: Read the headers of the stored backups
+      description: |
+        Returns one record per backup that was stored while the account had a
+        signed device registry, in counter order, starting at `from_counter`,
+        with the counter of the newest record. A device checks with them every
+        link between the backup it saw last and the one stored now.
+
+        A record is 206 bytes: the public header of the v5 envelope (86), its
+        nonce (24), the SHA-256 of its ciphertext (32) and the author's
+        signature (64). The counter is part of the header. The server checked
+        the signature when it stored the backup; it does not check
+        `prev_head`, so a client verifies the links itself. A record holds no
+        time.
+
+        `PUT /sync/blob` and `POST /sync/state` add the record in the same
+        transaction as the backup. The log starts with the first backup stored
+        after the server gained this route and keeps the newest 1,024 records;
+        a start-over begins a new one. A database restored from an older copy
+        ends earlier, so a client must expect a gap.
+
+        A page holds at most 512 records: when the last one returned is older
+        than `newest`, ask again with the next `from_counter`. An account
+        without records answers `200` with `newest: null` and no headers. The
+        route exists when `features` in `GET /sync/capabilities` lists
+        `header_log`.
+      security:
+        - sessionBearerAuth: []
+      parameters:
+        - name: from_counter
+          in: query
+          required: false
+          description: First counter to return. Absent means 0.
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: One page of header records.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HeaderLogResponse"
+        "400":
+          $ref: "#/components/responses/InvalidRegistryQuery"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/SyncDisabled"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
   /sync/registry/delivery:
     get:
       tags: [sync]
@@ -3212,7 +3271,7 @@ components:
           type: array
           items:
             type: string
-          description: Names of optional abilities this server offers; empty today. A client ignores a name it does not know.
+          description: Names of optional abilities this account can use. `header_log` means `GET /sync/header-log`; it is listed only where `protocol_versions` lists 2. A client ignores a name it does not know.
       required:
         - mode
         - sync_enabled
@@ -3608,6 +3667,23 @@ components:
           items:
             $ref: "#/components/schemas/SignedObject"
       required: [newest, entries]
+      additionalProperties: false
+
+    HeaderLogResponse:
+      type: object
+      properties:
+        newest:
+          description: The counter of the newest record, or null when there is none.
+          type: [integer, "null"]
+          format: int64
+        headers:
+          type: array
+          maxItems: 512
+          items:
+            type: string
+            format: byte
+            description: One 206-byte record in standard base64 with padding.
+      required: [newest, headers]
       additionalProperties: false
 
     RecoveryPackageResponse:

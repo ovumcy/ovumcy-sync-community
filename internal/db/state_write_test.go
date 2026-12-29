@@ -15,6 +15,7 @@ const stateAccount = "account-target"
 
 var stateTables = []string{
 	"device_registry_entries", "epoch_key_deliveries", "recovery_packages_v2", "encrypted_blobs", "recovery_key_packages",
+	"backup_headers",
 }
 
 // dumpState renders every state row the store holds, for a byte comparison.
@@ -22,7 +23,7 @@ func dumpState(t *testing.T, store *Store) string {
 	t.Helper()
 	var dump strings.Builder
 	for _, table := range stateTables {
-		rows, err := store.db.Query(`SELECT * FROM ` + table + ` ORDER BY rowid`) // #nosec G202 -- fixed table names
+		rows, err := store.db.Query(`SELECT * FROM ` + table + ` ORDER BY 1, 2`) // #nosec G202 -- fixed table names
 		if err != nil {
 			t.Fatalf("dump %s: %v", table, err)
 		}
@@ -155,6 +156,7 @@ func TestAFaultAtAnyStepOfAStateWriteChangesNothing(t *testing.T) {
 		{false, "INSERT", "epoch_key_deliveries", "NEW.recipient_id = 'device-b'"},
 		{false, "UPDATE", "recovery_packages_v2", "1"},
 		{false, "UPDATE", "encrypted_blobs", "1"},
+		{false, "INSERT", "backup_headers", "1"},
 	}
 	for _, table := range stateTables {
 		steps = append(steps, step{true, "DELETE", table, "1"})

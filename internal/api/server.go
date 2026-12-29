@@ -228,6 +228,7 @@ func (s *Server) routes() {
 	s.handleRoute("PUT /sync/recovery-key", "sync_recovery_key_put", s.withAuth(s.requireSyncEnabled(s.allowSyncRequestForAccount, s.handlePutRecoveryKey)))
 	s.handleRoute("GET /sync/registry", "sync_registry_get", s.withAuth(s.requireSyncEnabled(s.allowSyncRequestForAccount, s.handleGetRegistry)))
 	s.handleRoute("GET /sync/registry/delivery", "sync_registry_delivery_get", s.withAuth(s.requireSyncEnabled(s.allowSyncRequestForAccount, s.handleGetEpochDelivery)))
+	s.handleRoute("GET /sync/header-log", "sync_header_log_get", s.withAuth(s.requireSyncEnabled(s.allowSyncRequestForAccount, s.handleGetHeaderLog)))
 	s.handleRoute("GET /sync/recovery-package", "sync_recovery_package_get", s.withAuth(s.requireSyncEnabled(s.allowSyncRequestForAccount, s.handleGetRecoveryPackageV2)))
 	s.handleRoute("GET /sync/blob", "sync_blob_get", s.withAuth(s.requireSyncEnabled(s.allowSyncRequestForAccount, s.handleGetBlob)))
 	s.handleRoute("PUT /sync/blob", "sync_blob_put", s.withAuth(s.requireSyncEnabled(s.allowSyncRequestForAccount, s.handlePutBlob)))

@@ -118,7 +118,7 @@ go run ./cmd/ovumcy-sync-community serve
 | `AUTH_RATE_LIMIT_COUNT` | `5` | Requests per window, per route, on the credential routes: anonymous auth routes count per client IP, authenticated credential routes (password change, recovery-code regeneration, TOTP, account deletion, and the shared step-up bucket) per account, and `POST /auth/login` also per login identifier across all IPs |
 | `AUTH_RATE_LIMIT_WINDOW` | `15m` | Credential rate-limit window |
 | `MAX_SESSIONS_PER_ACCOUNT` | larger of `10` and 2 × `MAX_DEVICES` | Live sessions per account. A sign-in (login, TOTP challenge, managed-bridge session) past it revokes the account's oldest sessions beyond it, whose tokens then answer `401`. Must be at least `MAX_DEVICES` |
-| `SYNC_RATE_LIMIT_COUNT` | `10` | Requests per window, per route and account, on `/sync/devices`, `/sync/recovery-key`, `/sync/registry`, `/sync/registry/delivery`, `/sync/recovery-package`, `/sync/blob` and `/sync/rekey`. `GET /auth/session`, `GET /sync/capabilities`, and `GET /sync/devices` get 30× this, per account |
+| `SYNC_RATE_LIMIT_COUNT` | `10` | Requests per window, per route and account, on `/sync/devices`, `/sync/recovery-key`, `/sync/registry`, `/sync/registry/delivery`, `/sync/recovery-package`, `/sync/header-log`, `/sync/blob` and `/sync/rekey`. `GET /auth/session`, `GET /sync/capabilities`, and `GET /sync/devices` get 30× this, per account |
 | `SYNC_RATE_LIMIT_WINDOW` | `1m` | Sync rate-limit window |
 | `METRICS_ENABLED` | `false` | Enables `GET /metrics` |
 | `LOG_CLIENT_IP` | `false` | Adds the client address (as the rate limiter resolves it) to each security event log entry; the login is never logged |
@@ -156,6 +156,7 @@ TOTP endpoints stay inactive (`503 totp_not_configured`) until `FIELD_ENCRYPTION
 - `POST /sync/devices` (auth) attach · `GET /sync/devices` (auth) list · `DELETE /sync/devices/{device_id}` (auth) remove
 - `GET /sync/recovery-key` · `PUT /sync/recovery-key`
 - `GET /sync/registry` (auth) signed device registry entries from `from_seq` · `GET /sync/registry/delivery` (auth) the epoch key sealed to `device_id` · `GET /sync/recovery-package` (auth) the epoch key sealed to the recovery key. They read sync protocol 2, which `protocol_versions` in `GET /sync/capabilities` lists as `2`
+- `GET /sync/header-log` (auth) the signed headers of the newest 1,024 backups from `from_counter`, without times, so a device can check every step between the backup it knows and the stored one. `features` in `GET /sync/capabilities` lists it as `header_log`
 - `POST /sync/state` (auth) writes sync protocol 2: registry entries, sealed epoch keys and the blob in one transaction or not at all. A write that brings a blob names the stored one it replaces (`expected_checksum_sha256`). A changed recovery phrase and `start_over` need the current password (and the TOTP code when enrolled). Once an account has a registry, the protocol 1 writes below answer `409 protocol_2_required`
 - `GET /sync/blob` · `PUT /sync/blob`
 - `PUT /sync/rekey` (auth) writes the recovery-key package and the blob in one transaction; `expected_generation` is required (`0` = no blob stored yet), a differing package needs the current password (and the TOTP code when enrolled); advertised as `atomic_rekey` in `GET /sync/capabilities`

@@ -88,6 +88,7 @@ func TestSyncDisabledAnswerIsMetered(t *testing.T) {
 		{http.MethodGet, "/sync/registry", 2},
 		{http.MethodGet, "/sync/registry/delivery", 2},
 		{http.MethodGet, "/sync/recovery-package", 2},
+		{http.MethodGet, "/sync/header-log", 2},
 	}
 	for _, route := range routes {
 		for attempt := range route.refusals {
