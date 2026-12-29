@@ -220,6 +220,13 @@ An older image refuses the migrated database, so rolling back means restoring th
 before `migrate`. A restored database also lacks the headers stored since that backup. A phone that
 knows a later backup finds this gap; it still can upload.
 
+## Phone names leave accounts with a device registry
+
+No migration. Once an account has a signed device registry, the server stores an empty
+`device_label` for its devices and clears the ones stored before. The names are in the registry,
+encrypted, so the list of devices on an app without sync protocol 2 shows none. A backup of the
+database made earlier still holds the old names. Rolling back the image does not bring them back.
+
 ## Restarts end the sessions of managed accounts
 
 From the first release after v0.4.7, every start of `serve` ends all sessions of managed accounts and

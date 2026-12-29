@@ -34,7 +34,7 @@ Run your own Ovumcy sync server so your devices can back up and stay in sync —
 The boundary is deliberate and narrow. The server **may** hold:
 
 - the account login you chose on your own server, and bearer-session metadata;
-- attached device IDs and labels;
+- attached device IDs, and their labels until the account has a signed device registry;
 - capability metadata (device limits, blob-size limits);
 - encrypted-blob metadata (generation, checksum, ciphertext size, timestamps);
 - the wrapped recovery-key package (opaque ciphertext);
