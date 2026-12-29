@@ -173,7 +173,8 @@ func (s *SyncService) CapabilitiesForAccount(account models.Account) models.Capa
 // it, so removing the device later revokes that session. One device per
 // session: a session already bound to a different device gets
 // ErrSessionDeviceBound and nothing is attached; re-attaching its own device
-// refreshes it.
+// refreshes it. The label may be empty. On an account with a signed device
+// registry the store keeps an empty one whatever the caller sent.
 func (s *SyncService) AttachDeviceForSession(
 	ctx context.Context,
 	accountID string,
@@ -192,7 +193,7 @@ func (s *SyncService) newDeviceRow(accountID, deviceID, deviceLabel string) (mod
 	deviceID = strings.TrimSpace(deviceID)
 	deviceLabel = strings.TrimSpace(deviceLabel)
 	if len(deviceID) < 8 || len(deviceID) > MaxDeviceIDBytes ||
-		len(deviceLabel) < 2 || len(deviceLabel) > MaxDeviceLabelBytes {
+		len(deviceLabel) == 1 || len(deviceLabel) > MaxDeviceLabelBytes {
 		return models.Device{}, ErrInvalidDevice
 	}
 	now := s.now().UTC()

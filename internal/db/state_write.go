@@ -167,6 +167,12 @@ func (s *Store) WriteState(ctx context.Context, write StateWrite, guard StateGua
 	if err := appendRegistryEntries(ctx, tx, write.AccountID, predecessor, write.Entries); err != nil {
 		return err
 	}
+	// Names attached before the account had a registry go with its first entry;
+	// AttachDeviceForSession stores none afterwards.
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE devices SET device_label = '' WHERE account_id = ? AND device_label <> ''`, write.AccountID); err != nil {
+		return fmt.Errorf("clear device labels: %w", err)
+	}
 	if err := storeEpochDeliveries(ctx, tx, write.AccountID, write.Epoch, write.Deliveries); err != nil {
 		return err
 	}

@@ -2583,6 +2583,15 @@ RETURNING device_id`,
 		return models.Device{}, ErrSessionDeviceBound
 	}
 
+	// The registry holds the device's name, encrypted.
+	listed, err := hasRegistry(ctx, tx, device.AccountID)
+	if err != nil {
+		return models.Device{}, err
+	}
+	if listed {
+		device.DeviceLabel = ""
+	}
+
 	dropped, ended, err := dropSurplusDevices(ctx, tx, s.liveWindow(), device.AccountID, device.DeviceID, maxDevices)
 	if err != nil {
 		return models.Device{}, err

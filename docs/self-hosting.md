@@ -192,7 +192,7 @@ The server operator can see:
 
 - the account login chosen on that self-hosted server;
 - the existence of accounts and sessions;
-- device labels and device count;
+- device count, and device labels for an account without a signed device registry;
 - blob generation, size, checksum, and timestamps;
 - wrapped recovery-key package metadata;
 - the signed device registry once an app stores one: device ids, public keys, removed devices and the order of the changes, with device names encrypted;

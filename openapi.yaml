@@ -1826,7 +1826,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Device"
         "400":
-          description: device_id shorter than 8 bytes or longer than 128, device_label shorter than 2 bytes or longer than 64 (after trimming) (`invalid_device`), or the body is not acceptable JSON (`invalid_json`, see `InvalidJSON`).
+          description: device_id shorter than 8 bytes or longer than 128, device_label of 1 byte or longer than 64 (after trimming) (`invalid_device`), or the body is not acceptable JSON (`invalid_json`, see `InvalidJSON`).
           content:
             application/json:
               schema:
@@ -3294,8 +3294,8 @@ components:
         device_label:
           type: string
           maxLength: 64
-          description: 2 to 64 bytes (UTF-8, not characters; `maxLength` is a hint) after trimming; otherwise 400 `invalid_device`.
-      required: [device_id, device_label]
+          description: Optional; absent and empty mean no label. Any other value takes 2 to 64 bytes (UTF-8, not characters; `maxLength` is a hint) after trimming; otherwise 400 `invalid_device`. On an account with a signed device registry the server checks the length and then stores an empty label, whatever was sent. A server older than this rule demands 2 to 64 bytes and answers 400 `invalid_device` without them.
+      required: [device_id]
       additionalProperties: false
 
     Device:
@@ -3305,6 +3305,7 @@ components:
           type: string
         device_label:
           type: string
+          description: Always present. Empty when the device was attached without a label, and on an account with a signed device registry, which holds the device names encrypted.
         created_at:
           type: string
           format: date-time

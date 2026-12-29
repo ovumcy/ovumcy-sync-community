@@ -17,7 +17,8 @@ An operator with full database access and the server's environment (including `F
 
 - that an account exists, its login, creation time, mode (`self_hosted` or `managed`), premium flag
   and lapse time;
-- device ids and labels, and session creation, last-seen and expiry times;
+- device ids, device labels (for an account without a signed device registry), and session creation,
+  last-seen and expiry times;
 - blob size, schema version, generation, SHA-256 checksum and update times, which reveal how often
   and how much a user syncs;
 - whether TOTP is enabled, and the TOTP secret itself (the key is held by the operator, see below);
