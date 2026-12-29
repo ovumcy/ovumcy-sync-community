@@ -119,7 +119,7 @@ Expiry is enforced at read time regardless, so the sweeps only bound table growt
 | `serve` | Opens the database, refuses to start if the schema is not initialized, makes the server's sign-in keys at the first start and refuses to start when stored ones do not open (`openSignInKeys`), starts the HTTP server and the sweep loops |
 | `healthcheck` | Used by the container `HEALTHCHECK` (`Dockerfile`); probes the local server's `/readyz` and exits non-zero on a non-2xx answer |
 | `purge-lapsed-accounts` | On-demand run of the lapsed-account purge; flags `-dry-run` and `-limit N` (page size; a run drains every eligible account); refuses a database whose schema is not current instead of migrating it |
-| `replace-sign-in-keys` | Adds a set of sign-in keys and deletes the sets that no longer open; without `-confirm` it only counts them; refuses a database whose schema is not current |
+| `replace-sign-in-keys` | Adds a set of sign-in keys, and with `-delete-lost` deletes the sets that no longer open (without it, it refuses while there are any); without `-confirm` it only counts them; refuses a database whose schema is not current |
 
 ## Data model
 

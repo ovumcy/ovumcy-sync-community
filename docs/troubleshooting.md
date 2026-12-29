@@ -95,24 +95,29 @@ changed nothing.
 **Fix.** Set the value the server used before. After a planned change of the key, list the old value in
 `FIELD_ENCRYPTION_KEY_PREVIOUS` and start once; the start encrypts the keys under the new one.
 
+If you are sure that the value is the right one, the stored keys may be damaged: restore the database
+from a backup.
+
 Only if the value is lost: stop the server, set a new key (`openssl rand -hex 32`) and make new sign-in
 keys. Without `-confirm` the command changes nothing and counts the key sets that open and those that
-do not.
+do not. `-delete-lost` allows it to delete the latter; without it the command refuses.
 
 ```bash
 docker compose run --rm ovumcy-sync-community replace-sign-in-keys
-docker compose run --rm ovumcy-sync-community replace-sign-in-keys -confirm
+docker compose run --rm ovumcy-sync-community replace-sign-in-keys -confirm -delete-lost
 ```
 
 This cannot be undone without a backup of the database. Key sets that still open stay in use. Under a
 deleted one, every account that signs in with OPAQUE has to reset its password with the recovery code;
 its synced data stays. No app signs in with OPAQUE yet, so at present no account is affected. 2FA
-secrets under the lost key stay unreadable either way (next section but one).
+secrets under the lost key stay unreadable either way: see "An account with 2FA fails to log in after
+a key change".
 
 ## Startup fails: `sign_in_keys_damaged`
 
-**Cause.** A stored set of sign-in keys was read, but it is not a valid one: the database file is damaged
-or was edited by hand.
+**Cause.** A stored set of sign-in keys was read, but it is not a valid one, or an unencrypted set stands
+beside an encrypted one, which the server never writes: the database file is damaged or somebody
+changed it. If it was not you, find out who can write to the file.
 
 **Fix.** Restore the database from a backup. If there is none, make new keys as described above.
 

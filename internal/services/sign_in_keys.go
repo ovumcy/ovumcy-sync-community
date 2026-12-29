@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/db"
 	"github.com/ovumcy/ovumcy-sync-community/internal/models"
@@ -51,16 +52,29 @@ type SignInKeys struct {
 	// Encrypted is false when FIELD_ENCRYPTION_KEY is not set and the database
 	// alone gives the keys away.
 	Encrypted bool
+	// WereReadable: this start found the keys unencrypted and encrypted them.
+	WereReadable bool
 }
 
+func isSealed(row models.OpaqueServerKeys) bool   { return row.Sealed }
+func isReadable(row models.OpaqueServerKeys) bool { return !row.Sealed }
+
 // OpenSignInKeys reads the server's sign-in keys at startup, and makes the first
-// set in a database that has none. A set stored unencrypted or under a previous
-// field key is encrypted under the current one in the same transaction. A set
+// set in a database that has none. Sets stored unencrypted or under a previous
+// field key are encrypted under the current one in the same transaction. A set
 // that cannot be opened is an error and nothing is written: new keys in its
-// place would shut out every account with a password.
+// place would shut out every account with a password. So is a readable set
+// beside an encrypted one: the server never stores the two together, and
+// whoever slipped it in would know the keys of every new record.
 func OpenSignInKeys(ctx context.Context, store *db.Store, fieldKey []byte, previousFieldKeys [][]byte) (SignInKeys, error) {
 	keys := SignInKeys{Encrypted: len(fieldKey) > 0}
 	err := store.RewriteOpaqueServerKeys(ctx, func(stored []models.OpaqueServerKeys) ([]models.OpaqueServerKeys, error) {
+		if i := slices.IndexFunc(stored, isReadable); i >= 0 {
+			if slices.ContainsFunc(stored, isSealed) {
+				return nil, fmt.Errorf("sign-in key set %s is readable beside an encrypted one: %w", stored[i].KeyID, ErrSignInKeysDamaged)
+			}
+			keys.WereReadable = keys.Encrypted
+		}
 		if len(stored) == 0 {
 			set, row, err := newSignInKeySet(fieldKey)
 			if err != nil {
@@ -91,21 +105,29 @@ type SignInKeysReplacement struct {
 }
 
 // ReplaceSignInKeys adds a new key set for an operator who asked for it. Sets
-// that still open stay, so the records that name them go on working; sets that
-// do not open are deleted, and the accounts with a record under them have to
-// reset their password with the recovery code. Without confirmed it only counts.
-func ReplaceSignInKeys(ctx context.Context, store *db.Store, fieldKey []byte, previousFieldKeys [][]byte, confirmed bool) (SignInKeysReplacement, error) {
+// that still open stay, so the records that name them go on working. Sets that
+// do not open, a readable one beside an encrypted one included, are deleted with
+// deleteLost only: the accounts with a record under them have to reset their
+// password with the recovery code. Otherwise they are ErrSignInKeysLocked, and
+// so is an encrypted set without a field key in any case: that is a forgotten
+// variable, and the new set would be stored readable. Without confirmed it only
+// counts.
+func ReplaceSignInKeys(ctx context.Context, store *db.Store, fieldKey []byte, previousFieldKeys [][]byte, confirmed, deleteLost bool) (SignInKeysReplacement, error) {
 	var found SignInKeysReplacement
 	err := store.RewriteOpaqueServerKeys(ctx, func(stored []models.OpaqueServerKeys) ([]models.OpaqueServerKeys, error) {
 		var kept []models.OpaqueServerKeys
+		encrypted := slices.ContainsFunc(stored, isSealed)
 		for _, row := range stored {
-			if _, current, err := openSignInKeySet(row, fieldKey, previousFieldKeys); err == nil {
+			if _, current, err := openSignInKeySet(row, fieldKey, previousFieldKeys); err == nil && row.Sealed == encrypted {
 				kept = append(kept, current)
 			}
 		}
 		found = SignInKeysReplacement{Opened: len(kept), Lost: len(stored) - len(kept)}
 		if !confirmed {
 			return stored, nil
+		}
+		if (found.Lost > 0 && !deleteLost) || (encrypted && len(fieldKey) == 0) {
+			return nil, ErrSignInKeysLocked
 		}
 		_, row, err := newSignInKeySet(fieldKey)
 		if err != nil {

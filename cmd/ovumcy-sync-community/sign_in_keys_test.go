@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/hex"
+	"errors"
 	"net"
 	"path/filepath"
 	"strings"
@@ -51,8 +53,12 @@ func TestSignInKeysThatDoNotOpenStopTheStart(t *testing.T) {
 
 	t.Setenv("FIELD_ENCRYPTION_KEY", right)
 	logs.Reset()
-	if err := run([]string{"serve"}); err == nil || strings.Contains(err.Error(), "sign_in_keys") || strings.Contains(logs.String(), "stored unencrypted") {
+	if err := run([]string{"serve"}); err == nil || strings.Contains(err.Error(), "sign_in_keys") || strings.Contains(logs.String(), "WARNING") || !strings.Contains(logs.String(), "are encrypted under FIELD_ENCRYPTION_KEY now") {
 		t.Fatalf("start with the variable: %v, log %q", err, logs.String())
+	}
+	logs.Reset()
+	if err := run([]string{"serve"}); err == nil || strings.Contains(logs.String(), "sign-in keys") {
+		t.Fatalf("the next start with it: %v, log %q", err, logs.String())
 	}
 
 	for name, value := range map[string]string{"another key": wrong, "no key": ""} {
@@ -90,11 +96,12 @@ func TestReplaceSignInKeysCommand(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"report", wrong, nil, "sign_in_keys_opened=0\nsign_in_keys_lost=1\nsign_in_keys_replaced=false\nsign_in_keys_encrypted=true\n"},
-		{"report again", right, nil, "sign_in_keys_opened=1\nsign_in_keys_lost=0\nsign_in_keys_replaced=false\nsign_in_keys_encrypted=true\n"},
-		{"replace", wrong, []string{"-confirm"}, "sign_in_keys_opened=0\nsign_in_keys_lost=1\nsign_in_keys_replaced=true\nsign_in_keys_encrypted=true\n"},
-		{"after it", wrong, nil, "sign_in_keys_opened=1\nsign_in_keys_lost=0\nsign_in_keys_replaced=false\nsign_in_keys_encrypted=true\n"},
-		{"without the variable", nil, nil, "sign_in_keys_opened=0\nsign_in_keys_lost=1\nsign_in_keys_replaced=false\nsign_in_keys_encrypted=false\n"},
+		{"report", wrong, nil, "sign_in_keys_opened=0\nsign_in_keys_lost=1\nsign_in_keys_replaced=false\n"},
+		{"report again", right, nil, "sign_in_keys_opened=1\nsign_in_keys_lost=0\nsign_in_keys_replaced=false\n"},
+		{"the loss alone is no confirmation", wrong, []string{"-delete-lost"}, "sign_in_keys_opened=0\nsign_in_keys_lost=1\nsign_in_keys_replaced=false\n"},
+		{"replace", wrong, []string{"-confirm", "-delete-lost"}, "sign_in_keys_opened=0\nsign_in_keys_lost=1\nsign_in_keys_replaced=true\nsign_in_keys_encrypted=true\n"},
+		{"after it", wrong, nil, "sign_in_keys_opened=1\nsign_in_keys_lost=0\nsign_in_keys_replaced=false\n"},
+		{"without the variable", nil, nil, "sign_in_keys_opened=0\nsign_in_keys_lost=1\nsign_in_keys_replaced=false\n"},
 	} {
 		var out bytes.Buffer
 		if err := runReplaceSignInKeys(config.Config{DBPath: dbPath, FieldEncryptionKey: step.key}, step.args, &out); err != nil || out.String() != step.want {
@@ -102,10 +109,75 @@ func TestReplaceSignInKeysCommand(t *testing.T) {
 		}
 	}
 
+	// Neither a wrong nor a forgotten variable costs the keys unasked.
+	for name, tc := range map[string]struct {
+		key  []byte
+		args []string
+	}{
+		"a wrong variable":     {right, []string{"-confirm"}},
+		"a forgotten variable": {nil, []string{"-confirm", "-delete-lost"}},
+	} {
+		var out bytes.Buffer
+		if err := runReplaceSignInKeys(config.Config{DBPath: dbPath, FieldEncryptionKey: tc.key}, tc.args, &out); !errors.Is(err, services.ErrSignInKeysLocked) || !strings.Contains(err.Error(), "1 stored key sets do not open") || out.Len() != 0 {
+			t.Fatalf("%s: got %v, reported %q", name, err, out.String())
+		}
+	}
+
 	t.Setenv("FIELD_ENCRYPTION_KEY", hex.EncodeToString(wrong))
 	if err := run([]string{"replace-sign-in-keys"}); err != nil {
 		t.Fatalf("through the command line: %v", err)
 	}
+}
+
+// A database that is broken in ever more places: the start and the command say
+// what failed, and the command reports nothing it did not do.
+func TestSignInKeysInABrokenDatabaseSurface(t *testing.T) {
+	dbPath := migratedForServe(t)
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = raw.Close() }()
+	breakWith := func(statement string) {
+		t.Helper()
+		if _, err := raw.Exec(statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	replace := func() error {
+		t.Helper()
+		var out bytes.Buffer
+		err := runReplaceSignInKeys(config.Config{DBPath: dbPath}, []string{"-confirm", "-delete-lost"}, &out)
+		if err != nil && out.Len() != 0 {
+			t.Fatalf("a failed command reported %q", out.String())
+		}
+		return err
+	}
+	surfaces := func(err error, want string) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("got %v, want %q", err, want)
+		}
+	}
+
+	breakWith(`INSERT INTO opaque_server_keys (seq, key_id, sealed, keys) VALUES (1, 'damaged', 0, '?')`)
+	err = run([]string{"serve"})
+	surfaces(err, "sign_in_keys_damaged")
+	surfaces(err, "restore the database from a backup")
+	if err := replace(); err != nil {
+		t.Fatalf("a damaged set cannot be replaced: %v", err)
+	}
+	if err := run([]string{"serve"}); err == nil || strings.Contains(err.Error(), "sign_in_keys") {
+		t.Fatalf("start after the replacement: %v", err)
+	}
+
+	breakWith(`DROP TABLE opaque_server_keys`)
+	surfaces(run([]string{"serve"}), "open sign-in keys: list opaque server keys")
+	surfaces(replace(), "replace sign-in keys: list opaque server keys")
+
+	breakWith(`DROP TABLE schema_migrations`)
+	breakWith(`CREATE TABLE schema_migrations (applied_at TEXT NOT NULL)`)
+	surfaces(replace(), "check schema")
 }
 
 func TestReplaceSignInKeysRefusesWhatItCannotDoSafely(t *testing.T) {

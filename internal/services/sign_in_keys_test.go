@@ -143,7 +143,7 @@ func TestKeysMadeWithoutTheVariableAreEncryptedOnceItIsSet(t *testing.T) {
 	}
 
 	encrypted := openKeys(t, store, signInFieldKey(1))
-	if !encrypted.Encrypted || !reflect.DeepEqual(encrypted.Sets, first.Sets) {
+	if !encrypted.Encrypted || !encrypted.WereReadable || !reflect.DeepEqual(encrypted.Sets, first.Sets) {
 		t.Fatal("setting the variable changed the keys")
 	}
 	if row := storedKeyRows(t, store)[0]; !row.Sealed || row.Keys == readable {
@@ -297,15 +297,26 @@ func TestReplacingKeysDropsOnlyTheLostOnes(t *testing.T) {
 	lost := openKeys(t, store, signInFieldKey(1)).Sets[0]
 	before := storedKeyRows(t, store)
 
-	found, err := ReplaceSignInKeys(ctx, store, signInFieldKey(2), nil, false)
-	if err != nil || found != (SignInKeysReplacement{Lost: 1}) {
-		t.Fatalf("unconfirmed: %+v, %v", found, err)
-	}
-	if !reflect.DeepEqual(storedKeyRows(t, store), before) {
-		t.Fatal("an unconfirmed replacement changed the keys")
+	for _, step := range []struct {
+		name                  string
+		fieldKey              []byte
+		confirmed, deleteLost bool
+		want                  error
+	}{
+		{"unconfirmed", signInFieldKey(2), false, true, nil},
+		{"a wrong key, the loss not accepted", signInFieldKey(2), true, false, ErrSignInKeysLocked},
+		{"a forgotten key", nil, true, true, ErrSignInKeysLocked},
+	} {
+		found, err := ReplaceSignInKeys(ctx, store, step.fieldKey, nil, step.confirmed, step.deleteLost)
+		if !errors.Is(err, step.want) || found != (SignInKeysReplacement{Lost: 1}) {
+			t.Fatalf("%s: %+v, %v, want %v", step.name, found, err, step.want)
+		}
+		if !reflect.DeepEqual(storedKeyRows(t, store), before) {
+			t.Fatalf("%s: the keys changed", step.name)
+		}
 	}
 
-	found, err = ReplaceSignInKeys(ctx, store, signInFieldKey(2), nil, true)
+	found, err := ReplaceSignInKeys(ctx, store, signInFieldKey(2), nil, true, true)
 	if err != nil || found != (SignInKeysReplacement{Lost: 1}) {
 		t.Fatalf("confirmed: %+v, %v", found, err)
 	}
@@ -315,12 +326,37 @@ func TestReplacingKeysDropsOnlyTheLostOnes(t *testing.T) {
 	}
 
 	// A set that opens stays, first in order: records made under it still work.
-	found, err = ReplaceSignInKeys(ctx, store, signInFieldKey(3), [][]byte{signInFieldKey(2)}, true)
+	found, err = ReplaceSignInKeys(ctx, store, signInFieldKey(3), [][]byte{signInFieldKey(2)}, true, false)
 	if err != nil || found != (SignInKeysReplacement{Opened: 1}) {
 		t.Fatalf("with an open set: %+v, %v", found, err)
 	}
 	both := openKeys(t, store, signInFieldKey(3))
 	if len(both.Sets) != 2 || !reflect.DeepEqual(both.Sets[0], second.Sets[0]) {
 		t.Fatalf("got %d sets, or the older one is not first", len(both.Sets))
+	}
+}
+
+// Whoever can write to the database once must not get a key set of their own
+// encrypted and used for new records.
+func TestAReadableKeySetBesideAnEncryptedOneIsRefused(t *testing.T) {
+	store := openTestStore(t)
+	openKeys(t, store, nil)
+	slipped := storedKeyRows(t, store)[0]
+	writeKeyRows(t, store)
+	own := openKeys(t, store, signInFieldKey(1))
+	if own.WereReadable {
+		t.Fatal("a first start says that the keys were readable")
+	}
+	writeKeyRows(t, store, storedKeyRows(t, store)[0], slipped)
+
+	refusesToOpen(t, store, ErrSignInKeysDamaged, signInFieldKey(1))
+	refusesToOpen(t, store, ErrSignInKeysDamaged, nil)
+	found, err := ReplaceSignInKeys(context.Background(), store, signInFieldKey(1), nil, true, true)
+	if err != nil || found != (SignInKeysReplacement{Opened: 1, Lost: 1}) {
+		t.Fatalf("replacement: %+v, %v", found, err)
+	}
+	after := openKeys(t, store, signInFieldKey(1))
+	if len(after.Sets) != 2 || !reflect.DeepEqual(after.Sets[0], own.Sets[0]) || after.Sets[1].ID == slipped.KeyID {
+		t.Fatalf("got %d sets, or the slipped one among them", len(after.Sets))
 	}
 }
