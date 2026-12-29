@@ -1,0 +1,326 @@
+package services
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdh"
+	"crypto/elliptic"
+	"database/sql"
+	"encoding/base64"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/ovumcy/ovumcy-sync-community/internal/db"
+	"github.com/ovumcy/ovumcy-sync-community/internal/models"
+	"github.com/ovumcy/ovumcy-sync-community/internal/security"
+)
+
+func signInFieldKey(seed byte) []byte {
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = seed + byte(i)
+	}
+	return key
+}
+
+func openKeys(t *testing.T, store *db.Store, fieldKey []byte, previous ...[]byte) SignInKeys {
+	t.Helper()
+	keys, err := OpenSignInKeys(context.Background(), store, fieldKey, previous)
+	if err != nil {
+		t.Fatalf("open sign-in keys: %v", err)
+	}
+	return keys
+}
+
+func storedKeyRows(t *testing.T, store *db.Store) []models.OpaqueServerKeys {
+	t.Helper()
+	var rows []models.OpaqueServerKeys
+	if err := store.RewriteOpaqueServerKeys(context.Background(), func(stored []models.OpaqueServerKeys) ([]models.OpaqueServerKeys, error) {
+		rows = stored
+		return stored, nil
+	}); err != nil {
+		t.Fatalf("read rows: %v", err)
+	}
+	return rows
+}
+
+func writeKeyRows(t *testing.T, store *db.Store, rows ...models.OpaqueServerKeys) {
+	t.Helper()
+	if err := store.RewriteOpaqueServerKeys(context.Background(), func([]models.OpaqueServerKeys) ([]models.OpaqueServerKeys, error) {
+		return rows, nil
+	}); err != nil {
+		t.Fatalf("write rows: %v", err)
+	}
+}
+
+// refusesToOpen checks that a start fails with want and changes no row.
+func refusesToOpen(t *testing.T, store *db.Store, want error, fieldKey []byte, previous ...[]byte) {
+	t.Helper()
+	before := storedKeyRows(t, store)
+	keys, err := OpenSignInKeys(context.Background(), store, fieldKey, previous)
+	if !errors.Is(err, want) || keys.Sets != nil {
+		t.Fatalf("got %d key sets and %v, want %v", len(keys.Sets), err, want)
+	}
+	if after := storedKeyRows(t, store); !reflect.DeepEqual(before, after) {
+		t.Fatal("a refused start changed the stored keys")
+	}
+}
+
+func TestTheFirstStartMakesSignInKeys(t *testing.T) {
+	store := openTestStore(t)
+	keys := openKeys(t, store, signInFieldKey(1))
+	if !keys.Encrypted || len(keys.Sets) != 1 {
+		t.Fatalf("got %d sets, encrypted %v", len(keys.Sets), keys.Encrypted)
+	}
+	set := keys.Sets[0]
+	if len(set.ID) != 16 || len(set.OPRFSeed) != 32 || len(set.PrivateKey) != 32 || len(set.UnknownNameRecord) != 129 {
+		t.Fatalf("sizes: id %d, seed %d, private key %d, record %d", len(set.ID), len(set.OPRFSeed), len(set.PrivateKey), len(set.UnknownNameRecord))
+	}
+	if _, err := ecdh.P256().NewPrivateKey(set.PrivateKey); err != nil {
+		t.Fatalf("private key: %v", err)
+	}
+	// RFC 9807, 6.3.2.2: a real point, a random masking key, an envelope of zeros.
+	if x, _ := elliptic.UnmarshalCompressed(elliptic.P256(), set.UnknownNameRecord[:33]); x == nil {
+		t.Fatal("the client key of the record is not a point of the curve")
+	}
+	if masking := set.UnknownNameRecord[33:65]; bytes.Equal(masking, make([]byte, 32)) || bytes.Equal(masking, set.OPRFSeed) {
+		t.Fatal("the masking key is not a random value of its own")
+	}
+	if !bytes.Equal(set.UnknownNameRecord[65:], make([]byte, 64)) {
+		t.Fatal("the envelope is not all zeros")
+	}
+
+	if again := openKeys(t, store, signInFieldKey(1)); !reflect.DeepEqual(again, keys) {
+		t.Fatal("the second start has other keys")
+	}
+	if other := openKeys(t, openTestStore(t), signInFieldKey(1)); other.Sets[0].ID == set.ID || bytes.Equal(other.Sets[0].OPRFSeed, set.OPRFSeed) || bytes.Equal(other.Sets[0].PrivateKey, set.PrivateKey) {
+		t.Fatal("two servers have the same keys")
+	}
+	// An append to one value must not reach the next one in the same array.
+	for _, value := range [][]byte{set.OPRFSeed, set.PrivateKey} {
+		_ = append(value, 0xff)
+	}
+	if !reflect.DeepEqual(openKeys(t, store, signInFieldKey(1)).Sets[0], set) {
+		t.Fatal("an append to one key changed another")
+	}
+}
+
+// databaseBytes is everything a copy of the database files gives away.
+func databaseBytes(t *testing.T, dbPath string) []byte {
+	t.Helper()
+	var all []byte
+	for _, path := range []string{dbPath, dbPath + "-wal"} {
+		content, err := os.ReadFile(path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		all = append(all, content...)
+	}
+	return all
+}
+
+func TestKeysMadeWithoutTheVariableAreEncryptedOnceItIsSet(t *testing.T) {
+	store, dbPath := openFileBackedTestStore(t)
+	first := openKeys(t, store, nil)
+	if first.Encrypted || len(first.Sets) != 1 {
+		t.Fatalf("got %d sets, encrypted %v", len(first.Sets), first.Encrypted)
+	}
+	readable := storedKeyRows(t, store)[0].Keys
+	raw, err := base64.StdEncoding.DecodeString(readable)
+	if err != nil || !bytes.HasPrefix(raw, first.Sets[0].OPRFSeed) {
+		t.Fatalf("the row without a field key is not readable: %v", err)
+	}
+	if !bytes.Contains(databaseBytes(t, dbPath), []byte(readable)) {
+		t.Fatal("the test cannot see the readable keys in the files, so it proves nothing below")
+	}
+	if again := openKeys(t, store, nil); again.Encrypted || !reflect.DeepEqual(again.Sets, first.Sets) {
+		t.Fatal("a second start without the variable has other keys")
+	}
+
+	encrypted := openKeys(t, store, signInFieldKey(1))
+	if !encrypted.Encrypted || !reflect.DeepEqual(encrypted.Sets, first.Sets) {
+		t.Fatal("setting the variable changed the keys")
+	}
+	if row := storedKeyRows(t, store)[0]; !row.Sealed || row.Keys == readable {
+		t.Fatal("the row is still readable")
+	}
+	if bytes.Contains(databaseBytes(t, dbPath), []byte(readable)) {
+		t.Fatal("the readable keys are still in the database files")
+	}
+	refusesToOpen(t, store, ErrSignInKeysLocked, nil)
+}
+
+func TestARotatedFieldKeyReencryptsTheSignInKeys(t *testing.T) {
+	store := openTestStore(t)
+	oldest, old, current := signInFieldKey(1), signInFieldKey(2), signInFieldKey(3)
+	first := openKeys(t, store, oldest)
+
+	refusesToOpen(t, store, ErrSignInKeysLocked, current)
+	refusesToOpen(t, store, ErrSignInKeysLocked, current, old)
+	if rotated := openKeys(t, store, current, old, oldest); !reflect.DeepEqual(rotated, first) {
+		t.Fatal("the rotation changed the keys")
+	}
+	if alone := openKeys(t, store, current); !reflect.DeepEqual(alone, first) {
+		t.Fatal("the new key alone does not open the keys after one start")
+	}
+	refusesToOpen(t, store, ErrSignInKeysLocked, oldest)
+}
+
+func TestARowOfAnotherKeySetDoesNotOpen(t *testing.T) {
+	store := openTestStore(t)
+	openKeys(t, store, signInFieldKey(1))
+	row := storedKeyRows(t, store)[0]
+	row.KeyID = strings.Repeat("0", 16)
+	writeKeyRows(t, store, row)
+	refusesToOpen(t, store, ErrSignInKeysLocked, signInFieldKey(1))
+}
+
+func TestADamagedKeySetStopsTheStart(t *testing.T) {
+	store := openTestStore(t)
+	good := openKeys(t, store, nil).Sets[0]
+	raw, err := base64.StdEncoding.DecodeString(storedKeyRows(t, store)[0].Keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zeroKey := bytes.Clone(raw)
+	clear(zeroKey[32:64])
+	for name, readable := range map[string]string{
+		"empty":               "",
+		"not base64":          "?",
+		"one byte short":      base64.StdEncoding.EncodeToString(raw[1:]),
+		"one byte long":       base64.StdEncoding.EncodeToString(append(bytes.Clone(raw), 0)),
+		"private key of 0":    base64.StdEncoding.EncodeToString(zeroKey),
+		"private key too big": base64.StdEncoding.EncodeToString(append(append(bytes.Clone(raw[:32]), bytes.Repeat([]byte{0xff}, 32)...), raw[64:]...)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			writeKeyRows(t, store, models.OpaqueServerKeys{KeyID: good.ID, Keys: readable})
+			refusesToOpen(t, store, ErrSignInKeysDamaged, nil)
+			refusesToOpen(t, store, ErrSignInKeysDamaged, signInFieldKey(1))
+
+			sealed, err := security.EncryptField(readable, signInFieldKey(1), signInKeySetAAD(good.ID))
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeKeyRows(t, store, models.OpaqueServerKeys{KeyID: good.ID, Sealed: true, Keys: sealed})
+			refusesToOpen(t, store, ErrSignInKeysDamaged, signInFieldKey(1))
+		})
+	}
+}
+
+// One set that does not open stops the start even when another one does, and
+// the one that does is not encrypted anew halfway.
+func TestOneLostKeySetStopsTheStart(t *testing.T) {
+	store := openTestStore(t)
+	openKeys(t, store, signInFieldKey(1))
+	lost := storedKeyRows(t, store)[0]
+	writeKeyRows(t, store)
+	openKeys(t, store, signInFieldKey(2))
+	writeKeyRows(t, store, storedKeyRows(t, store)[0], lost)
+	refusesToOpen(t, store, ErrSignInKeysLocked, signInFieldKey(3), signInFieldKey(2))
+}
+
+// The database and the field key are one backup: a copy opens on another server
+// with the same key and not without it.
+func TestRestoredKeysOpenWithTheSameFieldKeyOnly(t *testing.T) {
+	store, dbPath := openFileBackedTestStore(t)
+	keys := openKeys(t, store, signInFieldKey(1))
+
+	backup := filepath.Join(t.TempDir(), "backup.sqlite")
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`VACUUM INTO ?`, backup); err != nil {
+		t.Fatalf("back up: %v", err)
+	}
+	_ = raw.Close()
+
+	restored, err := db.Open(backup)
+	if err != nil {
+		t.Fatalf("open the copy: %v", err)
+	}
+	t.Cleanup(func() { _ = restored.Close() })
+	refusesToOpen(t, restored, ErrSignInKeysLocked, nil)
+	refusesToOpen(t, restored, ErrSignInKeysLocked, signInFieldKey(2))
+	if again := openKeys(t, restored, signInFieldKey(1)); !reflect.DeepEqual(again, keys) {
+		t.Fatal("the restored server has other keys")
+	}
+}
+
+func TestServersThatStartAtOnceShareOneKeySet(t *testing.T) {
+	const starts = 6
+	_, dbPath := openFileBackedTestStore(t)
+	results := make([]SignInKeys, starts)
+	failures := make([]error, starts)
+	var ready, done sync.WaitGroup
+	begin := make(chan struct{})
+	for i := range starts {
+		// A connection of its own, as another process has.
+		store, err := db.Open(dbPath)
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		ready.Add(1)
+		done.Go(func() {
+			ready.Done()
+			<-begin
+			results[i], failures[i] = OpenSignInKeys(context.Background(), store, signInFieldKey(1), nil)
+		})
+	}
+	ready.Wait()
+	close(begin)
+	done.Wait()
+	for i := range starts {
+		if failures[i] != nil || !reflect.DeepEqual(results[i], results[0]) {
+			t.Fatalf("start %d: %v, or other keys than start 0", i, failures[i])
+		}
+	}
+	if store, err := db.Open(dbPath); err != nil {
+		t.Fatal(err)
+	} else {
+		t.Cleanup(func() { _ = store.Close() })
+		if rows := storedKeyRows(t, store); len(rows) != 1 {
+			t.Fatalf("%d key sets are stored, want 1", len(rows))
+		}
+	}
+}
+
+func TestReplacingKeysDropsOnlyTheLostOnes(t *testing.T) {
+	store := openTestStore(t)
+	ctx := context.Background()
+	lost := openKeys(t, store, signInFieldKey(1)).Sets[0]
+	before := storedKeyRows(t, store)
+
+	found, err := ReplaceSignInKeys(ctx, store, signInFieldKey(2), nil, false)
+	if err != nil || found != (SignInKeysReplacement{Lost: 1}) {
+		t.Fatalf("unconfirmed: %+v, %v", found, err)
+	}
+	if !reflect.DeepEqual(storedKeyRows(t, store), before) {
+		t.Fatal("an unconfirmed replacement changed the keys")
+	}
+
+	found, err = ReplaceSignInKeys(ctx, store, signInFieldKey(2), nil, true)
+	if err != nil || found != (SignInKeysReplacement{Lost: 1}) {
+		t.Fatalf("confirmed: %+v, %v", found, err)
+	}
+	second := openKeys(t, store, signInFieldKey(2))
+	if len(second.Sets) != 1 || second.Sets[0].ID == lost.ID {
+		t.Fatalf("got %d sets, or the lost set's id", len(second.Sets))
+	}
+
+	// A set that opens stays, first in order: records made under it still work.
+	found, err = ReplaceSignInKeys(ctx, store, signInFieldKey(3), [][]byte{signInFieldKey(2)}, true)
+	if err != nil || found != (SignInKeysReplacement{Opened: 1}) {
+		t.Fatalf("with an open set: %+v, %v", found, err)
+	}
+	both := openKeys(t, store, signInFieldKey(3))
+	if len(both.Sets) != 2 || !reflect.DeepEqual(both.Sets[0], second.Sets[0]) {
+		t.Fatalf("got %d sets, or the older one is not first", len(both.Sets))
+	}
+}

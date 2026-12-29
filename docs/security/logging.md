@@ -78,10 +78,11 @@ or route event with `error_class` `panic:<type>`.
 | Startup | Database path, "applied database migrations", the number of managed accounts' sessions `serve` ended, listen address | `main.go` |
 | Exposed secret file | A `WARNING` naming the `*_FILE` or `TLS_KEY_FILE` variable whose file every user can access; never the path or the content | `main.go` |
 | Weak field key | A `WARNING` naming `FIELD_ENCRYPTION_KEY` or `FIELD_ENCRYPTION_KEY_PREVIOUS` with the rotation steps; never the key | `field_key_strength.go` |
+| Unencrypted sign-in keys | A `WARNING` naming `FIELD_ENCRYPTION_KEY` on every start without it; never a key | `sign_in_keys.go` |
 | Database close failure | The close error | `main.go` |
 | Fatal startup error | The configuration or startup error | `main.go` |
 | Lapsed-account sweep | Counts examined and deleted; one `account_id=<id>` line per deleted account; the sweep error, if any; a notice when the in-process sweep is disabled | `main.go` |
-| Expired-rows sweep | Counts of deleted sessions, password reset tokens and TOTP challenges; the sweep error, if any; a notice when disabled | `main.go` |
+| Expired-rows sweep | Counts of deleted sessions, password reset tokens, TOTP challenges, managed revoke tombstones and used sign-in tickets; the sweep error, if any; a notice when disabled | `main.go` |
 | Shutdown | A notice when in-flight requests were not drained in time, with the error | `main.go` |
 | WAL checkpoint after account erase | The error's type, or a notice that a concurrent connection blocked the checkpoint | `Store.CheckpointAfterErase`, `internal/db/repositories.go` |
 | Session touch failure | The error's type, never its text | `internal/services/auth_service.go` |
@@ -130,6 +131,7 @@ are never included.
 - login identifiers (the login is never passed to a log call);
 - TOTP secrets, TOTP codes and challenge ids;
 - `FIELD_ENCRYPTION_KEY`, `FIELD_ENCRYPTION_KEY_PREVIOUS`, `MANAGED_BRIDGE_TOKEN`, `METRICS_BEARER_TOKEN`;
+- the server's sign-in keys: a start that cannot open them names the random id of the key set only;
 - blob contents or recovery-key package fields;
 - client IP addresses, unless `LOG_CLIENT_IP=true` adds one to a security event; user agents,
   request bodies and query strings, always;

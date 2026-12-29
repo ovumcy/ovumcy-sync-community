@@ -241,6 +241,14 @@ func PasswordHashNeedsRehash(hash string) bool {
 	return err == nil && cost < hashCost
 }
 
+// IsPasswordHash reports whether stored is a hash ComparePasswordHash can
+// compare a password with. An OPAQUE registration record in the same column is
+// not one.
+func IsPasswordHash(stored string) bool {
+	_, err := bcrypt.Cost([]byte(strings.TrimPrefix(stored, prehashMarker)))
+	return err == nil
+}
+
 // NewRecoveryCode generates a fresh account-level recovery code and returns
 // the plaintext value together with its bcrypt hash. The plaintext value is
 // what the operator hands to the owner; only the hash is ever stored.

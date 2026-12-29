@@ -104,8 +104,10 @@ func run(args []string) error {
 		return runHealthcheckTLS(cfg.BindAddr, 0, probeTLS)
 	case "purge-lapsed-accounts":
 		return runPurgeLapsedAccounts(cfg, args[1:], os.Stdout)
+	case "replace-sign-in-keys":
+		return runReplaceSignInKeys(cfg, args[1:], os.Stdout)
 	default:
-		return fmt.Errorf("unknown command %q; use `serve`, `migrate`, `healthcheck`, or `purge-lapsed-accounts`", command)
+		return fmt.Errorf("unknown command %q; use `serve`, `migrate`, `healthcheck`, `purge-lapsed-accounts`, or `replace-sign-in-keys`", command)
 	}
 }
 
@@ -198,6 +200,9 @@ func runServe(cfg config.Config) error {
 		return fmt.Errorf("database schema is not initialized; run `ovumcy-sync-community migrate` first")
 	}
 	if err := checkFieldKeyStrength(readyCtx, store, cfg); err != nil {
+		return err
+	}
+	if err := openSignInKeys(readyCtx, store, cfg); err != nil {
 		return err
 	}
 	warnReservedNamespaceAccounts(readyCtx, store)
@@ -562,8 +567,8 @@ func runExpiredRowsSweepLoop(
 			// never row contents (see SECURITY.md).
 			if result.Total() > 0 {
 				log.Printf(
-					"expired-rows sweep deleted %d sessions, %d password reset tokens, %d totp challenges, %d revoke tombstones",
-					result.Sessions, result.ResetTokens, result.TOTPChallenges, result.RevokeTombstones,
+					"expired-rows sweep deleted %d sessions, %d password reset tokens, %d totp challenges, %d revoke tombstones, %d used sign-in tickets",
+					result.Sessions, result.ResetTokens, result.TOTPChallenges, result.RevokeTombstones, result.UsedTickets,
 				)
 			}
 			if err != nil {

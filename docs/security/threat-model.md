@@ -68,7 +68,8 @@ sealed to a listed device or to the phrase.
 | Password and recovery-code hashes | `accounts.password_hash`, `accounts.recovery_code_hash` | bcrypt cost 12 |
 | Session, reset, challenge and state permission token hashes | `sessions.token_hash`, `password_reset_tokens.token_hash`, `totp_challenges.challenge_id_hash`, `managed_state_permissions.token_hash` | 32-byte random tokens, SHA-256 at rest |
 | TOTP secrets | `accounts.totp_secret_encrypted` | AES-256-GCM, key from `FIELD_ENCRYPTION_KEY` (read also under `FIELD_ENCRYPTION_KEY_PREVIOUS` during a rotation) via HKDF-SHA256, AAD bound to the account id (`internal/security/field_crypto.go`, `internal/services/totp_service.go`) |
-| `FIELD_ENCRYPTION_KEY` | Process environment | Without it, TOTP enrollment is unavailable and an already-enrolled account fails closed at login (503 `totp_not_configured`), never falling back to password-only; loss makes stored TOTP secrets unreadable |
+| The server's sign-in keys | `opaque_server_keys` | Keys for sign-in with OPAQUE (RFC 9807), made at the first start; no route uses them yet. AES-256-GCM under `FIELD_ENCRYPTION_KEY`, AAD bound to the key set's id; readable without the variable, with a warning at every start. With them and a copy of the database one can guess passwords of accounts that sign in with OPAQUE offline (`internal/services/sign_in_keys.go`) |
+| `FIELD_ENCRYPTION_KEY` | Process environment | Without it, TOTP enrollment is unavailable and an already-enrolled account fails closed at login (503 `totp_not_configured`), never falling back to password-only; loss makes stored TOTP secrets unreadable, and `serve` does not start until the sign-in keys are replaced on purpose |
 | `FIELD_ENCRYPTION_KEY_PREVIOUS` | Process environment (or `_FILE`) | Earlier keys, read-only, that stored TOTP secrets may still be encrypted under during a planned rotation; the same secrecy as the current key, and unsuitable after a suspected exposure (re-wrapping does not change the TOTP seed) |
 | `MANAGED_BRIDGE_TOKEN` | Process environment | Authorizes the managed bridge routes; unset means the bridge answers 503 |
 | `METRICS_BEARER_TOKEN` | Process environment | Required bearer token for the metrics endpoint whenever `METRICS_ENABLED=true` |
@@ -135,9 +136,10 @@ sealed to a listed device or to the phrase.
 ### Malicious operator or database theft
 
 - Mitigation: see the zero-knowledge boundary above. A stolen database alone yields metadata,
-  hashes and ciphertext. TOTP secrets additionally need `FIELD_ENCRYPTION_KEY`, which is not stored
-  in the database.
-- Residual: an attacker with the database and the key reads TOTP secrets. An operator can deny
+  hashes and ciphertext. TOTP secrets and the server's sign-in keys additionally need
+  `FIELD_ENCRYPTION_KEY`, which is not stored in the database.
+- Residual: an attacker with the database and the key reads TOTP secrets and the sign-in keys. On a
+  server without the key the sign-in keys are readable in the database itself. An operator can deny
   service, delete or roll back blobs, and observe sync timing and size. Backups outlive account
   deletion (see [data-handling.md](data-handling.md)).
 
@@ -224,7 +226,7 @@ operations, and are the ones to review first when changing the code or sizing a 
 | bcrypt at cost 12 | Each password or recovery-code check costs on the order of a hundred milliseconds of CPU, which unauthenticated callers can request | The anonymous credential routes are rate-limited per client IP, login also per login identifier; a placeholder hash keeps unknown-login timing equal |
 | Blob transfers | A max-size upload holds about 7× `MAX_BLOB_BYTES` in memory while it is processed (a download about 4×) | `MAX_BLOB_BYTES` (default 16 MiB, at most 64 MiB) and a request body limit; at most 4 transfers server-wide and one per account, the rest answer `503 blob_transfer_busy`; blob generation is a compare-and-swap in the write statement |
 | State writes (`POST /sync/state`) | Verifies the signatures of up to 512 registry entries and replaces an account's backup and registry in one transaction | A blob transfer slot; 4 MiB of signed objects beside the blob, or up to 44 MiB for a whole registry sent again, one such request at a time server-wide; at most 512 entries and 32 deliveries, counted before an object is built; the sync rate limit; a start-over and a phrase change take the password and TOTP code |
-| `FIELD_ENCRYPTION_KEY` | Opens every stored TOTP secret | Held only in the process environment, never in the database or its backup |
+| `FIELD_ENCRYPTION_KEY` | Opens every stored TOTP secret and the server's sign-in keys | Held only in the process environment, never in the database or its backup |
 | Account deletion (`DELETE /account`) | Erases every row an account owns, irreversibly | Authenticated and rate-limited per account; one transaction |
 | Lapsed-account sweep | Erases managed accounts past `LAPSED_ACCOUNT_GRACE_PERIOD` without an operator in the loop | Managed accounts with a recorded lapse only; `LAPSED_ACCOUNT_SWEEP_MAX_DELETES` caps one run; `0` interval turns it off |
 | Managed bridge routes | Can revoke sessions and erase accounts | Require `MANAGED_BRIDGE_TOKEN`, compared in constant time; off when unset |
