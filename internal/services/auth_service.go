@@ -400,6 +400,13 @@ func (s *AuthService) login(ctx context.Context, login string, password string, 
 		}
 	}
 
+	if !security.IsPasswordHash(account.PasswordHash) {
+		// An OPAQUE record, which no password matches here. The compare below
+		// would fail on it before any bcrypt work and so tell such an account
+		// from an unknown login.
+		equalizePasswordTiming(password)
+		return AuthResult{}, ErrInvalidCredentials
+	}
 	if err := security.ComparePasswordHash(account.PasswordHash, password); err != nil {
 		return AuthResult{}, ErrInvalidCredentials
 	}

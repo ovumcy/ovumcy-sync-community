@@ -21,12 +21,14 @@ type ExpiredRowsSweepResult struct {
 	// RevokeTombstones counts managed revoke tombstones older than
 	// ManagedAuthorizationMaxAge.
 	RevokeTombstones int64
+	// UsedTickets counts used tickets of password proofs.
+	UsedTickets int64
 }
 
 // Total is the sum a caller logs or branches on to decide whether the run
 // did anything at all.
 func (r ExpiredRowsSweepResult) Total() int64 {
-	return r.Sessions + r.ResetTokens + r.TOTPChallenges + r.RevokeTombstones
+	return r.Sessions + r.ResetTokens + r.TOTPChallenges + r.RevokeTombstones + r.UsedTickets
 }
 
 // expiredRowsStore is the persistence surface ExpiredRowsSweepService needs,
@@ -37,6 +39,7 @@ type expiredRowsStore interface {
 	DeleteExpiredPasswordResetTokens(ctx context.Context, cutoff time.Time, limit int) (int64, error)
 	DeleteExpiredTOTPChallenges(ctx context.Context, cutoff time.Time, limit int) (int64, error)
 	DeleteStaleRevokeTombstones(ctx context.Context, cutoff time.Time, limit int) (int64, error)
+	DeleteExpiredOpaqueTickets(ctx context.Context, cutoff time.Time, limit int) (int64, error)
 }
 
 // ExpiredRowsSweepService erases rows whose expiry has passed: sessions,
@@ -57,7 +60,9 @@ type expiredRowsStore interface {
 // only because CreateManagedSessionAuthorizedAt refuses an authorized_at
 // past the same bound on the same clock. Change the two together. A host
 // clock run far ahead during a sweep drops tombstones that still order
-// mints once the clock is corrected.
+// mints once the clock is corrected. A used ticket is the same case: its row
+// goes at least an hour after the ticket expired, and only the ticket's own
+// expiry refuses it from then on.
 type ExpiredRowsSweepService struct {
 	store expiredRowsStore
 	now   func() time.Time
@@ -107,6 +112,7 @@ func (s *ExpiredRowsSweepService) Run(ctx context.Context, limit int) (ExpiredRo
 		{s.store.DeleteExpiredPasswordResetTokens, &result.ResetTokens},
 		{s.store.DeleteExpiredTOTPChallenges, &result.TOTPChallenges},
 		{s.deleteStaleRevokeTombstones, &result.RevokeTombstones},
+		{s.store.DeleteExpiredOpaqueTickets, &result.UsedTickets},
 	} {
 		deleted, err := drainExpiredRows(ctx, table.deleteBatch, cutoff, limit)
 		*table.total = deleted

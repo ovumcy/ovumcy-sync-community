@@ -72,7 +72,8 @@ root to work around it.
 
 **Fix.** To use 2FA, set `FIELD_ENCRYPTION_KEY` to a hex-encoded key of at least 32 bytes (64 hex
 characters) and restart; see "Optional Two-Factor Authentication" in
-[self-hosting.md](self-hosting.md). If nobody uses 2FA, the response is expected.
+[self-hosting.md](self-hosting.md). If nobody uses 2FA, the response is expected; set the key all the
+same, because the server's own sign-in keys are stored unencrypted without it.
 
 ## Startup fails: `FIELD_ENCRYPTION_KEY must not be all zero bytes`
 
@@ -81,8 +82,39 @@ It would encrypt TOTP secrets under a key anyone can guess, so every command ref
 
 **Fix.** Generate a key with `openssl rand -hex 32`, set it, and restart. TOTP secrets enrolled
 under the zero key cannot be decrypted with the new one, so those owners sign in with a recovery
-code (`POST /auth/forgot-password`, which clears their TOTP) and re-enroll. To run without 2FA,
-leave the variable unset instead.
+code (`POST /auth/forgot-password`, which clears their TOTP) and re-enroll. A server that needs no
+2FA should have a key too: without one its sign-in keys are stored unencrypted.
+
+## Startup fails: `sign_in_keys_locked`
+
+**Cause.** The database holds the server's own sign-in keys, encrypted under a
+`FIELD_ENCRYPTION_KEY` that is neither the present value nor in `FIELD_ENCRYPTION_KEY_PREVIOUS`. The
+variable was removed or changed, or the database is a backup from the time of another key. The start
+changed nothing.
+
+**Fix.** Set the value the server used before. After a planned change of the key, list the old value in
+`FIELD_ENCRYPTION_KEY_PREVIOUS` and start once; the start encrypts the keys under the new one.
+
+Only if the value is lost: stop the server, set a new key (`openssl rand -hex 32`) and make new sign-in
+keys. Without `-confirm` the command changes nothing and counts the key sets that open and those that
+do not.
+
+```bash
+docker compose run --rm ovumcy-sync-community replace-sign-in-keys
+docker compose run --rm ovumcy-sync-community replace-sign-in-keys -confirm
+```
+
+This cannot be undone without a backup of the database. Key sets that still open stay in use. Under a
+deleted one, every account that signs in with OPAQUE has to reset its password with the recovery code;
+its synced data stays. No app signs in with OPAQUE yet, so at present no account is affected. 2FA
+secrets under the lost key stay unreadable either way (next section but one).
+
+## Startup fails: `sign_in_keys_damaged`
+
+**Cause.** A stored set of sign-in keys was read, but it is not a valid one: the database file is damaged
+or was edited by hand.
+
+**Fix.** Restore the database from a backup. If there is none, make new keys as described above.
 
 ## An account with 2FA fails to log in after a key change
 

@@ -55,7 +55,8 @@ is the only place the layers are wired together.
 - **Server to SQLite.** One database file, one connection (`SetMaxOpenConns(1)`), WAL journal, foreign
   keys on, 5 s busy timeout, all set in the connection string so every pooled connection carries
   them (`internal/db/sqlite.go`). Session and reset tokens, recovery codes and
-  passwords are stored hashed; TOTP secrets are AES-256-GCM encrypted under `FIELD_ENCRYPTION_KEY`.
+  passwords are stored hashed; TOTP secrets and the server's own sign-in keys are AES-256-GCM
+  encrypted under `FIELD_ENCRYPTION_KEY` (without it the sign-in keys are stored readable).
   Blobs are stored as received.
 - **Managed bridge.** Five machine-to-machine routes under `/managed/` are disabled (503) unless
   `MANAGED_BRIDGE_TOKEN` is set and otherwise require that bearer token, compared in constant time
@@ -102,7 +103,7 @@ All loops run inside `serve` and stop with the server's shutdown signal (`runSer
 | Work | Where | Cadence |
 | --- | --- | --- |
 | Lapsed-account sweep: erases managed accounts whose lapse marker is older than the grace period | `runLapsedAccountSweepLoop`, `services.LapsedAccountSweepService` | `LAPSED_ACCOUNT_SWEEP_INTERVAL` (default 24h), grace `LAPSED_ACCOUNT_GRACE_PERIOD` (default 60 days), page size `LAPSED_ACCOUNT_SWEEP_LIMIT` (0 means the store default, 500); a run drains every eligible account page by page |
-| Expired-rows sweep: deletes expired sessions, password-reset tokens and TOTP challenges | `runExpiredRowsSweepLoop`, `services.ExpiredRowsSweepService` | `EXPIRED_ROWS_SWEEP_INTERVAL` (default 24h), batch size `EXPIRED_ROWS_SWEEP_LIMIT` (0 means the store default, 500); a run drains each table batch by batch |
+| Expired-rows sweep: deletes expired sessions, password-reset tokens, TOTP challenges and used password proofs | `runExpiredRowsSweepLoop`, `services.ExpiredRowsSweepService` | `EXPIRED_ROWS_SWEEP_INTERVAL` (default 24h), batch size `EXPIRED_ROWS_SWEEP_LIMIT` (0 means the store default, 500); a run drains each table batch by batch |
 | Rate-limiter sweep: drops fully elapsed entries | `maybeSweepLocked` in `internal/security/rate_limiter.go` | Not a goroutine: amortized inside `Allow`, once every 1024 calls |
 
 The first run of each loop happens ten minutes after boot (or one interval, if shorter), and a non-positive interval disables the loop.
@@ -115,9 +116,10 @@ Expiry is enforced at read time regardless, so the sweeps only bound table growt
 | Subcommand | Purpose |
 | --- | --- |
 | `migrate` | Applies embedded forward-only migrations and records them in `schema_migrations` |
-| `serve` | Opens the database, refuses to start if the schema is not initialized, starts the HTTP server and the sweep loops |
+| `serve` | Opens the database, refuses to start if the schema is not initialized, makes the server's sign-in keys at the first start and refuses to start when stored ones do not open (`openSignInKeys`), starts the HTTP server and the sweep loops |
 | `healthcheck` | Used by the container `HEALTHCHECK` (`Dockerfile`); probes the local server's `/readyz` and exits non-zero on a non-2xx answer |
 | `purge-lapsed-accounts` | On-demand run of the lapsed-account purge; flags `-dry-run` and `-limit N` (page size; a run drains every eligible account); refuses a database whose schema is not current instead of migrating it |
+| `replace-sign-in-keys` | Adds a set of sign-in keys and deletes the sets that no longer open; without `-confirm` it only counts them; refuses a database whose schema is not current |
 
 ## Data model
 
@@ -142,8 +144,10 @@ detected and refused (`internal/db/migrations_schema_ahead_test.go`).
 | `replaced_registry_entries` | 0021 | Hashes of the entries a managed account's start-over replaced |
 | `managed_state_permissions` | 0021 | One hashed, short-lived permission per managed account for a phrase change or start-over |
 | `backup_headers` | 0022 | The header log: the signed public header of each of an account's newest 1,024 protocol 2 backups, written in the backup's own transaction; no times and no rowid |
+| `opaque_server_keys` | 0023 | The server's keys for sign-in with OPAQUE (RFC 9807), one row per key set; belongs to no account |
+| `opaque_used_tickets` | 0023 | Ids of used password proofs; belongs to no account, no rowid |
 
-Every child table except `managed_revoke_tombstones` references `accounts(id)` with `ON DELETE CASCADE`; an erase still deletes each table explicitly (`accountChildTables`) and then keeps one tombstone for a stamped managed account.
+Every child table of an account except `managed_revoke_tombstones` references `accounts(id)` with `ON DELETE CASCADE`; an erase still deletes each table explicitly (`accountChildTables`) and then keeps one tombstone for a stamped managed account.
 
 ## Deployment topology
 

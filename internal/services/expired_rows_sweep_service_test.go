@@ -27,6 +27,14 @@ type recordingExpiredRowsStore struct {
 	tombstones        int64
 	tombstonesErr     error
 	tombstoneCutoffs  []time.Time
+	usedTickets       int64
+	usedTicketsErr    error
+}
+
+func (s *recordingExpiredRowsStore) DeleteExpiredOpaqueTickets(_ context.Context, cutoff time.Time, limit int) (int64, error) {
+	s.cutoffs = append(s.cutoffs, cutoff)
+	s.limits = append(s.limits, limit)
+	return s.usedTickets, s.usedTicketsErr
 }
 
 func (s *recordingExpiredRowsStore) DeleteStaleRevokeTombstones(_ context.Context, cutoff time.Time, limit int) (int64, error) {
@@ -57,7 +65,7 @@ func (s *recordingExpiredRowsStore) DeleteExpiredTOTPChallenges(_ context.Contex
 // tables run with the caller's limit and one shared cutoff, and the result
 // carries each table's count.
 func TestExpiredRowsSweepRunAggregatesCounts(t *testing.T) {
-	store := &recordingExpiredRowsStore{sessions: 3, resetTokens: 2, totpChallenges: 1, tombstones: 4}
+	store := &recordingExpiredRowsStore{sessions: 3, resetTokens: 2, totpChallenges: 1, tombstones: 4, usedTickets: 5}
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	service := &ExpiredRowsSweepService{
 		store: store,
@@ -68,15 +76,15 @@ func TestExpiredRowsSweepRunAggregatesCounts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run returned error: %v", err)
 	}
-	if result.Sessions != 3 || result.ResetTokens != 2 || result.TOTPChallenges != 1 || result.RevokeTombstones != 4 {
+	if result.Sessions != 3 || result.ResetTokens != 2 || result.TOTPChallenges != 1 || result.RevokeTombstones != 4 || result.UsedTickets != 5 {
 		t.Fatalf("unexpected counts: %+v", result)
 	}
-	if result.Total() != 10 {
-		t.Fatalf("expected total 10, got %d", result.Total())
+	if result.Total() != 15 {
+		t.Fatalf("expected total 15, got %d", result.Total())
 	}
 
-	if len(store.limits) != 4 {
-		t.Fatalf("expected all four tables to run, got %d calls", len(store.limits))
+	if len(store.limits) != 5 {
+		t.Fatalf("expected all five tables to run, got %d calls", len(store.limits))
 	}
 	if len(store.tombstoneCutoffs) != 1 || !store.tombstoneCutoffs[0].Equal(now.Add(-ManagedAuthorizationMaxAge-tombstonePruneMargin)) {
 		t.Fatalf("tombstone cutoff = %v, want now minus ManagedAuthorizationMaxAge and the margin", store.tombstoneCutoffs)
@@ -109,6 +117,9 @@ func TestExpiredRowsSweepRunContinuesPastAFailingTable(t *testing.T) {
 		"revoke tombstones": func() *recordingExpiredRowsStore {
 			return &recordingExpiredRowsStore{tombstonesErr: errors.New("tombstones table on fire"), sessions: 2, resetTokens: 1}
 		},
+		"used tickets": func() *recordingExpiredRowsStore {
+			return &recordingExpiredRowsStore{usedTicketsErr: errors.New("tickets table on fire"), sessions: 2, resetTokens: 1}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			store := build()
@@ -118,7 +129,7 @@ func TestExpiredRowsSweepRunContinuesPastAFailingTable(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "table on fire") {
 				t.Fatalf("expected the %s failure to surface, got %v", name, err)
 			}
-			if len(store.limits) != 4 {
+			if len(store.limits) != 5 {
 				t.Fatalf("expected the remaining tables to still run, got %d calls", len(store.limits))
 			}
 			if result.Total() != 3 {
@@ -175,6 +186,10 @@ func (s *backlogExpiredRowsStore) DeleteExpiredTOTPChallenges(_ context.Context,
 
 func (s *backlogExpiredRowsStore) DeleteStaleRevokeTombstones(_ context.Context, _ time.Time, limit int) (int64, error) {
 	return s.deleteBatch("revoke tombstones", limit)
+}
+
+func (s *backlogExpiredRowsStore) DeleteExpiredOpaqueTickets(_ context.Context, _ time.Time, limit int) (int64, error) {
+	return s.deleteBatch("used tickets", limit)
 }
 
 // TestExpiredRowsSweepRunDrainsBacklog pins the drain: one Run clears a

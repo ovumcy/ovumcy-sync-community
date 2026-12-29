@@ -28,7 +28,9 @@ symmetric — read "Rollback limits" before you start. Background:
 2. **Confirm `FIELD_ENCRYPTION_KEY`** (if set) is kept in a separate secret store, never in the
    database backup. It cannot be recovered from the database; losing it, or running with a
    different key, leaves 2FA-enrolled accounts unable to log in until they re-enroll
-   ([troubleshooting.md](troubleshooting.md)). To change the key on purpose, keep the old value in
+   ([troubleshooting.md](troubleshooting.md)), and from migration 0023 on the server does not start
+   at all: its own sign-in keys are encrypted under this key. A database and the key it was used with
+   are one backup, kept in two places. To change the key on purpose, keep the old value in
    `FIELD_ENCRYPTION_KEY_PREVIOUS` (see the rotation steps in [self-hosting.md](self-hosting.md));
    do it as its own change, not within an upgrade.
 3. **Read the release notes** for the target version for new or changed environment variables.
@@ -140,7 +142,9 @@ the variable and never its value. Check them before pulling the new image:
   while no account has a stored TOTP secret: generate a new one. With a stored secret the server
   starts and warns; rotate the key as described in [self-hosting.md](self-hosting.md). Do not leave
   it: once the last stored secret is gone (2FA switched off, a reset, a deleted account), the next
-  start is refused.
+  start is refused. From migration 0023 on list the weak key in `FIELD_ENCRYPTION_KEY_PREVIOUS` for
+  the first start with the new one, also when no secret is stored: the server's sign-in keys are
+  encrypted under it.
 - `PASSWORD_RESET_TOTP_DELAY` outside `24h` to `720h`.
 - `INACTIVE_ACCOUNT_RETENTION` under `720h` (other than `0`) or not a duration (`90d`; write
   `2160h`). The stock `docker-compose.yml` did not pass this variable at first, so a value left in
@@ -229,6 +233,35 @@ sign-in. The names are in the registry, encrypted, so an app without sync protoc
 devices without a name. A backup of the database made earlier still holds the old names. Rolling
 back the image does not bring them back.
 
+## Upgrading to the server's sign-in keys (migration 0023)
+
+Take a backup of the database before `migrate`, as for every upgrade. Migration 0023 adds two empty
+tables, `opaque_server_keys` and `opaque_used_tickets`, and changes no existing row. They prepare a
+sign-in with OPAQUE (RFC 9807), in which the server never sees the password. No app uses it yet: every
+account goes on signing in as before, and no route changes.
+
+The first start of `serve` after `migrate` makes the server's own sign-in keys and stores them in the
+database. From then on:
+
+- **With `FIELD_ENCRYPTION_KEY` set**, the keys are encrypted under it, and `serve` needs it at every
+  start. Without the variable, or with another value, `serve` exits with `sign_in_keys_locked` and
+  changes nothing. This is new: before, the variable could be removed to switch 2FA off, and a wrong
+  value stopped only the accounts with 2FA.
+- **Without the variable**, the keys are stored readable, and every start logs a warning. A copy of
+  the database is then enough to guess passwords of accounts that sign in with OPAQUE. Set the
+  variable (`openssl rand -hex 32`) and restart: the start encrypts the keys. Copies of the database
+  made before that still hold them readable, so destroy those copies.
+- **A backup is the database and the key together.** Keep the key in a separate place, and note which
+  key belongs to which backup. See [backup-restore.md](backup-restore.md).
+- **Changing the key** needs the old value in `FIELD_ENCRYPTION_KEY_PREVIOUS` for the next start,
+  which encrypts the sign-in keys under the new one. The steps, also for a key that leaked, are in
+  [self-hosting.md](self-hosting.md) ("Operational Notes").
+- **If the key is lost**, `ovumcy-sync-community replace-sign-in-keys` makes new sign-in keys. See
+  [troubleshooting.md](troubleshooting.md).
+
+An older image refuses the migrated database, so rolling back means restoring the backup taken
+before `migrate`.
+
 ## Restarts end the sessions of managed accounts
 
 From the first release after v0.4.7, every start of `serve` ends all sessions of managed accounts and
@@ -259,7 +292,8 @@ in; `migrate` and the other commands end nothing.
 - **v0.3.0 and earlier do not check.** Started on a database a newer build migrated, v0.3.0
   serves and writes on a schema it does not know. Rolling back to v0.3.0 always means restoring
   the pre-upgrade backup first; never start it on the migrated volume.
-- Restore `FIELD_ENCRYPTION_KEY` to the value that matches the restored data.
+- Restore `FIELD_ENCRYPTION_KEY` to the value that matches the restored data. From migration 0023 on
+  `serve` does not start with another one.
 - **A restore also undoes security changes made since the backup.** Sessions signed out or revoked
   since then work again until they expire, and a changed password, recovery code or 2FA setup is back
   to its old value; an account deleted since then is back too, and so is a recovery-code reset the

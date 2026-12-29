@@ -109,17 +109,19 @@ type Config struct {
 	// counted and the bridge is not gated by it.
 	MaxAccounts int
 	// FieldEncryptionKey holds the master key used to encrypt privacy-sensitive
-	// account-row fields (currently the TOTP secret); HKDF derives the per-field
-	// 32-byte key from it, so any length >= 32 bytes is accepted. The server
-	// REQUIRES it to be set when any account has TOTP enabled. The env var
+	// account-row fields (currently the TOTP secret) and the server's sign-in
+	// keys; HKDF derives a 32-byte key from it, so any length >= 32 bytes is
+	// accepted. The server REQUIRES it when any account has TOTP enabled, and
+	// does not start without it once the sign-in keys are encrypted. The env var
 	// FIELD_ENCRYPTION_KEY must carry a hex string of at least 32 bytes
 	// (>= 64 hex chars); a key of all zero bytes stops startup.
 	FieldEncryptionKey []byte
 	// FieldEncryptionKeyPrevious lists earlier field-encryption keys, newest
 	// first, that a stored value may still be encrypted under. FIELD_ENCRYPTION_KEY_PREVIOUS
 	// carries them comma-separated, each held to the same rules as the current
-	// key. A value read under one of them is re-encrypted under the current key
-	// on the next successful TOTP verify. It needs FIELD_ENCRYPTION_KEY set.
+	// key. A TOTP secret read under one of them is re-encrypted under the
+	// current key on the next successful TOTP verify, the sign-in keys at the
+	// next start. It needs FIELD_ENCRYPTION_KEY set.
 	FieldEncryptionKeyPrevious [][]byte
 	// TOTPIssuer is the issuer label embedded in TOTP otpauth:// provisioning
 	// URIs. It controls how authenticator apps label the account in the user's

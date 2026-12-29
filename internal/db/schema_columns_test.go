@@ -57,6 +57,8 @@ var allowedColumns = map[string][]string{
 	"totp_failure_windows":      {"account_id", "window_started_unix (second)", "failed_attempts"},
 	"managed_revoke_tombstones": {"account_id", "revoked_as_of (instant)"},
 	"inactive_sweep_heartbeat":  {"id", "seen_at (instant)"},
+	"opaque_server_keys":        {"seq", "key_id", "sealed", "keys"},
+	"opaque_used_tickets":       {"ticket_id", "expires_unix (hour)"},
 	"schema_migrations":         {"version", "applied_at (second)"},
 }
 

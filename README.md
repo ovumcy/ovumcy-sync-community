@@ -127,7 +127,7 @@ go run ./cmd/ovumcy-sync-community serve
 | `ALLOWED_ORIGINS` | _(empty)_ | Explicit CORS allowlist for browser clients; each entry exactly `scheme://host[:port]` as a browser sends it, or startup stops |
 | `ALLOWED_HOSTS` | _(empty: any host)_ | Host names the server answers for; any other `Host` gets 403 (DNS-rebinding guard). IP literals and `localhost` always pass. An entry that is not a bare host name (scheme, port, path, wildcard, empty label, non-ASCII) stops startup |
 | `TRUSTED_PROXY_CIDRS` | _(unset)_ | Reverse-proxy CIDRs whose forwarded client IP is trusted for rate limiting; a public range wider than an IPv4 /12 or an IPv6 /32 fails startup (private, loopback, CGNAT and link-local ranges may be as wide as the range itself) |
-| `FIELD_ENCRYPTION_KEY` | _(unset)_ | Hex key (≥32 bytes / 64 hex chars, not all zero) that enables the optional TOTP surface |
+| `FIELD_ENCRYPTION_KEY` | _(unset)_ | Hex key (≥32 bytes / 64 hex chars, not all zero) that encrypts the server's sign-in keys and enables the optional TOTP surface. Set it on every server: without it the sign-in keys are stored readable and every start warns. Once set, `serve` does not start without it; keep it apart from the database backup |
 | `FIELD_ENCRYPTION_KEY_PREVIOUS` | _(unset)_ | Comma-separated earlier keys, newest first, kept while `FIELD_ENCRYPTION_KEY` is rotated; each follows the same rules, and it needs `FIELD_ENCRYPTION_KEY` |
 | `TOTP_ISSUER` | `ovumcy-sync-community` | Issuer label embedded in `otpauth://` provisioning URIs |
 | `LAPSED_ACCOUNT_GRACE_PERIOD` | `1440h` (60d) | Retention window for a managed account after the bridge signals an entitlement lapse, before it is erased; at least `24h` |
@@ -135,7 +135,7 @@ go run ./cmd/ovumcy-sync-community serve
 | `LAPSED_ACCOUNT_SWEEP_LIMIT` | `0` | Accounts per listing page; each run pages until every eligible account is erased. `0` or unset uses the store's own default page size; a value below `100` is raised to `100`, since each page is one full scan of the accounts table |
 | `LAPSED_ACCOUNT_SWEEP_MAX_DELETES` | _(unset)_ | Optional cap on accounts one sweep run erases, a brake against a host clock jumping past the grace period. Unset is unbounded; an explicit `0` stops startup (use a positive number) |
 | `INACTIVE_ACCOUNT_RETENTION` | _(unset, off)_ | Erase a self-hosted account and all its data once it has gone this long without a sign-in or authenticated request, checked daily. `0` or unset is off; otherwise at least `720h` (30 days). The count restarts for every account after a sweep gap of more than 72h (server off, clock jump, the setting just enabled), so enabling it never erases on its first run. Managed accounts are never affected |
-| `EXPIRED_ROWS_SWEEP_INTERVAL` | `24h` | How often `serve` deletes expired sessions, password-reset tokens, and TOTP challenges, and managed revoke tombstones older than 30 days. `0` disables the in-process sweep |
+| `EXPIRED_ROWS_SWEEP_INTERVAL` | `24h` | How often `serve` deletes expired sessions, password-reset tokens, TOTP challenges, and used password proofs, and managed revoke tombstones older than 30 days. `0` disables the in-process sweep |
 | `EXPIRED_ROWS_SWEEP_LIMIT` | `0` | Rows per delete batch; each run repeats batches until every expired row is gone. `0` or unset uses the store's own default page size |
 | `HTTP_READ_TIMEOUT` | `10s` | Per-request read window; a full `MAX_BLOB_BYTES` upload must fit inside it — widen for large blobs over slow links |
 | `HTTP_WRITE_TIMEOUT` | `15s` | Per-request write window; bounds a full blob download the same way |
@@ -252,7 +252,7 @@ go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
 
 Project layout:
 
-- `cmd/ovumcy-sync-community` — entrypoint (`migrate`, `serve`, `healthcheck`, `purge-lapsed-accounts`)
+- `cmd/ovumcy-sync-community` — entrypoint (`migrate`, `serve`, `healthcheck`, `purge-lapsed-accounts`, `replace-sign-in-keys`)
 - `internal/api` — HTTP transport, handlers, response mapping
 - `internal/services` — domain logic (`AuthService`, `SyncService`)
 - `internal/db` — persistence, repositories, forward-only migrations

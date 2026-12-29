@@ -198,7 +198,21 @@ snapshot.
   `FIELD_ENCRYPTION_KEY_PREVIOUS`) and have owners re-enroll. A key
   that opens nothing never downgrades an account to a single factor. Operator
   responsibility for keeping the list until then, documented rather than
-  defended at runtime.
+  defended at runtime. The server's own sign-in keys follow another path: the
+  next start re-encrypts them under the new key, and a start that cannot open
+  them is refused. After an exposure `replace-sign-in-keys` moves or replaces
+  them first (`docs/self-hosting.md`, "Operational Notes").
+- **The server's sign-in keys are readable without `FIELD_ENCRYPTION_KEY`.**
+  The first start makes keys for a sign-in with OPAQUE (RFC 9807) and stores
+  them in the database. On a server without the variable they are stored
+  unencrypted, so a copy of the database is enough to guess passwords of
+  accounts that sign in with OPAQUE, as a stolen bcrypt hash is today. The
+  variable is not made mandatory, because that would stop existing servers at an
+  upgrade; every start without it logs a warning, and the first start with it
+  encrypts the keys. A copy of the database made before that keeps them
+  readable. No route uses these keys yet and no account has an OPAQUE record.
+  The code that stores them is the project's own and has had no independent
+  review.
 - **Timing-equalization tests assert call counts, not wall-clock latency.**
   The guarded property is "equalizing bcrypt work runs on every early-return
   path"; wall-clock assertions would be flaky on shared CI.
@@ -446,6 +460,26 @@ on the account's next successful login.
 | Forgot-password with no stored recovery hash performs equalizing bcrypt work | `TestForgotPasswordEqualizesTimingWhenRecoveryCodeUnset` in [internal/services/auth_service_timing_test.go](internal/services/auth_service_timing_test.go) |
 | The equalization placeholder hash stays bcrypt-compatible | `TestPasswordTimingEqualizationHashIsBcryptCompatible` in [internal/services/auth_service_timing_test.go](internal/services/auth_service_timing_test.go) |
 | The equalization placeholder's bcrypt cost equals the real hashing cost (`PasswordHashCost`) | `TestPasswordTimingEqualizationHashCostMatchesPasswordHashCost` in [internal/services/auth_service_timing_test.go](internal/services/auth_service_timing_test.go) |
+| Password login on an account whose stored value is no bcrypt hash (an OPAQUE record) performs equalizing bcrypt work and answers like an unknown login | `TestLoginRefusesAnOpaqueRecordLikeAnUnknownLogin` in [internal/services/opaque_record_readers_test.go](internal/services/opaque_record_readers_test.go) |
+
+### Server Sign-In Keys (OPAQUE)
+
+Storage for a sign-in with OPAQUE (RFC 9807). No route uses it yet. The code is
+the project's own and has had no independent review.
+
+| Claim | Enforced by |
+| --- | --- |
+| The first start makes the keys, encrypted under `FIELD_ENCRYPTION_KEY`; a later start opens the same ones | `TestTheFirstStartMakesSignInKeys` in [internal/services/sign_in_keys_test.go](internal/services/sign_in_keys_test.go) |
+| Without the variable the keys are stored unencrypted; the first start that has it encrypts them and leaves no readable copy in the database file or its `-wal` | `TestKeysMadeWithoutTheVariableAreEncryptedOnceItIsSet` in [internal/services/sign_in_keys_test.go](internal/services/sign_in_keys_test.go) |
+| After a rotation the start encrypts the keys under the new key, so the previous one can go | `TestARotatedFieldKeyReencryptsTheSignInKeys` in [internal/services/sign_in_keys_test.go](internal/services/sign_in_keys_test.go) |
+| Keys that do not open, or are damaged, stop `serve` with an error that names the variable; nothing is written and no new keys are made, also when only one of several sets is lost | `TestOneLostKeySetStopsTheStart`, `TestADamagedKeySetStopsTheStart` in [internal/services/sign_in_keys_test.go](internal/services/sign_in_keys_test.go); `TestSignInKeysThatDoNotOpenStopTheStart` in [cmd/ovumcy-sync-community/sign_in_keys_test.go](cmd/ovumcy-sync-community/sign_in_keys_test.go) |
+| A stored key set is bound to its id: under another one it does not open | `TestARowOfAnotherKeySetDoesNotOpen` in [internal/services/sign_in_keys_test.go](internal/services/sign_in_keys_test.go) |
+| A restored database opens with the same `FIELD_ENCRYPTION_KEY` only | `TestRestoredKeysOpenWithTheSameFieldKeyOnly` in [internal/services/sign_in_keys_test.go](internal/services/sign_in_keys_test.go) |
+| Servers that start at once on one new database end up with one key set | `TestServersThatStartAtOnceShareOneKeySet` in [internal/services/sign_in_keys_test.go](internal/services/sign_in_keys_test.go) |
+| New keys are made on purpose only: `replace-sign-in-keys` needs `-confirm`, keeps the sets that open and deletes the others | `TestReplacingKeysDropsOnlyTheLostOnes` in [internal/services/sign_in_keys_test.go](internal/services/sign_in_keys_test.go); `TestReplaceSignInKeysCommand`, `TestReplaceSignInKeysRefusesWhatItCannotDoSafely` in [cmd/ovumcy-sync-community/sign_in_keys_test.go](cmd/ovumcy-sync-community/sign_in_keys_test.go) |
+| Every place that checks a password refuses an account with an OPAQUE record and changes nothing; its recovery code still resets it | `TestEveryStepUpRefusesAnOpaqueRecord`, `TestEnrollmentAndCancelRefuseAnOpaqueRecord`, `TestTheRecoveryCodeResetsAnAccountWithAnOpaqueRecord` in [internal/services/opaque_record_readers_test.go](internal/services/opaque_record_readers_test.go) |
+| A password proof is marked as used in the transaction of the action it proves, a second use is refused, and the sweep keeps the mark for at least an hour after the proof expired | `TestATicketWorksOnce`, `TestATicketIsMarkedInTheTransactionOfItsAction`, `TestSweepDropsOnlyTicketsPastTheirTime` in [internal/db/opaque_test.go](internal/db/opaque_test.go) |
+| The mark names no account and no time finer than an hour | `TestAUsedTicketSaysNothingFinerThanAnHour` in [internal/db/opaque_test.go](internal/db/opaque_test.go) |
 
 ### Sessions
 

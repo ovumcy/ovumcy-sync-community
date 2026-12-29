@@ -18,6 +18,8 @@ What each class owes, wherever a copy of it sits (the live database, a backup, a
   logs, and a backup holding it is access-controlled like the database.
 - **Credential**: stored only as a hash or AEAD ciphertext, never as plaintext; the keys that open
   it (`FIELD_ENCRYPTION_KEY`) live in a separate secret store, never in the database or its backup.
+  One exception: on a server without `FIELD_ENCRYPTION_KEY` the server's own sign-in keys
+  (`opaque_server_keys`) are stored readable, and every start warns about it.
 - **Metadata**: scoped to the account in every query and kept off logs and metrics labels; it is
   linkable usage data, so it is protected like identity.
 - **Ciphertext**: stored and returned byte for byte; the server holds no key for it, and a backup
@@ -50,6 +52,8 @@ decrypted payloads.
 | `totp_failure_windows` | `account_id`, `window_started_unix`, `failed_attempts` | Metadata | One row per account (the pending enrollment secret's lifetime guess count); cleared by an enrollment start or a completed enrollment |
 | `inactive_sweep_heartbeat` | `id`, `seen_at` | Metadata | One row, no account reference: the instant the optional inactive-account retention last ran, so a gap of more than 72 hours (server off, clock jump, a restored backup, the setting just enabled) restarts every self-hosted account's count instead of erasing it. Not erased with any account |
 | `pending_password_resets` | `account_id`, `new_password_hash`, `new_recovery_code_hash`, `posture_digest`, `requested_at`, `effective_at` | Credential (hash), metadata | One row per account: a recovery-code reset of an account with TOTP, held until `effective_at`. The new password and recovery code are bcrypt hashes; `posture_digest` is a SHA-256 over the credentials the account had at the request |
+| `opaque_server_keys` | `seq`, `key_id`, `sealed`, `keys` | Credential | The server's own keys for sign-in with OPAQUE (RFC 9807), no account reference: one row per key set, made at the first start. `keys` is AES-256-GCM under `FIELD_ENCRYPTION_KEY`, AAD bound to `key_id`; without that variable it is readable (`sealed` is 0). No app signs in with OPAQUE yet |
+| `opaque_used_tickets` | `ticket_id`, `expires_unix` | Metadata | Random ids of used password proofs, so that one works once. No account reference and no row numbers; the time is a full hour. Empty until an app signs in with OPAQUE |
 | `schema_migrations` | `version`, `applied_at` | Metadata | The migrations this database has and when each ran; no account reference |
 
 No column holds a client address, a user agent or another trait of the network or the browser a
@@ -65,6 +69,8 @@ new column fails the build until both name it.
 | A single session | Logout, a password change (every other session), or a recovery-based reset |
 | Managed revoke tombstones | The expired-rows sweep removes a tombstone stamped more than 30 days ago: a managed sign-in authorized that long ago is refused anyway, so the row orders nothing |
 | Expired sessions, reset tokens, TOTP challenges | The expired-rows sweep removes rows past `expires_at`. Interval `EXPIRED_ROWS_SWEEP_INTERVAL` (default 24 h; the in-process sweep can be disabled), batch size `EXPIRED_ROWS_SWEEP_LIMIT` (0 uses the built-in default); each run repeats batches until every expired row is gone. Expiry is already enforced at use time, so an expired row is unusable before it is erased |
+| Used password proofs | The expired-rows sweep removes a row of `opaque_used_tickets` once the proof expired one to two hours ago |
+| The server's sign-in keys | Never by themselves. `replace-sign-in-keys -confirm` deletes the sets that `FIELD_ENCRYPTION_KEY` no longer opens |
 | A held password reset | The first sign-in or forgot-password after `effective_at` applies it, the owner cancels it, or a newer reset replaces it. A credential change in between voids it; the row then goes at the next of these steps |
 | State permissions | The write that uses one deletes it; a newer one replaces it; a session revoke or lapse over the bridge deletes it. An expired one is refused, and deleted when the bridge next issues a permission to any account |
 | An expected registry entry | A write brings the registry back, or a permitted start-over replaces it. The hashes of replaced entries stay until the account is deleted |
@@ -93,8 +99,8 @@ contains the deleted rows until that copy is destroyed. The same applies to the 
 files next to the database until they are checkpointed. The server sets `secure_delete`, so freed
 pages in the main file are zeroed, but a deleted row can still sit in the `-wal` file until a
 checkpoint folds it back. The server truncates the WAL after each account erasure (the
-lapsed-account sweep once per page of erased accounts), after it cleared device labels and on a
-clean shutdown; a checkpoint that a concurrent reader blocks leaves those pages until the next one.
+lapsed-account sweep once per page of erased accounts), after it cleared device labels, after it
+rewrote its sign-in keys and on a clean shutdown; a checkpoint that a concurrent reader blocks leaves those pages until the next one.
 
 For operators:
 
@@ -102,8 +108,11 @@ For operators:
   within a known time. Choose the window with the grace period in mind.
 - Encrypt backups and restrict access; they hold the same hashes and metadata as the live database.
   `FIELD_ENCRYPTION_KEY` is not in the database, so keep it in a separate secret store and never in
-  the database backup: a backup that carries both opens every stored TOTP secret. If the key is
-  lost, every 2FA-enrolled account must re-enroll; there is no recovery from the database.
+  the database backup: a backup that carries both opens every stored TOTP secret and the server's
+  sign-in keys. If the key is lost, every 2FA-enrolled account must re-enroll and the server does not
+  start until its sign-in keys are replaced; there is no recovery from the database.
+- A backup made while `FIELD_ENCRYPTION_KEY` was not set holds the sign-in keys readable. Once the
+  variable is set, destroy those copies.
 - After a restore, expect previously deleted accounts to reappear. Re-apply deletions that happened
   after the backup was taken.
 

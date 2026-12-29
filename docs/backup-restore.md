@@ -18,9 +18,24 @@ The backup contains:
 - ciphertext blobs;
 - wrapped recovery-key package metadata;
 - the signed device registry, the sealed epoch keys and the headers of the newest backups (empty until
-  an app that uses sync protocol 2 stores them).
+  an app that uses sync protocol 2 stores them);
+- the server's own sign-in keys, encrypted under `FIELD_ENCRYPTION_KEY`, or readable on a server
+  without that variable.
 
 It does not contain plaintext health data, recovery phrases, or client master keys.
+
+### The Database And `FIELD_ENCRYPTION_KEY` Belong Together
+
+A backup of the database works only with the `FIELD_ENCRYPTION_KEY` the server used when it was made.
+Without that value the restored server does not start (`sign_in_keys_locked`), and the 2FA secrets in
+it cannot be read.
+
+- Back up the key too, but in another place: a password manager or a secret store, never next to the
+  database file. Whoever holds both can read the 2FA secrets and guess passwords of accounts that
+  sign in with OPAQUE without asking the server.
+- After you change the key, keep the old value for as long as you keep backups made with it.
+- A backup made while the variable was not set holds the sign-in keys readable. Once you have set the
+  variable and restarted, make a new backup and destroy the old ones.
 
 ## Before You Start
 
@@ -105,13 +120,18 @@ docker compose run --rm ovumcy-sync-community migrate
    starts; an older image does not, and the sessions of self-hosted accounts end
    only by this step.
 
-5. Start the service again:
+5. Set `FIELD_ENCRYPTION_KEY` to the value this backup was made with. If you have changed the key
+   since, set the present value and list the old one in `FIELD_ENCRYPTION_KEY_PREVIOUS`; the start then
+   encrypts the sign-in keys under the present one. If the value is lost, see `sign_in_keys_locked` in
+   [troubleshooting.md](troubleshooting.md).
+
+6. Start the service again:
 
 ```bash
 docker compose up --build
 ```
 
-6. Verify:
+7. Verify:
    - `GET /readyz` returns `200`
    - account login still works
    - `GET /sync/blob` and `GET /sync/recovery-key` still work for a known test account
@@ -136,7 +156,8 @@ Do at least one restore drill before you rely on this server operationally:
    page-level corruption, not a missed checkpoint (see the shutdown-log note
    above);
 3. run `migrate`;
-4. start `serve`;
+4. start `serve` with the `FIELD_ENCRYPTION_KEY` from the place where you keep it, not from the
+   running server: this proves that the key you kept opens this backup;
 5. verify `readyz`;
 6. log in with a non-production test account or a staged copy of a real account;
 7. confirm blob and recovery-key round trips.

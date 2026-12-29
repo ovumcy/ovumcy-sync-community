@@ -1,0 +1,207 @@
+package services
+
+import (
+	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+
+	"github.com/ovumcy/ovumcy-sync-community/internal/db"
+	"github.com/ovumcy/ovumcy-sync-community/internal/models"
+	"github.com/ovumcy/ovumcy-sync-community/internal/security"
+)
+
+var (
+	// ErrSignInKeysLocked: a stored key set is encrypted and none of the given
+	// field keys opens it.
+	ErrSignInKeysLocked = errors.New("sign_in_keys_locked")
+	// ErrSignInKeysDamaged: a stored key set was read but is not one.
+	ErrSignInKeysDamaged = errors.New("sign_in_keys_damaged")
+)
+
+// Sizes of the suite P256-SHA256 (RFC 9807): a registration record is the
+// client's public key, the masking key and an envelope of a nonce and a tag.
+const (
+	signInSecretBytes    = 32
+	signInPublicKeyBytes = 33
+	signInEnvelopeBytes  = 64
+	signInRecordBytes    = signInPublicKeyBytes + signInSecretBytes + signInEnvelopeBytes
+	signInKeySetBytes    = 2*signInSecretBytes + signInRecordBytes
+)
+
+// SignInKeySet is one set of the server's OPAQUE keys. Whoever holds it and the
+// stored records can guess passwords offline, so it is never logged.
+type SignInKeySet struct {
+	ID         string
+	OPRFSeed   []byte
+	PrivateKey []byte
+	// UnknownNameRecord answers for a name without an account (RFC 9807,
+	// 6.3.2.2). It is kept beside the keys: with it one could tell such a name
+	// from a real one.
+	UnknownNameRecord []byte
+}
+
+// SignInKeys are all key sets of the server, oldest first. The newest one makes
+// new records and answers for unknown names.
+type SignInKeys struct {
+	Sets []SignInKeySet
+	// Encrypted is false when FIELD_ENCRYPTION_KEY is not set and the database
+	// alone gives the keys away.
+	Encrypted bool
+}
+
+// OpenSignInKeys reads the server's sign-in keys at startup, and makes the first
+// set in a database that has none. A set stored unencrypted or under a previous
+// field key is encrypted under the current one in the same transaction. A set
+// that cannot be opened is an error and nothing is written: new keys in its
+// place would shut out every account with a password.
+func OpenSignInKeys(ctx context.Context, store *db.Store, fieldKey []byte, previousFieldKeys [][]byte) (SignInKeys, error) {
+	keys := SignInKeys{Encrypted: len(fieldKey) > 0}
+	err := store.RewriteOpaqueServerKeys(ctx, func(stored []models.OpaqueServerKeys) ([]models.OpaqueServerKeys, error) {
+		if len(stored) == 0 {
+			set, row, err := newSignInKeySet(fieldKey)
+			if err != nil {
+				return nil, err // codecov:ignore -- only a failing crypto primitive gets here (see newSignInKeySet).
+			}
+			keys.Sets = append(keys.Sets, set)
+			return []models.OpaqueServerKeys{row}, nil
+		}
+		for i, row := range stored {
+			set, current, err := openSignInKeySet(row, fieldKey, previousFieldKeys)
+			if err != nil {
+				return nil, fmt.Errorf("sign-in key set %s: %w", row.KeyID, err)
+			}
+			stored[i] = current
+			keys.Sets = append(keys.Sets, set)
+		}
+		return stored, nil
+	})
+	if err != nil {
+		return SignInKeys{}, err
+	}
+	return keys, nil
+}
+
+// SignInKeysReplacement counts the key sets ReplaceSignInKeys found.
+type SignInKeysReplacement struct {
+	Opened, Lost int
+}
+
+// ReplaceSignInKeys adds a new key set for an operator who asked for it. Sets
+// that still open stay, so the records that name them go on working; sets that
+// do not open are deleted, and the accounts with a record under them have to
+// reset their password with the recovery code. Without confirmed it only counts.
+func ReplaceSignInKeys(ctx context.Context, store *db.Store, fieldKey []byte, previousFieldKeys [][]byte, confirmed bool) (SignInKeysReplacement, error) {
+	var found SignInKeysReplacement
+	err := store.RewriteOpaqueServerKeys(ctx, func(stored []models.OpaqueServerKeys) ([]models.OpaqueServerKeys, error) {
+		var kept []models.OpaqueServerKeys
+		for _, row := range stored {
+			if _, current, err := openSignInKeySet(row, fieldKey, previousFieldKeys); err == nil {
+				kept = append(kept, current)
+			}
+		}
+		found = SignInKeysReplacement{Opened: len(kept), Lost: len(stored) - len(kept)}
+		if !confirmed {
+			return stored, nil
+		}
+		_, row, err := newSignInKeySet(fieldKey)
+		if err != nil {
+			return nil, err // codecov:ignore -- only a failing crypto primitive gets here (see newSignInKeySet).
+		}
+		return append(kept, row), nil
+	})
+	return found, err
+}
+
+func signInKeySetAAD(keyID string) []byte {
+	return []byte("ovumcy/v2/opaque-server-key/" + keyID)
+}
+
+// newSignInKeySet draws a key set and returns it with the row that stores it.
+func newSignInKeySet(fieldKey []byte) (SignInKeySet, models.OpaqueServerKeys, error) {
+	server, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		return SignInKeySet{}, models.OpaqueServerKeys{}, fmt.Errorf("make sign-in keys: %w", err) // codecov:ignore -- crypto/rand.Reader does not fail (the program ends first).
+	}
+	// Only the public half is kept: nobody can sign in with this record.
+	nobody, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		return SignInKeySet{}, models.OpaqueServerKeys{}, fmt.Errorf("make sign-in keys: %w", err) // codecov:ignore -- as above.
+	}
+	random := make([]byte, 8+2*signInSecretBytes)
+	if _, err := rand.Read(random); err != nil {
+		return SignInKeySet{}, models.OpaqueServerKeys{}, fmt.Errorf("make sign-in keys: %w", err) // codecov:ignore -- as above.
+	}
+	// Capacities end with each value here and below, so that an append to one
+	// never writes into the next.
+	keyID, seed, maskingKey := random[:8], random[8:8+signInSecretBytes:8+signInSecretBytes], random[8+signInSecretBytes:]
+
+	// The compressed form: the parity of y, then x. The uncompressed one is
+	// 0x04, x, y.
+	point := nobody.PublicKey().Bytes()
+	record := make([]byte, 0, signInRecordBytes)
+	record = append(record, 2|point[len(point)-1]&1)
+	record = append(record, point[1:signInPublicKeyBytes]...)
+	record = append(record, maskingKey...)
+	record = append(record, make([]byte, signInEnvelopeBytes)...)
+
+	set := SignInKeySet{ID: hex.EncodeToString(keyID), OPRFSeed: seed, PrivateKey: server.Bytes(), UnknownNameRecord: record}
+	row, err := storeSignInKeySet(set, fieldKey)
+	return set, row, err
+}
+
+// storeSignInKeySet is the row that stores set: encrypted under fieldKey, or
+// readable when there is none.
+func storeSignInKeySet(set SignInKeySet, fieldKey []byte) (models.OpaqueServerKeys, error) {
+	raw := make([]byte, 0, signInKeySetBytes)
+	raw = append(raw, set.OPRFSeed...)
+	raw = append(raw, set.PrivateKey...)
+	raw = append(raw, set.UnknownNameRecord...)
+	row := models.OpaqueServerKeys{KeyID: set.ID, Keys: base64.StdEncoding.EncodeToString(raw)}
+	if len(fieldKey) == 0 {
+		return row, nil
+	}
+	sealed, err := security.EncryptField(row.Keys, fieldKey, signInKeySetAAD(set.ID))
+	if err != nil {
+		return models.OpaqueServerKeys{}, fmt.Errorf("encrypt sign-in keys: %w", err) // codecov:ignore -- EncryptField cannot fail with a key and an AAD (see its own annotations).
+	}
+	row.Sealed, row.Keys = true, sealed
+	return row, nil
+}
+
+// openSignInKeySet reads a stored row and returns the row as it should be
+// stored now: unchanged, or encrypted under fieldKey when it was not.
+func openSignInKeySet(row models.OpaqueServerKeys, fieldKey []byte, previousFieldKeys [][]byte) (SignInKeySet, models.OpaqueServerKeys, error) {
+	readable, underCurrent := row.Keys, len(fieldKey) == 0
+	if row.Sealed {
+		var err error
+		readable, err = security.DecryptField(row.Keys, fieldKey, signInKeySetAAD(row.KeyID))
+		underCurrent = err == nil
+		for i := 0; err != nil && i < len(previousFieldKeys); i++ {
+			readable, err = security.DecryptField(row.Keys, previousFieldKeys[i], signInKeySetAAD(row.KeyID))
+		}
+		if err != nil {
+			return SignInKeySet{}, models.OpaqueServerKeys{}, ErrSignInKeysLocked
+		}
+	}
+	raw, err := base64.StdEncoding.DecodeString(readable)
+	if err != nil || len(raw) != signInKeySetBytes {
+		return SignInKeySet{}, models.OpaqueServerKeys{}, ErrSignInKeysDamaged
+	}
+	set := SignInKeySet{
+		ID:                row.KeyID,
+		OPRFSeed:          raw[:signInSecretBytes:signInSecretBytes],
+		PrivateKey:        raw[signInSecretBytes : 2*signInSecretBytes : 2*signInSecretBytes],
+		UnknownNameRecord: raw[2*signInSecretBytes:],
+	}
+	if _, err := ecdh.P256().NewPrivateKey(set.PrivateKey); err != nil {
+		return SignInKeySet{}, models.OpaqueServerKeys{}, ErrSignInKeysDamaged
+	}
+	if !underCurrent {
+		row, err = storeSignInKeySet(set, fieldKey)
+	}
+	return set, row, err
+}
