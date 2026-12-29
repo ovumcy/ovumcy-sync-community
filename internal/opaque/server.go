@@ -10,7 +10,8 @@
 // it cannot check: it counts every StartProof and StartRecord in the limits of
 // the name (StartProof for a password change twice), it marks the ticket of an
 // OpenedProof as used, and it stores a record only while the key set it names
-// is still stored.
+// is still stored. An action takes a *Proof, never an OpenedProof: only For
+// says whose password it was.
 package opaque
 
 import (
@@ -194,14 +195,25 @@ func (s *Server) StartProof(purpose Purpose, name string, account Account, ke1, 
 	return start, nil
 }
 
+// Usable reports whether the account can prove its password here. It is for a
+// request with a session, where an account that cannot gets a fixed code. At
+// sign-in the answer is a secret: StartProof answers such an account like an
+// unknown name.
+func (s *Server) Usable(account Account) bool {
+	_, known := s.usableRecord(account)
+	return known
+}
+
 // usableRecord is the record that answers for account, and whether it is the
-// account's own.
+// account's own. The key set is looked up before the record is decoded, so that
+// an account whose set is gone takes no more work than an unknown name.
 func (s *Server) usableRecord(account Account) (storedRecord, bool) {
-	record, err := parseStoredRecord(account.Stored)
-	if _, ok := s.keys[record.keyID]; err == nil && ok && account.ID != "" {
-		return record, true
+	if _, ok := s.keys[namedKeySet(account.Stored)]; ok && account.ID != "" {
+		if record, err := parseStoredRecord(account.Stored); err == nil {
+			return record, true
+		}
 	}
-	record, err = parseStoredRecord(s.unknown)
+	record, err := parseStoredRecord(s.unknown)
 	if err != nil {
 		panic("opaque: record for unknown names: " + err.Error()) // codecov:ignore -- NewServer checked it.
 	}

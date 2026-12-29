@@ -436,6 +436,11 @@ func TestUnusableAccountsAnswerLikeUnknownNames(t *testing.T) {
 	good := newSignInFixture(t, "sign-in").account
 	want := newSignInFixture(t, "sign-in").start(t)
 	damaged := storedRecord{"1", slices.Concat(make([]byte, pointBytes), make([]byte, recordBytes-pointBytes))}.String()
+	change := newSignInFixture(t, "change-password")
+	wantChange := change.start(t)
+	if !f.server.Usable(good) {
+		t.Error("an account with a record is not usable")
+	}
 	for name, account := range map[string]Account{
 		"unknown name":       {},
 		"bcrypt hash":        {ID: "a", Stored: "$2a$12$abcdefghijklmnopqrstuuF"},
@@ -444,6 +449,15 @@ func TestUnusableAccountsAnswerLikeUnknownNames(t *testing.T) {
 		"damaged record":     {ID: "a", Stored: damaged},
 		"record, no account": {Stored: good.Stored},
 	} {
+		if f.server.Usable(account) {
+			t.Errorf("%s: usable", name)
+		}
+		change.account = account
+		changed := change.start(t)
+		if len(changed.KE2) != len(wantChange.KE2) || len(changed.Ticket) != len(wantChange.Ticket) ||
+			changed.RegistrationResponse != wantChange.RegistrationResponse || len(changed.RegistrationMAC) != len(wantChange.RegistrationMAC) {
+			t.Errorf("%s: the start of a password change tells it from an account with a record", name)
+		}
 		f.account = account
 		start := f.start(t)
 		if start.KE2 != b64(unhex(t, f.vector.Ke2Hex)) {
