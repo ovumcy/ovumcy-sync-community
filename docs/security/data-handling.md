@@ -34,7 +34,7 @@ decrypted payloads.
 | `accounts` | `password_hash`, `recovery_code_hash` | Credential | bcrypt, cost 12; an empty recovery hash means no recovery code |
 | `accounts` | `totp_secret_encrypted`, `totp_enabled`, `totp_last_used_step` | Credential | Secret is AES-256-GCM under `FIELD_ENCRYPTION_KEY`, AAD bound to the account; the last used step blocks replay |
 | `sessions` | `id`, `account_id`, `token_hash`, `created_at`, `last_seen_at`, `expires_at`, `device_id`, `expected_phrase_fingerprint_hex` | Credential (hash), metadata | Token stored as SHA-256 only; `device_id` is the device the session first attached (NULL until then); `expected_phrase_fingerprint_hex` is the one-way recovery-phrase tag a managed session was minted with (NULL when none was sent and always for a self-hosted session), never the phrase |
-| `devices` | `account_id`, `device_id`, `device_label`, `created_at`, `last_seen_at` | Metadata | The label is client-supplied text; clients should not put personal data in it. It is empty for an account with a signed device registry: an attach stores none there, and each `POST /sync/state` clears those left from before |
+| `devices` | `account_id`, `device_id`, `device_label`, `created_at`, `last_seen_at` | Metadata | The label is client-supplied text; clients should not put personal data in it. An account with a signed device registry gets none: an attach stores an empty label there, and its next attach, backup, state write or managed sign-in clears those left from before |
 | `encrypted_blobs` | `account_id`, `schema_version`, `generation`, `checksum_sha256`, `ciphertext`, `ciphertext_size`, `created_at`, `updated_at` | Ciphertext, metadata | One row per account; the checksum and size are visible to the operator |
 | `recovery_key_packages` | `account_id`, `algorithm`, `kdf`, `mnemonic_word_count`, `wrap_nonce_hex`, `wrapped_master_key_hex`, `phrase_fingerprint_hex`, `updated_at` | Ciphertext, credential | Wrapped master key; the phrase is not stored |
 | `device_registry_entries` | `account_id`, `seq`, `epoch`, `entry_hash`, `sig`, `cosig`, `body` | Metadata, ciphertext | The signed device registry of sync protocol 2, append-only: `body` is the exact signed bytes and lists device ids, public keys, removed ids and encrypted device names. No timestamps. A start-over replaces the whole registry |
@@ -93,8 +93,8 @@ contains the deleted rows until that copy is destroyed. The same applies to the 
 files next to the database until they are checkpointed. The server sets `secure_delete`, so freed
 pages in the main file are zeroed, but a deleted row can still sit in the `-wal` file until a
 checkpoint folds it back. The server truncates the WAL after each account erasure (the
-lapsed-account sweep once per page of erased accounts) and on a clean shutdown; a checkpoint that a
-concurrent reader blocks leaves those pages until the next one.
+lapsed-account sweep once per page of erased accounts), after it cleared device labels and on a
+clean shutdown; a checkpoint that a concurrent reader blocks leaves those pages until the next one.
 
 For operators:
 
