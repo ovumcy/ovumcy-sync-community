@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"testing"
@@ -22,6 +24,8 @@ func rekeyBlob(generation int64, ciphertext string) models.EncryptedBlob {
 	blob.Generation = generation
 	blob.Ciphertext = []byte(ciphertext)
 	blob.CiphertextSize = len(ciphertext)
+	checksum := sha256.Sum256(blob.Ciphertext)
+	blob.ChecksumSHA256 = hex.EncodeToString(checksum[:])
 	return blob
 }
 

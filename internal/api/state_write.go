@@ -75,21 +75,22 @@ func arrayIsLonger(data []byte, limit int) bool {
 
 // stateWriteRequest is POST /sync/state's body. A null or absent
 // expected_registry_hash says that the client saw no registry;
-// expected_generation is required (0 = no blob). A signed object decodes
-// itself and passes over members it does not know, unlike the rest of the
-// request: the app reads one the same way, and an entry of a later format can
-// carry others.
+// expected_generation is required (0 = no blob), and expected_checksum_sha256
+// comes with a blob and only then. A signed object decodes itself and passes
+// over members it does not know, unlike the rest of the request: the app reads
+// one the same way, and an entry of a later format can carry others.
 type stateWriteRequest struct {
-	Operation            string                 `json:"operation"`
-	Entries              signedList             `json:"entries"`
-	Deliveries           signedList             `json:"deliveries"`
-	RecoveryPackage      *services.SignedObject `json:"recovery_package"`
-	Blob                 *rekeyBlobRequest      `json:"blob"`
-	ExpectedRegistryHash *string                `json:"expected_registry_hash"`
-	ExpectedGeneration   *int64                 `json:"expected_generation"`
-	CurrentPassword      string                 `json:"current_password"`
-	Code                 string                 `json:"code"`
-	Permission           string                 `json:"permission"`
+	Operation            string                    `json:"operation"`
+	Entries              signedList                `json:"entries"`
+	Deliveries           signedList                `json:"deliveries"`
+	RecoveryPackage      *services.SignedObject    `json:"recovery_package"`
+	Blob                 *rekeyBlobRequest         `json:"blob"`
+	ExpectedRegistryHash *string                   `json:"expected_registry_hash"`
+	ExpectedGeneration   *int64                    `json:"expected_generation"`
+	ExpectedChecksum     services.ExpectedChecksum `json:"expected_checksum_sha256"`
+	CurrentPassword      string                    `json:"current_password"`
+	Code                 string                    `json:"code"`
+	Permission           string                    `json:"permission"`
 }
 
 // newStateWriteRequest returns a request to decode into, with its limits set.
@@ -108,6 +109,7 @@ func (r stateWriteRequest) input() (services.StateWriteInput, error) {
 		RecoveryPackage:         r.RecoveryPackage,
 		ExpectedRegistryHashHex: r.ExpectedRegistryHash,
 		ExpectedGeneration:      r.ExpectedGeneration,
+		ExpectedChecksum:        r.ExpectedChecksum,
 		Permission:              r.Permission,
 	}
 	if r.Blob != nil {

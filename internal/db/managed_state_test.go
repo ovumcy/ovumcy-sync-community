@@ -155,7 +155,7 @@ func TestWritersReCheckTheOutstandingEntry(t *testing.T) {
 	if err := store.WriteState(ctx, stateWriteOf(false), managedCaller); !errors.Is(err, ErrNamedEntryMissing) {
 		t.Fatalf("append got %v", err)
 	}
-	if _, err := store.UpsertEncryptedBlobAtRegistry(ctx, "caller", registryHash(0), noGenerationCeiling, rekeyBlob(11, "v5"), nil); !errors.Is(err, ErrNamedEntryMissing) {
+	if _, err := store.UpsertEncryptedBlobAtRegistry(ctx, "caller", registryHash(0), noGenerationCeiling, rekeyBlob(11, "v5"), nil, rekeyBlob(10, "stored").ChecksumSHA256); !errors.Is(err, ErrNamedEntryMissing) {
 		t.Fatalf("blob got %v", err)
 	}
 	if err := deleteAll(store, "device_registry_entries"); err != nil {
@@ -398,7 +398,7 @@ func TestManagedStateSurfacesStoreFaults(t *testing.T) {
 		return store.GrantStatePermission(ctx, models.StatePermission{AccountID: stateAccount, ExpiresAt: now}, now)
 	}
 	blob := func(store *Store) error {
-		_, err := store.UpsertEncryptedBlobAtRegistry(ctx, "caller", registryHash(0), noGenerationCeiling, rekeyBlob(11, "v5"), nil)
+		_, err := store.UpsertEncryptedBlobAtRegistry(ctx, "caller", registryHash(0), noGenerationCeiling, rekeyBlob(11, "v5"), nil, rekeyBlob(10, "stored").ChecksumSHA256)
 		return err
 	}
 	listed := func(store *Store) error {

@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/db"
@@ -62,9 +63,46 @@ type StateWriteInput struct {
 	Blob                    *PutBlobInput
 	ExpectedRegistryHashHex *string
 	ExpectedGeneration      *int64
+	// ExpectedChecksum names the backup that Blob replaces. It comes with a
+	// Blob and only then.
+	ExpectedChecksum ExpectedChecksum
 	// Permission is a managed account's state permission token, ignored where
 	// none is needed.
 	Permission string
+}
+
+// ExpectedChecksum is a request's expected_checksum_sha256: the SHA-256 of the
+// stored backup that a write replaces, nil for a sent null, which says that
+// none is stored. Sent tells that null from an absent member.
+type ExpectedChecksum struct {
+	Sent      bool
+	SHA256Hex *string
+}
+
+// UnmarshalJSON is called for a present member only, null included.
+func (e *ExpectedChecksum) UnmarshalJSON(data []byte) error {
+	*e = ExpectedChecksum{Sent: true}
+	return json.Unmarshal(data, &e.SHA256Hex)
+}
+
+// fits reports whether the member was sent in the form that goes with the
+// expected generation: null for 0, a lowercase checksum for any other.
+func (e ExpectedChecksum) fits(generation *int64) bool {
+	if !e.Sent || generation == nil {
+		return false
+	}
+	if e.SHA256Hex == nil {
+		return *generation == 0
+	}
+	return *generation != 0 && checksumPattern.MatchString(*e.SHA256Hex)
+}
+
+// hex returns the checksum, empty when no backup is named.
+func (e ExpectedChecksum) hex() string {
+	if e.SHA256Hex == nil {
+		return ""
+	}
+	return *e.SHA256Hex
 }
 
 // NeedsStepUp reports whether the write asks for the account's password and
@@ -91,7 +129,9 @@ func (input StateWriteInput) checkShape() error {
 	case input.Operation != StateAppend && input.Operation != StateStartOver,
 		len(input.Entries) == 0,
 		input.ExpectedRegistryHashHex != nil && !checksumPattern.MatchString(*input.ExpectedRegistryHashHex),
-		input.ExpectedGeneration == nil || *input.ExpectedGeneration < 0:
+		input.ExpectedGeneration == nil || *input.ExpectedGeneration < 0,
+		input.Blob == nil && input.ExpectedChecksum.Sent,
+		input.Blob != nil && !input.ExpectedChecksum.fits(input.ExpectedGeneration):
 		return ErrInvalidStateWrite
 	}
 	return nil
@@ -167,9 +207,10 @@ func (s *SyncService) WriteState(
 // the store then finds another head and refuses.
 func (s *SyncService) judgeStateWrite(ctx context.Context, accountID string, input StateWriteInput) (db.StateWrite, error) {
 	write := db.StateWrite{
-		AccountID:          accountID,
-		StartOver:          input.Operation == StateStartOver,
-		ExpectedGeneration: *input.ExpectedGeneration,
+		AccountID:           accountID,
+		StartOver:           input.Operation == StateStartOver,
+		ExpectedGeneration:  *input.ExpectedGeneration,
+		ExpectedChecksumHex: input.ExpectedChecksum.hex(),
 	}
 	if input.ExpectedRegistryHashHex != nil {
 		write.ExpectedRegistryHashHex = *input.ExpectedRegistryHashHex
@@ -233,6 +274,9 @@ func (s *SyncService) judgeStateWrite(ctx context.Context, accountID string, inp
 	}
 	if input.Blob != nil {
 		if err := s.judgeStateBlob(&write, newest, *input.Blob); err != nil {
+			return db.StateWrite{}, err
+		}
+		if err := write.NamesStoredBlob(head); err != nil {
 			return db.StateWrite{}, err
 		}
 	}

@@ -19,6 +19,7 @@ func genesisInput(ledger *registrytest.Ledger, device registrytest.Party) StateW
 	return StateWriteInput{
 		Operation: StateAppend, Entries: ledger.Entries, Deliveries: ledger.DeliverAll(device),
 		RecoveryPackage: &recoveryPackage, Blob: &blob, ExpectedGeneration: expectGeneration(0),
+		ExpectedChecksum: ExpectedChecksum{Sent: true},
 	}
 }
 

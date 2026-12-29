@@ -54,14 +54,24 @@ func blobJSON(schemaVersion int, generation int64, ciphertext []byte) map[string
 // blob at generation, all made by author. It expects an empty account.
 func stateChange(ledger *registrytest.Ledger, author registrytest.Party, generation int64, entries ...registry.Signed) map[string]any {
 	return map[string]any{
-		"operation":              "append",
-		"entries":                signedJSON(entries...),
-		"deliveries":             signedJSON(ledger.DeliverAll(author)...),
-		"recovery_package":       signedJSON(ledger.Deliver(author, registry.Recovery))[0],
-		"blob":                   blobJSON(6, generation, ledger.Envelope(author, generation)),
-		"expected_registry_hash": nil,
-		"expected_generation":    0,
+		"operation":                "append",
+		"entries":                  signedJSON(entries...),
+		"deliveries":               signedJSON(ledger.DeliverAll(author)...),
+		"recovery_package":         signedJSON(ledger.Deliver(author, registry.Recovery))[0],
+		"blob":                     blobJSON(6, generation, ledger.Envelope(author, generation)),
+		"expected_registry_hash":   nil,
+		"expected_generation":      0,
+		"expected_checksum_sha256": nil,
 	}
+}
+
+// replacing returns body naming the backup it replaces; a nil checksum is sent
+// as null.
+func replacing(body map[string]any, expectedGeneration int64, expectedChecksum any) map[string]any {
+	changed := maps.Clone(body)
+	changed["expected_generation"] = expectedGeneration
+	changed["expected_checksum_sha256"] = expectedChecksum
+	return changed
 }
 
 // with returns body changed by the given members; a nil value removes one.
@@ -77,11 +87,10 @@ func with(body map[string]any, members map[string]any) map[string]any {
 	return changed
 }
 
-func startOver(change map[string]any, expectedHash any, expectedGeneration int64, password string) map[string]any {
-	changed := maps.Clone(change)
+func startOver(change map[string]any, expectedHash any, expectedGeneration int64, expectedChecksum any, password string) map[string]any {
+	changed := replacing(change, expectedGeneration, expectedChecksum)
 	changed["operation"] = "start_over"
 	changed["expected_registry_hash"] = expectedHash
-	changed["expected_generation"] = expectedGeneration
 	changed["current_password"] = password
 	return changed
 }
@@ -130,6 +139,23 @@ func newStateFixture(t *testing.T, options serverTestOptions) *stateFixture {
 func (f *stateFixture) post(t *testing.T, body map[string]any, wantStatus int) *httptest.ResponseRecorder {
 	t.Helper()
 	return performJSONRequest(t, f.handler, http.MethodPost, "/sync/state", body, f.owner.SessionToken, wantStatus)
+}
+
+// checksum is the stored backup's, nil without one.
+func (f *stateFixture) checksum(t *testing.T) any {
+	t.Helper()
+	response := serveJSON(t, f.handler, http.MethodGet, "/sync/blob", nil, f.owner.SessionToken)
+	if response.Code == http.StatusNotFound {
+		return nil
+	}
+	var stored struct {
+		ChecksumSHA256 string `json:"checksum_sha256"`
+	}
+	decodeResponse(t, response.Body.Bytes(), &stored)
+	if response.Code != http.StatusOK || stored.ChecksumSHA256 == "" {
+		t.Fatalf("GET /sync/blob = %d %s", response.Code, response.Body.String())
+	}
+	return stored.ChecksumSHA256
 }
 
 // setUp stores the genesis with a first blob at generation 1.
@@ -244,18 +270,18 @@ func TestStateWritesFromSetupToRotation(t *testing.T) {
 	}, http.StatusOK), 1)
 
 	performJSONRequest(t, f.handler, http.MethodPut, "/sync/blob",
-		with(blobJSON(6, 2, f.ledger.Envelope(second, 2)), map[string]any{"expected_generation": 1}), f.owner.SessionToken, http.StatusOK)
+		replacing(blobJSON(6, 2, f.ledger.Envelope(second, 2)), 1, f.checksum(t)), f.owner.SessionToken, http.StatusOK)
 
 	expected = f.ledger.Newest().HashHex()
 	removal := f.ledger.Revoke(f.device, second)
 	requireStored(t, f, f.post(t, with(stateChange(f.ledger, f.device, 3, removal), map[string]any{
-		"expected_registry_hash": expected, "expected_generation": 2,
+		"expected_registry_hash": expected, "expected_generation": 2, "expected_checksum_sha256": f.checksum(t),
 	}), http.StatusOK), 3)
 	performJSONRequest(t, f.handler, http.MethodGet, "/sync/registry/delivery?device_id="+second.ID, nil, f.owner.SessionToken, http.StatusNotFound)
 
 	// The removed device can no longer write a backup.
 	f.refuse(t, http.MethodPut, "/sync/blob",
-		with(blobJSON(6, 4, f.ledger.Envelope(second, 4)), map[string]any{"expected_generation": 3}), http.StatusConflict, "blob_registry_mismatch")
+		replacing(blobJSON(6, 4, f.ledger.Envelope(second, 4)), 3, f.checksum(t)), http.StatusConflict, "blob_registry_mismatch")
 }
 
 // TOTP changes nothing for a first entry: there is nothing to replace yet.
@@ -271,7 +297,8 @@ func TestAStolenSessionCannotChangeAListedAccount(t *testing.T) {
 	f := newStateFixture(t, serverTestOptions{}).setUp(t)
 	thief := registrytest.NewDevice()
 	head := f.ledger.Newest().HashHex()
-	expectOne := map[string]any{"expected_generation": 1}
+	stored := f.checksum(t)
+	expectOne := map[string]any{"expected_generation": 1, "expected_checksum_sha256": stored}
 
 	f.refuse(t, http.MethodPut, "/sync/blob", with(blobJSON(5, 2, []byte("protocol 1 blob")), expectOne), http.StatusConflict, "protocol_2_required")
 	f.refuse(t, http.MethodPut, "/sync/blob", with(blobJSON(6, 2, []byte("no envelope")), expectOne), http.StatusBadRequest, "invalid_blob")
@@ -302,15 +329,16 @@ func TestAStolenSessionCannotChangeAListedAccount(t *testing.T) {
 	planted := registrytest.NewLedger(registrytest.NewPhrase(), thief)
 	for _, guess := range []string{"", "not the password"} {
 		f.refuse(t, http.MethodPost, "/sync/state",
-			startOver(stateChange(planted, thief, 1, planted.Entries...), head, 1, guess), http.StatusUnauthorized, "invalid_current_password")
+			startOver(stateChange(planted, thief, 1, planted.Entries...), head, 1, stored, guess), http.StatusUnauthorized, "invalid_current_password")
 	}
 }
 
 func TestAStolenSessionCannotPlantAFirstEntryOverAProtocolOneBackup(t *testing.T) {
 	f := newStateFixture(t, serverTestOptions{}).storeProtocolOneBackup(t)
 	change := stateChange(f.ledger, f.device, 41, f.ledger.Entries...)
-	f.refuse(t, http.MethodPost, "/sync/state", with(change, map[string]any{"expected_generation": 40}), http.StatusConflict, "start_over_required")
-	f.refuse(t, http.MethodPost, "/sync/state", startOver(change, nil, 40, ""), http.StatusUnauthorized, "invalid_current_password")
+	stored := f.checksum(t)
+	f.refuse(t, http.MethodPost, "/sync/state", replacing(change, 40, stored), http.StatusConflict, "start_over_required")
+	f.refuse(t, http.MethodPost, "/sync/state", startOver(change, nil, 40, stored, ""), http.StatusUnauthorized, "invalid_current_password")
 }
 
 func TestStartOverReplacesWhateverIsStored(t *testing.T) {
@@ -335,11 +363,15 @@ func TestStartOverReplacesWhateverIsStored(t *testing.T) {
 			f.ledger = registrytest.NewLedger(registrytest.NewPhrase(), f.device)
 			change := stateChange(f.ledger, f.device, 1, f.ledger.Entries...)
 
-			f.refuse(t, http.MethodPost, "/sync/state", startOver(change, strings.Repeat("ab", 32), seed.generation, ownerPassword), http.StatusConflict, "registry_conflict")
-			f.refuse(t, http.MethodPost, "/sync/state", startOver(change, expected, seed.generation+1, ownerPassword), http.StatusConflict, "stale_generation")
-			f.refuse(t, http.MethodPost, "/sync/state", startOver(change, expected, seed.generation, "wrong"), http.StatusUnauthorized, "invalid_current_password")
+			stored, another := f.checksum(t), strings.Repeat("0", 64)
+			f.refuse(t, http.MethodPost, "/sync/state", startOver(change, strings.Repeat("ab", 32), seed.generation, stored, ownerPassword), http.StatusConflict, "registry_conflict")
+			f.refuse(t, http.MethodPost, "/sync/state", startOver(change, expected, seed.generation+1, another, ownerPassword), http.StatusConflict, "stale_generation")
+			if stored != nil {
+				f.refuse(t, http.MethodPost, "/sync/state", startOver(change, expected, seed.generation, another, ownerPassword), http.StatusConflict, "stale_generation")
+			}
+			f.refuse(t, http.MethodPost, "/sync/state", startOver(change, expected, seed.generation, stored, "wrong"), http.StatusUnauthorized, "invalid_current_password")
 
-			requireStored(t, f, f.post(t, startOver(change, expected, seed.generation, ownerPassword), http.StatusOK), 1)
+			requireStored(t, f, f.post(t, startOver(change, expected, seed.generation, stored, ownerPassword), http.StatusOK), 1)
 			requireRecoveryKeyID(t, f, f.ledger.Phrase)
 			performJSONRequest(t, f.handler, http.MethodGet, "/sync/recovery-key", nil, f.owner.SessionToken, http.StatusNotFound)
 		})
@@ -387,10 +419,11 @@ func TestAStartOverCarriesAWholeChain(t *testing.T) {
 	f.ledger.Revoke(f.device, lost)
 	change := stateChange(f.ledger, f.device, 1, f.ledger.Entries...)
 
-	f.refuse(t, http.MethodPost, "/sync/state", startOver(change, head, 1, ""), http.StatusUnauthorized, "invalid_current_password")
+	stored := f.checksum(t)
+	f.refuse(t, http.MethodPost, "/sync/state", startOver(change, head, 1, stored, ""), http.StatusUnauthorized, "invalid_current_password")
 	f.refuse(t, http.MethodPost, "/sync/state",
-		with(startOver(change, head, 1, ownerPassword), map[string]any{"recovery_package": nil}), http.StatusBadRequest, "invalid_state_write")
-	requireStored(t, f, f.post(t, startOver(change, head, 1, ownerPassword), http.StatusOK), 1)
+		with(startOver(change, head, 1, stored, ownerPassword), map[string]any{"recovery_package": nil}), http.StatusBadRequest, "invalid_state_write")
+	requireStored(t, f, f.post(t, startOver(change, head, 1, stored, ownerPassword), http.StatusOK), 1)
 	requireRecoveryKeyID(t, f, f.ledger.Phrase)
 }
 
@@ -402,7 +435,7 @@ func TestTheMissingEndOfAChainIsAppended(t *testing.T) {
 	f.ledger.AddDevice(f.device, lost)
 	f.ledger.Revoke(f.device, lost)
 	requireStored(t, f, f.post(t, with(stateChange(f.ledger, f.device, 5, f.ledger.Entries[1:]...), map[string]any{
-		"expected_registry_hash": kept, "expected_generation": 1,
+		"expected_registry_hash": kept, "expected_generation": 1, "expected_checksum_sha256": f.checksum(t),
 	}), http.StatusOK), 5)
 }
 
@@ -417,7 +450,9 @@ func TestPhraseChangeTakesPasswordAndCode(t *testing.T) {
 	f.setUp(t)
 	expected := ledger.Newest().HashHex()
 	entry := ledger.ChangePhrase(device, registrytest.NewPhrase())
-	change := with(stateChange(ledger, device, 2, entry), map[string]any{"expected_registry_hash": expected, "expected_generation": 1})
+	change := with(stateChange(ledger, device, 2, entry), map[string]any{
+		"expected_registry_hash": expected, "expected_generation": 1, "expected_checksum_sha256": f.checksum(t),
+	})
 
 	f.refuse(t, http.MethodPost, "/sync/state", change, http.StatusUnauthorized, "invalid_current_password")
 	change["current_password"] = totpTestPassword
@@ -426,12 +461,14 @@ func TestPhraseChangeTakesPasswordAndCode(t *testing.T) {
 	f.refuse(t, http.MethodPost, "/sync/state",
 		with(change, map[string]any{"deliveries": signedJSON(ledger.Deliver(device, registry.Recovery))}), http.StatusBadRequest, "invalid_delivery")
 	f.refuse(t, http.MethodPost, "/sync/state", with(change, map[string]any{"expected_generation": 2}), http.StatusConflict, "stale_generation")
+	f.refuse(t, http.MethodPost, "/sync/state",
+		with(change, map[string]any{"expected_checksum_sha256": strings.Repeat("0", 64)}), http.StatusConflict, "stale_generation")
 	requireStored(t, f, f.post(t, change, http.StatusOK), 2)
 	requireRecoveryKeyID(t, f, ledger.Phrase)
 
 	// The code is spent now.
 	fresh := registrytest.NewLedger(registrytest.NewPhrase(), device)
-	again := startOver(stateChange(fresh, device, 1, fresh.Entries...), ledger.Newest().HashHex(), 2, totpTestPassword)
+	again := startOver(stateChange(fresh, device, 1, fresh.Entries...), ledger.Newest().HashHex(), 2, f.checksum(t), totpTestPassword)
 	again["code"] = change["code"]
 	f.refuse(t, http.MethodPost, "/sync/state", again, http.StatusUnauthorized, "totp_replayed")
 }
@@ -440,7 +477,9 @@ func TestStateWriteRefusesABrokenRequest(t *testing.T) {
 	f := newStateFixture(t, serverTestOptions{}).setUp(t)
 	head := f.ledger.Newest().HashHex()
 	stranger, second := registrytest.NewDevice(), registrytest.NewDevice()
-	atHead := map[string]any{"expected_registry_hash": head, "expected_generation": 1}
+	stored := f.checksum(t)
+	atHead := map[string]any{"expected_registry_hash": head, "expected_generation": 1, "expected_checksum_sha256": stored}
+	null := json.RawMessage("null")
 
 	// An epoch advance with one more device than f.device.
 	advance := f.ledger.Append(f.device, func(next *registry.EntryBody) {
@@ -473,7 +512,16 @@ func TestStateWriteRefusesABrokenRequest(t *testing.T) {
 		{"malformed expected hash", map[string]any{"expected_registry_hash": "AB"}, 400, "invalid_state_write"},
 		{"no expected generation", map[string]any{"expected_generation": nil}, 400, "invalid_state_write"},
 		{"negative expected generation", map[string]any{"expected_generation": -1}, 400, "invalid_state_write"},
-		{"new epoch without a blob", map[string]any{"blob": nil}, 400, "invalid_state_write"},
+		{"blob without the checksum it replaces", map[string]any{"expected_checksum_sha256": nil}, 400, "invalid_state_write"},
+		{"null checksum with a generation", map[string]any{"expected_checksum_sha256": null}, 400, "invalid_state_write"},
+		{"checksum without a generation", map[string]any{"expected_generation": 0}, 400, "invalid_state_write"},
+		{"uppercase expected checksum", map[string]any{"expected_checksum_sha256": strings.Repeat("AB", 32)}, 400, "invalid_state_write"},
+		{"short expected checksum", map[string]any{"expected_checksum_sha256": "ab"}, 400, "invalid_state_write"},
+		{"empty expected checksum", map[string]any{"expected_checksum_sha256": ""}, 400, "invalid_state_write"},
+		{"expected checksum that is no text", map[string]any{"expected_checksum_sha256": 1}, 400, "invalid_json"},
+		{"expected checksum without a blob", map[string]any{"blob": nil}, 400, "invalid_state_write"},
+		{"null checksum without a blob", map[string]any{"blob": nil, "expected_checksum_sha256": null}, 400, "invalid_state_write"},
+		{"new epoch without a blob", map[string]any{"blob": nil, "expected_checksum_sha256": nil}, 400, "invalid_state_write"},
 		{"new epoch without a recovery package", map[string]any{"recovery_package": nil}, 400, "invalid_state_write"},
 		{"new epoch without one device's delivery", map[string]any{"deliveries": signedJSON(deliveries[0])}, 400, "invalid_state_write"},
 		{"unknown member", map[string]any{"force": true}, 400, "invalid_json"},
@@ -497,7 +545,9 @@ func TestStateWriteRefusesABrokenRequest(t *testing.T) {
 		{"blob of another scope", map[string]any{"blob": blobJSON(6, 2, elsewhere.Envelope(f.device, 2))}, 409, "blob_registry_mismatch"},
 		{"blob that does not advance", map[string]any{"blob": blobJSON(6, 1, f.ledger.Envelope(f.device, 1))}, 409, "stale_generation"},
 		{"an older entry expected", map[string]any{"expected_registry_hash": strings.Repeat("0", 64)}, 409, "registry_conflict"},
-		{"another generation expected", map[string]any{"expected_generation": 0}, 409, "stale_generation"},
+		{"another generation expected", map[string]any{"expected_generation": 2}, 409, "stale_generation"},
+		{"no backup expected", map[string]any{"expected_generation": 0, "expected_checksum_sha256": null}, 409, "stale_generation"},
+		{"another backup expected", map[string]any{"expected_checksum_sha256": strings.Repeat("0", 64)}, 409, "stale_generation"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f.refuse(t, http.MethodPost, "/sync/state", with(good, tc.change), tc.status, tc.key)
@@ -507,7 +557,7 @@ func TestStateWriteRefusesABrokenRequest(t *testing.T) {
 	// A start-over draws a new scope; the stored genesis is none.
 	same := &registrytest.Ledger{Phrase: f.ledger.Phrase, Entries: f.ledger.Entries[:1]}
 	f.refuse(t, http.MethodPost, "/sync/state",
-		startOver(stateChange(same, f.device, 2, same.Entries...), head, 1, ownerPassword), http.StatusBadRequest, "invalid_registry_entry")
+		startOver(stateChange(same, f.device, 2, same.Entries...), head, 1, stored, ownerPassword), http.StatusBadRequest, "invalid_registry_entry")
 
 	requireStored(t, f, f.post(t, good, http.StatusOK), 2)
 }
@@ -588,6 +638,21 @@ func TestAListSentTwiceIsRefused(t *testing.T) {
 	performJSONRequest(t, f.handler, http.MethodPost, "/sync/state", json.RawMessage(valid), f.owner.SessionToken, http.StatusOK)
 }
 
+// A list that failed to decode has been read all the same: the next one is a
+// second list.
+func TestAListAfterABrokenOneIsRefused(t *testing.T) {
+	list := newStateWriteRequest().Entries
+	if err := list.UnmarshalJSON([]byte(`5`)); err == nil || list.tooMany {
+		t.Fatalf("a number as a list: error %v, too many = %t", err, list.tooMany)
+	}
+	if err := list.UnmarshalJSON([]byte(`[{}]`)); err != nil {
+		t.Fatalf("second list: %v", err)
+	}
+	if !list.tooMany || list.objects != nil {
+		t.Fatalf("%d objects built, too many = %t", len(list.objects), list.tooMany)
+	}
+}
+
 func TestArrayIsLonger(t *testing.T) {
 	for value, want := range map[string]bool{
 		`null`:                     false,
@@ -641,7 +706,7 @@ func TestAFullChainSaysSo(t *testing.T) {
 	refuse(f.ledger.AddDevice(f.ledger.Phrase, registrytest.NewDevice()), head, "registry_full")
 
 	f.ledger = registrytest.NewLedger(registrytest.NewPhrase(), f.device)
-	requireStored(t, f, f.post(t, startOver(stateChange(f.ledger, f.device, 1, f.ledger.Entries...), head, 1, ownerPassword), http.StatusOK), 1)
+	requireStored(t, f, f.post(t, startOver(stateChange(f.ledger, f.device, 1, f.ledger.Entries...), head, 1, f.checksum(t), ownerPassword), http.StatusOK), 1)
 }
 
 func TestTwoStateWritesAtOnceStoreOne(t *testing.T) {
@@ -655,7 +720,9 @@ func TestTwoStateWritesAtOnceStoreOne(t *testing.T) {
 		branch.Entries = append([]registry.Signed{}, f.ledger.Entries...)
 		entry := branch.Append(f.device, func(next *registry.EntryBody) { next.Epoch++ })
 		ledgers[i] = &branch
-		bodies[i] = with(stateChange(&branch, f.device, 2, entry), map[string]any{"expected_registry_hash": expected, "expected_generation": 1})
+		bodies[i] = with(stateChange(&branch, f.device, 2, entry), map[string]any{
+			"expected_registry_hash": expected, "expected_generation": 1, "expected_checksum_sha256": f.checksum(t),
+		})
 	}
 
 	responses := make([]*httptest.ResponseRecorder, 2)
@@ -700,7 +767,7 @@ func TestManagedAccountsStoreNoRegistry(t *testing.T) {
 	f := &stateFixture{handler: handler, owner: minted, device: device, ledger: registrytest.NewLedger(registrytest.NewPhrase(), device)}
 	first := stateChange(f.ledger, device, 1, f.ledger.Entries...)
 	f.refuse(t, http.MethodPost, "/sync/state", first, http.StatusForbidden, "managed_account_step_up")
-	f.refuse(t, http.MethodPost, "/sync/state", startOver(first, nil, 0, "any"), http.StatusForbidden, "managed_account_step_up")
+	f.refuse(t, http.MethodPost, "/sync/state", startOver(first, nil, 0, nil, "any"), http.StatusForbidden, "managed_account_step_up")
 
 	// Were one stored, the bridge would not write a protocol 1 package beside it.
 	seedRegistry(t, dbPath, minted.AccountID, []byte("stored"))
@@ -717,10 +784,11 @@ func TestStartOverPasswordsAreMetered(t *testing.T) {
 	head := f.ledger.Newest().HashHex()
 	fresh := registrytest.NewLedger(registrytest.NewPhrase(), f.device)
 	change := stateChange(fresh, f.device, 1, fresh.Entries...)
+	stored := f.checksum(t)
 	for range 2 {
-		f.post(t, startOver(change, head, 1, "guess"), http.StatusUnauthorized)
+		f.post(t, startOver(change, head, 1, stored, "guess"), http.StatusUnauthorized)
 	}
-	assertRateLimited(t, f.post(t, startOver(change, head, 1, ownerPassword), http.StatusTooManyRequests))
+	assertRateLimited(t, f.post(t, startOver(change, head, 1, stored, ownerPassword), http.StatusTooManyRequests))
 
 	entry := f.ledger.AddDevice(f.device, registrytest.NewDevice())
 	f.post(t, map[string]any{"operation": "append", "entries": signedJSON(entry), "expected_registry_hash": head, "expected_generation": 1}, http.StatusOK)
@@ -786,7 +854,7 @@ func TestStateFaultsAreInternal(t *testing.T) {
 	damaged.refuse(t, http.MethodPost, "/sync/state",
 		with(stateChange(damaged.ledger, damaged.device, 1, damaged.ledger.Entries...), atHead), http.StatusInternalServerError, "internal_error")
 	damaged.refuse(t, http.MethodPut, "/sync/blob",
-		with(blobJSON(6, 1, damaged.ledger.Envelope(damaged.device, 1)), map[string]any{"expected_generation": 0}), http.StatusInternalServerError, "internal_error")
+		replacing(blobJSON(6, 1, damaged.ledger.Envelope(damaged.device, 1)), 0, nil), http.StatusInternalServerError, "internal_error")
 
 	broken := newStateFixture(t, serverTestOptions{})
 	dropTable(t, broken.dbPath, "device_registry_entries")
@@ -823,7 +891,11 @@ func TestStateWritesAreLoggedByOperation(t *testing.T) {
 
 	head := f.ledger.Newest().HashHex()
 	entry := f.ledger.ChangePhrase(f.device, registrytest.NewPhrase())
-	change := with(stateChange(f.ledger, f.device, 2, entry), map[string]any{"expected_registry_hash": head, "expected_generation": 1})
+	stored := f.checksum(t)
+	sink.Reset()
+	change := with(stateChange(f.ledger, f.device, 2, entry), map[string]any{
+		"expected_registry_hash": head, "expected_generation": 1, "expected_checksum_sha256": stored,
+	})
 	f.post(t, change, http.StatusUnauthorized)
 	logged(map[string]any{"event": "step_up_failure", "operation": "phrase_change"})
 	f.post(t, with(change, map[string]any{"operation": "secret text"}), http.StatusBadRequest)
@@ -833,7 +905,7 @@ func TestStateWritesAreLoggedByOperation(t *testing.T) {
 	logged(map[string]any{"operation": nil, "error_code": "invalid_state_write"})
 
 	fresh := registrytest.NewLedger(registrytest.NewPhrase(), f.device)
-	f.post(t, startOver(stateChange(fresh, f.device, 1, fresh.Entries...), head, 1, ownerPassword), http.StatusOK)
+	f.post(t, startOver(stateChange(fresh, f.device, 1, fresh.Entries...), head, 1, stored, ownerPassword), http.StatusOK)
 	logged(map[string]any{"operation": "start_over", "result": "success"})
 }
 

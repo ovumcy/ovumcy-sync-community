@@ -156,7 +156,7 @@ TOTP endpoints stay inactive (`503 totp_not_configured`) until `FIELD_ENCRYPTION
 - `POST /sync/devices` (auth) attach · `GET /sync/devices` (auth) list · `DELETE /sync/devices/{device_id}` (auth) remove
 - `GET /sync/recovery-key` · `PUT /sync/recovery-key`
 - `GET /sync/registry` (auth) signed device registry entries from `from_seq` · `GET /sync/registry/delivery` (auth) the epoch key sealed to `device_id` · `GET /sync/recovery-package` (auth) the epoch key sealed to the recovery key. They read sync protocol 2, which `protocol_versions` in `GET /sync/capabilities` lists as `2`
-- `POST /sync/state` (auth) writes sync protocol 2: registry entries, sealed epoch keys and the blob in one transaction or not at all. A changed recovery phrase and `start_over` need the current password (and the TOTP code when enrolled). Once an account has a registry, the protocol 1 writes below answer `409 protocol_2_required`
+- `POST /sync/state` (auth) writes sync protocol 2: registry entries, sealed epoch keys and the blob in one transaction or not at all. A write that brings a blob names the stored one it replaces (`expected_checksum_sha256`). A changed recovery phrase and `start_over` need the current password (and the TOTP code when enrolled). Once an account has a registry, the protocol 1 writes below answer `409 protocol_2_required`
 - `GET /sync/blob` · `PUT /sync/blob`
 - `PUT /sync/rekey` (auth) writes the recovery-key package and the blob in one transaction; `expected_generation` is required (`0` = no blob stored yet), a differing package needs the current password (and the TOTP code when enrolled); advertised as `atomic_rekey` in `GET /sync/capabilities`
 
