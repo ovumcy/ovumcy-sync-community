@@ -138,15 +138,25 @@ func TestAnAccountWithARegistryStoresNoDeviceLabel(t *testing.T) {
 	}
 }
 
-// A refused first entry leaves the names alone.
-func TestARefusedStateWriteKeepsTheDeviceLabels(t *testing.T) {
+// The names and the first entry change together or not at all, whether the
+// clearing itself fails or a step after it.
+func TestAFailedStateWriteKeepsTheDeviceLabels(t *testing.T) {
 	const deviceID = "device-abcd1234"
-	f := newStateFixture(t, serverTestOptions{})
-	attachTestDevice(t, f.handler, f.owner.SessionToken, deviceID, "Pixel 7")
-	f.exec(t, `CREATE TRIGGER fault BEFORE INSERT ON encrypted_blobs BEGIN SELECT RAISE(ABORT, 'injected'); END`)
-	f.post(t, stateChange(f.ledger, f.device, 1, f.ledger.Entries...), http.StatusInternalServerError)
-	if got := listedLabels(t, f.handler, f.owner.SessionToken)[deviceID]; got != "Pixel 7" {
-		t.Fatalf("the device is named %q", got)
+	for _, step := range []string{"UPDATE ON devices", "INSERT ON encrypted_blobs"} {
+		t.Run(step, func(t *testing.T) {
+			f := newStateFixture(t, serverTestOptions{})
+			token := f.owner.SessionToken
+			attachTestDevice(t, f.handler, token, deviceID, "Pixel 7")
+			before := syncState(t, f.handler, token)
+			f.exec(t, `CREATE TRIGGER fault BEFORE `+step+` BEGIN SELECT RAISE(ABORT, 'injected'); END`)
+			f.post(t, stateChange(f.ledger, f.device, 1, f.ledger.Entries...), http.StatusInternalServerError)
+			if got := listedLabels(t, f.handler, token)[deviceID]; got != "Pixel 7" {
+				t.Fatalf("the device is named %q", got)
+			}
+			if after := syncState(t, f.handler, token); after != before {
+				t.Fatal("a failed write changed the backup or the registry")
+			}
+		})
 	}
 }
 
