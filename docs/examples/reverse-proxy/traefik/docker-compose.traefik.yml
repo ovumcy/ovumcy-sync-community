@@ -9,6 +9,9 @@ services:
   traefik:
     image: traefik:v3.8@sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09
     command:
+      # No access log: Traefik writes none unless --accesslog is set, and one
+      # would record the address and time of every call.
+      #
       # Routes come from a file, not Docker discovery: no Docker socket in a
       # container that faces the internet.
       - --providers.file.filename=/etc/traefik/dynamic.yml

@@ -5,6 +5,36 @@ Reference edges for `ovumcy-sync-community`: [Caddy](../../../deploy/caddy/Caddy
 terminates TLS, forwards the real client address, and blocks `/metrics` and `/managed/*` publicly.
 They are baselines; adapt them to your TLS policy.
 
+## Access logs
+
+An access log records the address and time of every call, so it shows when a person used the app.
+The server keeps no such log, and the examples do not add one:
+
+- **nginx** logs every request unless told otherwise; the example sets `access_log off` in both
+  `server` blocks, and `error_log … error` because the stock `notice` level also writes a line with
+  the client address for every upload buffered to disk.
+- **Caddy** writes access logs only for a site with a `log` directive, and the
+  [Caddyfile](../../../deploy/caddy/Caddyfile) has none. Do not add one.
+- **Traefik** keeps `accesslog` at `false` by default, and the example does not set it. Do not add
+  `--accesslog` or an `accessLog` section.
+
+An error log remains. When a call fails at the proxy, for example while the server restarts, nginx
+and Caddy write one entry with the client address and the path; Caddy shows the `Authorization`
+header as `REDACTED`. A path can contain a device id (`/sync/devices/{device_id}`). To leave these
+entries out in Caddy, put this block at the top of the Caddyfile; failed calls are then not logged
+at all:
+
+```
+{
+	log default {
+		exclude http.log.error
+	}
+}
+```
+
+If you switch an access log on to look into a problem, switch it off again afterwards and delete
+what it wrote. How long to keep logs: [logging.md](../../security/logging.md#how-long-logs-live).
+
 ## Revocation, cipher policy and Encrypted Client Hello
 
 - **nginx** staples OCSP (`ssl_stapling on`, `ssl_stapling_verify on`, with a `resolver` and the CA

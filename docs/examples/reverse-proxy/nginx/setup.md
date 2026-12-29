@@ -20,6 +20,10 @@ OCSP stapling reads the CA chain (without the leaf) from `certs/chain.pem`; see
   is a base64 JSON body of about 21.3 MiB. Raise the limit together with `MAX_BLOB_BYTES`.
 - **Timeouts.** 30 s, above the app defaults `HTTP_READ_TIMEOUT=10s` and `HTTP_WRITE_TIMEOUT=15s`.
   If you raise the app values, raise these too.
+- **Logs.** Both `server` blocks set `access_log off` and `error_log … error`. nginx's stock
+  configuration logs every request with its address and time, and at its `notice` level also warns
+  about every upload it buffers to disk, address included. See
+  [the overview](../README.md#access-logs).
 - **`/metrics`** returns `403` at the edge. Scrape it from inside the Docker network.
 - **`/managed/*`** returns `403` at the edge. The managed bridge's one caller reaches the app over
   the private network, never through the public edge.
