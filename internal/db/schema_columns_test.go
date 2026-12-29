@@ -43,6 +43,7 @@ var allowedColumns = map[string][]string{
 	"managed_expected_entries":  {"account_id", "seq", "entry_hash", "named_as_of (instant)"},
 	"replaced_registry_entries": {"account_id", "entry_hash"},
 	"managed_state_permissions": {"account_id", "token_hash", "operation", "recovery_key_id", "valid_until (instant)"},
+	"backup_headers":            {"account_id", "counter", "record"},
 	"password_reset_tokens": {
 		"account_id", "token_hash", "created_at (instant)", "expires_at (instant)", "consumed_at (instant)",
 	},

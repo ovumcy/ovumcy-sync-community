@@ -64,6 +64,9 @@ type EncryptedBlob struct {
 	Ciphertext     []byte    `json:"-"`
 	CiphertextSize int       `json:"ciphertext_size"`
 	UpdatedAt      time.Time `json:"updated_at"`
+	// HeaderRecord goes into the header log with a write under a signed device
+	// registry; it is empty on every other write and on a read.
+	HeaderRecord []byte `json:"-"`
 }
 
 type RecoveryKeyPackage struct {
@@ -102,5 +105,6 @@ type CapabilityDocument struct {
 	// is told 1 alone while it cannot change its phrase or start over.
 	ProtocolVersions []int `json:"protocol_versions"`
 	// Features names optional parts of a listed protocol; never null.
+	// "header_log" reports GET /sync/header-log.
 	Features []string `json:"features"`
 }

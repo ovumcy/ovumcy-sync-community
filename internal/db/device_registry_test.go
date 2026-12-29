@@ -72,9 +72,12 @@ func seedRegistryState(t *testing.T, store *Store, accountID string) {
 		if err := storeEpochDeliveries(ctx, tx, accountID, 1, []models.EpochDelivery{registryDelivery("device-a", 1)}); err != nil {
 			return err
 		}
-		return storeRecoveryPackageV2(ctx, tx, accountID, models.RecoveryPackageV2{
+		if err := storeRecoveryPackageV2(ctx, tx, accountID, models.RecoveryPackageV2{
 			RecoveryKeyID: strings.Repeat("e", 32), Epoch: 1, Body: []byte("package"), SigHex: "sig",
-		})
+		}); err != nil {
+			return err
+		}
+		return insertHeaders(ctx, tx, accountID, 10, 1)
 	}); err != nil {
 		t.Fatalf("seed registry state for %s: %v", accountID, err)
 	}
@@ -113,6 +116,8 @@ func TestMigration0020CreatesTheRegistryTables(t *testing.T) {
 		{"managed_expected_entries", []string{"account_id", "seq", "entry_hash", "named_as_of"}, []string{"account_id"}},
 		{"replaced_registry_entries", []string{"account_id", "entry_hash"}, []string{"account_id", "entry_hash"}},
 		{"managed_state_permissions", []string{"account_id", "token_hash", "operation", "recovery_key_id", "valid_until"}, []string{"account_id"}},
+		// Migration 0022 adds the header log.
+		{"backup_headers", []string{"account_id", "counter", "record"}, []string{"account_id", "counter"}},
 	} {
 		rows, err := store.db.QueryContext(ctx, `SELECT name, pk FROM pragma_table_info(?) ORDER BY cid`, tc.table)
 		if err != nil {
@@ -149,9 +154,9 @@ func TestMigration0020CreatesTheRegistryTables(t *testing.T) {
 	}
 }
 
-// A database at 0019 with an account in it keeps every row through 0020, has no
-// registry afterwards, and takes one.
-func TestMigration0020KeepsAPopulatedPreviousSchema(t *testing.T) {
+// openStoreBefore opens a new database with every migration older than version.
+func openStoreBefore(t *testing.T, version string) *Store {
+	t.Helper()
 	ctx := context.Background()
 	store, err := Open(filepath.Join(t.TempDir(), "previous.db"))
 	if err != nil {
@@ -166,13 +171,21 @@ func TestMigration0020KeepsAPopulatedPreviousSchema(t *testing.T) {
 		t.Fatalf("list migrations: %v", err)
 	}
 	for _, file := range files {
-		if file.Name() >= "0020" {
+		if file.Name() >= version {
 			break
 		}
 		if err := applyMigration(ctx, store.db, file.Name()); err != nil {
 			t.Fatalf("apply %s: %v", file.Name(), err)
 		}
 	}
+	return store
+}
+
+// A database at 0019 with an account in it keeps every row through 0020, has no
+// registry afterwards, and takes one.
+func TestMigration0020KeepsAPopulatedPreviousSchema(t *testing.T) {
+	ctx := context.Background()
+	store := openStoreBefore(t, "0020")
 
 	now := time.Now().UTC().Round(0)
 	account := models.Account{ID: "old", Login: "old@example.com", PasswordHash: "hash", Mode: "self_hosted", CreatedAt: now}

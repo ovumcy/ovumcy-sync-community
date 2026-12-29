@@ -101,7 +101,7 @@ The Android app accepts only `https://` sync addresses. A plain `http://` addres
 - `AUTH_RATE_LIMIT_COUNT=5` requests per window on the credential routes, keyed on the client IP for the public auth surface and on the account for authenticated credential routes (password change, recovery code, TOTP, account deletion, step-up)
 - `AUTH_RATE_LIMIT_WINDOW=15m` (at most `24h`; longer stops startup)
 - `MAX_SESSIONS_PER_ACCOUNT` (unset: the larger of 10 and twice `MAX_DEVICES`) live sessions one account may hold. Each sign-in (password login, TOTP challenge completion, managed-bridge session) that would exceed it revokes the account's expired, then oldest-created sessions beyond it in the same transaction, so that device's next request answers `401` and it signs in again. Startup refuses a value below `MAX_DEVICES`; keep it well above, since at equality one device's re-login signs another out
-- `SYNC_RATE_LIMIT_COUNT=10` requests per window, per account, on the `/sync/devices`, `/sync/recovery-key`, `/sync/registry`, `/sync/registry/delivery`, `/sync/recovery-package`, `/sync/blob` and `/sync/rekey` routes. The authenticated read-only routes — `GET /auth/session`, `GET /sync/capabilities`, `GET /sync/devices` — get 30× this budget per account (300/min at the default), because they answer from state the caller's session already owns and a client calls them on screen focus rather than on a timer. `GET /healthz` and `GET /readyz` are never rate-limited, so a container healthcheck or uptime monitor polling on a fixed interval can never be throttled into reporting an outage
+- `SYNC_RATE_LIMIT_COUNT=10` requests per window, per account, on the `/sync/devices`, `/sync/recovery-key`, `/sync/registry`, `/sync/registry/delivery`, `/sync/recovery-package`, `/sync/header-log`, `/sync/blob` and `/sync/rekey` routes. The authenticated read-only routes — `GET /auth/session`, `GET /sync/capabilities`, `GET /sync/devices` — get 30× this budget per account (300/min at the default), because they answer from state the caller's session already owns and a client calls them on screen focus rather than on a timer. `GET /healthz` and `GET /readyz` are never rate-limited, so a container healthcheck or uptime monitor polling on a fixed interval can never be throttled into reporting an outage
 - `SYNC_RATE_LIMIT_WINDOW=1m` (at most `24h`; longer stops startup)
 - `METRICS_ENABLED=false`
 - `LOG_CLIENT_IP=false` set `true` to add the client address (as the rate limiter resolves it) to each security event log entry; see [docs/security/logging.md](security/logging.md)
@@ -196,6 +196,7 @@ The server operator can see:
 - blob generation, size, checksum, and timestamps;
 - wrapped recovery-key package metadata;
 - the signed device registry once an app stores one: device ids, public keys, removed devices and the order of the changes, with device names encrypted;
+- for an account with that registry, the public headers of its newest 1,024 backups: which device made each one and in what order, without times;
 - whether an account has 2FA enabled, the encrypted TOTP secret blob, and hashes of any in-flight TOTP login challenges (never the secret in plaintext, never raw codes).
 
 The operator cannot read from this server alone:
@@ -345,7 +346,7 @@ from release verification.
 
 ## Account Deletion
 
-`DELETE /account` lets an authenticated owner permanently erase their own account and every row this server holds for it: sessions, devices, the encrypted sync blob, the wrapped recovery-key package, the signed device registry with its sealed keys, any pending password reset token, and any pending TOTP login challenge. The bridge purge and the lapsed sweep erase a managed account the same way, except that one with a stamped revoke keeps a single row: its id and the newest revoke time (`managed_revoke_tombstones`). This exists for Google Play data-deletion compliance and general privacy hygiene.
+`DELETE /account` lets an authenticated owner permanently erase their own account and every row this server holds for it: sessions, devices, the encrypted sync blob, the wrapped recovery-key package, the signed device registry with its sealed keys and backup headers, any pending password reset token, and any pending TOTP login challenge. The bridge purge and the lapsed sweep erase a managed account the same way, except that one with a stamped revoke keeps a single row: its id and the newest revoke time (`managed_revoke_tombstones`). This exists for Google Play data-deletion compliance and general privacy hygiene.
 
 Operational notes:
 
@@ -413,5 +414,5 @@ Operational notes:
 - **A resubscribe within the grace period is always safe.** The managed service sends the reactivation signal, then mints; the reactivation clears the lapse marker, the mint restores `premium_active`, and the device's encrypted snapshot is never touched.
 - **The signal is idempotent.** Replaying `{"active": false}` for an already-lapsed account never pushes the recorded lapse timestamp forward, so a retried or duplicated signal can never extend the retention window past the configured grace period.
 - **The sweep re-checks eligibility at the moment of deletion, not at the moment of listing.** If a resubscribe races a scheduled sweep run, the account and every row it owns survive intact — the delete is scoped inside one transaction that re-verifies the account is still lapsed and still past grace before anything is removed.
-- **This erases the whole account**, the same as `DELETE /account` or the managed-bridge purge: sessions, devices, the encrypted blob, the recovery-key package, the signed device registry with its sealed keys, and the account row itself, in one transaction (a stamped revoke stays as one id + time row, `managed_revoke_tombstones`). The device re-uploads its snapshot on the next sync after resubscribing past the grace period.
+- **This erases the whole account**, the same as `DELETE /account` or the managed-bridge purge: sessions, devices, the encrypted blob, the recovery-key package, the signed device registry with its sealed keys and backup headers, and the account row itself, in one transaction (a stamped revoke stays as one id + time row, `managed_revoke_tombstones`). The device re-uploads its snapshot on the next sync after resubscribing past the grace period.
 - Deploy `ovumcy-sync-community` before the managed service starts calling this endpoint — it is purely additive and safe to have present-but-unused on an older managed deployment.

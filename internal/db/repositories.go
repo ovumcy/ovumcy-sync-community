@@ -656,6 +656,7 @@ var accountChildTables = [...]string{
 	"managed_expected_entries",
 	"replaced_registry_entries",
 	"managed_state_permissions",
+	"backup_headers",
 }
 
 // deleteAccountChildRows deletes accountID's rows from every accountChildTables
@@ -2751,6 +2752,9 @@ func (s *Store) UpsertEncryptedBlobExpecting(
 // expectedChecksumHex names the backup the write replaces. With a registry it
 // is always compared, empty meaning that none is stored; without one an empty
 // value is no condition. Another stored backup is ErrStaleGeneration.
+//
+// With a registry the header log gains blob.HeaderRecord in the same
+// transaction (writeListedBlob).
 func (s *Store) UpsertEncryptedBlobAtRegistry(
 	ctx context.Context,
 	sessionTokenHash string,
@@ -2786,7 +2790,11 @@ func (s *Store) UpsertEncryptedBlobAtRegistry(
 			return models.EncryptedBlob{}, err
 		}
 	}
-	if err := writeEncryptedBlob(ctx, tx, generationCeiling, blob, expectedGeneration); err != nil {
+	writeBlob := writeEncryptedBlob
+	if registryHashHex != "" {
+		writeBlob = writeListedBlob
+	}
+	if err := writeBlob(ctx, tx, generationCeiling, blob, expectedGeneration); err != nil {
 		return models.EncryptedBlob{}, err
 	}
 

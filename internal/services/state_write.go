@@ -351,22 +351,24 @@ func (s *SyncService) judgeStateBlob(write *db.StateWrite, newest registry.Entry
 	if expected != nil && blob.Generation <= *expected && *expected <= db.LegacyRowFloor(ceiling) {
 		return ErrStaleGeneration
 	}
-	if err := verifyListedBlob(newest, blob); err != nil {
+	if err := verifyListedBlob(newest, &blob); err != nil {
 		return err
 	}
 	write.Blob, write.GenerationCeiling = &blob, ceiling
 	return nil
 }
 
-// verifyListedBlob checks a blob's envelope against the newest registry entry.
-func verifyListedBlob(newest registry.Entry, blob models.EncryptedBlob) error {
-	err := registry.VerifyEnvelope(newest, blob.Ciphertext, blob.Generation)
+// verifyListedBlob checks a blob's envelope against the newest registry entry
+// and gives the blob its header record.
+func verifyListedBlob(newest registry.Entry, blob *models.EncryptedBlob) error {
+	record, err := registry.VerifyEnvelope(newest, blob.Ciphertext, blob.Generation)
 	switch {
 	case errors.Is(err, registry.ErrEnvelopeState):
 		return ErrBlobRegistryMismatch
 	case err != nil:
 		return ErrInvalidBlob
 	}
+	blob.HeaderRecord = record
 	return nil
 }
 
@@ -374,7 +376,8 @@ func verifyListedBlob(newest registry.Entry, blob models.EncryptedBlob) error {
 // checked against, empty for an account without a registry, whose blob stays
 // opaque to the server. While the chain lacks the entry ovumcy-managed
 // remembers, it takes no blob: only POST /sync/state can bring the entry back.
-func (s *SyncService) blobRegistryHash(ctx context.Context, blob models.EncryptedBlob) (string, error) {
+// A checked blob leaves with its header record.
+func (s *SyncService) blobRegistryHash(ctx context.Context, blob *models.EncryptedBlob) (string, error) {
 	head, err := s.store.ReadStateHead(ctx, blob.AccountID)
 	if err != nil || head.RegistryHashHex == "" && head.ExpectedEntry == nil {
 		return "", err

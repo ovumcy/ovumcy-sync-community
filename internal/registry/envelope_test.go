@@ -1,6 +1,9 @@
 package registry_test
 
 import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"slices"
 	"testing"
@@ -21,7 +24,7 @@ func TestVerifyEnvelopeHoldsABlobToTheNewestEntry(t *testing.T) {
 	lowered[37] = 1
 	ahead := &registrytest.Ledger{Phrase: ledger.Phrase, Entries: slices.Clone(ledger.Entries)}
 	ahead.AddDevice(device, registrytest.NewDevice())
-	if err := registry.VerifyEnvelope(ahead.Newest(), good, generation); err != nil {
+	if _, err := registry.VerifyEnvelope(ahead.Newest(), good, generation); err != nil {
 		t.Fatalf("registry_seq below the newest entry: %v", err)
 	}
 
@@ -54,10 +57,38 @@ func TestVerifyEnvelopeHoldsABlobToTheNewestEntry(t *testing.T) {
 		{"changed signature", flipped(-1), generation, registry.ErrEnvelope},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := registry.VerifyEnvelope(ledger.Newest(), tc.envelope, tc.generation); !errors.Is(err, tc.want) {
+			record, err := registry.VerifyEnvelope(ledger.Newest(), tc.envelope, tc.generation)
+			if !errors.Is(err, tc.want) {
 				t.Fatalf("got %v, want %v", err, tc.want)
 			}
+			if (len(record) == registry.HeaderRecordBytes) != (tc.want == nil) {
+				t.Fatalf("a record of %d bytes with %v", len(record), err)
+			}
 		})
+	}
+}
+
+// A device that holds the record alone reaches the same head and signature
+// check as one that holds the whole blob.
+func TestAHeaderRecordCarriesWhatTheAuthorSigned(t *testing.T) {
+	device := registrytest.NewDevice()
+	ledger := registrytest.NewLedger(registrytest.NewPhrase(), device)
+	envelope := ledger.Envelope(device, 7)
+	record, err := registry.VerifyEnvelope(ledger.Newest(), envelope, 7)
+	if err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	ciphertext := sha256.Sum256(envelope[110 : len(envelope)-64])
+	if want := slices.Concat(envelope[:110], ciphertext[:], envelope[len(envelope)-64:]); len(record) != 206 || !slices.Equal(record, want) {
+		t.Fatalf("record %x, want %x", record, want)
+	}
+	key, err := hex.DecodeString(ledger.Newest().Devices[0].SigPK)
+	if err != nil {
+		t.Fatalf("device key: %v", err)
+	}
+	head := sha256.Sum256(slices.Concat([]byte("ovumcy/v2/head"), record[:142]))
+	if !ed25519.Verify(key, slices.Concat([]byte("ovumcy/v2/blob-sig"), head[:]), record[142:]) {
+		t.Fatal("the signature does not cover the record")
 	}
 }
 

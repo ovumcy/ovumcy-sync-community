@@ -112,6 +112,7 @@ func TestEveryRouteIsOnItsIntendedLimiter(t *testing.T) {
 		{http.MethodGet, "/sync/registry"},
 		{http.MethodGet, "/sync/registry/delivery"},
 		{http.MethodGet, "/sync/recovery-package"},
+		{http.MethodGet, "/sync/header-log"},
 	}
 	for _, route := range sync {
 		for range 3 {

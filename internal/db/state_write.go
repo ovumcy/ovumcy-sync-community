@@ -176,7 +176,7 @@ func (s *Store) WriteState(ctx context.Context, write StateWrite, guard StateGua
 		}
 	}
 	if write.Blob != nil {
-		if err := writeEncryptedBlob(ctx, tx, write.GenerationCeiling, *write.Blob, &generation); err != nil {
+		if err := writeListedBlob(ctx, tx, write.GenerationCeiling, *write.Blob, &generation); err != nil {
 			return err
 		}
 	}

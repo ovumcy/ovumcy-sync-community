@@ -223,7 +223,8 @@ func TestVectorEnvelopesMeetThePublicCheck(t *testing.T) {
 	check := func(v vector) error {
 		envelope := v.bytes(t, "envelopeHex")
 		// The server compares the counter with the generation the client declares.
-		return VerifyEnvelope(newest, envelope, int64(binary.BigEndian.Uint64(envelope[counterOffset:])))
+		_, err := VerifyEnvelope(newest, envelope, int64(binary.BigEndian.Uint64(envelope[counterOffset:])))
+		return err
 	}
 	good, refused, passed := 0, 0, 0
 	for _, v := range vectors {

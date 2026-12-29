@@ -26,6 +26,7 @@ func rekeyBlob(generation int64, ciphertext string) models.EncryptedBlob {
 	blob.CiphertextSize = len(ciphertext)
 	checksum := sha256.Sum256(blob.Ciphertext)
 	blob.ChecksumSHA256 = hex.EncodeToString(checksum[:])
+	blob.HeaderRecord = headerRecordOf(ciphertext)
 	return blob
 }
 
