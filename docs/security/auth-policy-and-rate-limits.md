@@ -42,7 +42,7 @@ authenticated account id; **login** is the lowercased, trimmed login from the re
 | `POST /auth/login` | none | auth, IP, and a second auth bucket on login; a login that issues a session refunds both | 5/15min each; both must pass | 4 KiB |
 | `POST /auth/opaque/register` | none; 403 when registration is closed | auth, IP, and the login's bucket of `POST /auth/login`, given back when the record is stored | 5/15min each; both must pass | 4 KiB |
 | `POST /auth/opaque/start` | none | the two buckets of `POST /auth/login`, for a login without an account too; a sign-in with a valid proof gives both back, one that stops at a TOTP challenge gives back only the IP's. Past the login's budget it answers only a device attached to the account | as `POST /auth/login` | 4 KiB |
-| `POST /auth/login` with `Ovumcy-Proof` | a password proof in the header | the IP bucket of `POST /auth/login`, only for a proof that does not open: the start has charged the others | 5/15min | 4 KiB; header 512 bytes |
+| `POST /auth/login` with `Ovumcy-Proof` | a password proof in the header | auth, IP, in a bucket of its own (`proof:<ip>`) that is charged before the proof is opened and given back when it opens; the start has charged the buckets of `POST /auth/login` | 5/15min | 4 KiB; header 512 bytes |
 | `POST /auth/forgot-password` | none | auth, IP | 5/15min | 4 KiB |
 | `POST /auth/reset-password` | reset token in body | auth, IP | 5/15min | 4 KiB |
 | `POST /auth/totp/challenge` | challenge id in body; 503 if no `FIELD_ENCRYPTION_KEY` | auth, IP | 5/15min | 4 KiB |
