@@ -324,7 +324,8 @@ func (s *Store) UpgradeAccountPasswordHash(
 // of it back, so the token stays usable for a retry and the old recovery code
 // stays valid — the new one is never committed without being handed out.
 // Returns the account id, or ErrNotFound when the token is unknown, consumed,
-// expired, or its account no longer exists.
+// expired, or its account no longer exists; ErrKeySetGone when passwordHash is a
+// registration record without its key set.
 func (s *Store) ResetAccountCredentials(
 	ctx context.Context,
 	tokenHash string,
@@ -382,6 +383,9 @@ func (s *Store) resetAccountCredentials(
 			return "", ErrNotFound
 		}
 		return "", fmt.Errorf("consume password reset token: %w", err)
+	}
+	if err := requireStoredKeySet(ctx, tx, passwordHash); err != nil {
+		return "", err
 	}
 
 	updateSQL := `UPDATE accounts

@@ -30,7 +30,10 @@ const proofHeader = "Ovumcy-Proof"
 const maxProofHeaderBytes = 512
 
 type opaqueRegisterRequest struct {
-	Login               string `json:"login"`
+	Login string `json:"login"`
+	// ResetToken takes the place of Login: the record is for the reset of its
+	// account.
+	ResetToken          string `json:"reset_token"`
 	RegistrationRequest string `json:"registration_request"`
 }
 
@@ -65,15 +68,12 @@ func opaqueStartAnswer(start opaque.ProofStart) opaqueStartResponse {
 	}
 }
 
-// handleOpaqueRegister answers a request for the record of a new account. The
-// answer tests one guess at the password of the name, so it counts in the
-// name's sign-in budget, taken or not, until the record is stored. It never
-// says whether the name is taken.
+// handleOpaqueRegister answers a request for the record of a new account, or for
+// the new record of a reset. The answer tests one guess at the password of the
+// name, so it counts in the name's sign-in budget, taken or not and with a reset
+// token too, until the record is stored. It never says whether the name is
+// taken. A server that is closed to new accounts still resets.
 func (s *Server) handleOpaqueRegister(writer http.ResponseWriter, request *http.Request) {
-	if s.registrationOff {
-		writeError(writer, http.StatusForbidden, "registration_disabled")
-		return
-	}
 	if !s.allowAuthRequest(writer, request) {
 		return
 	}
@@ -81,13 +81,41 @@ func (s *Server) handleOpaqueRegister(writer http.ResponseWriter, request *http.
 	if !decodeJSON(writer, request, &payload, 4<<10) {
 		return
 	}
-	nameSlot, ok := s.reserveLoginIdentifier(payload.Login)
+	name := payload.Login
+	begin := func() (opaque.RecordStart, error) {
+		return s.auth.StartRegistration(payload.Login, payload.RegistrationRequest)
+	}
+	switch {
+	case payload.ResetToken == "" && s.registrationOff:
+		writeError(writer, http.StatusForbidden, "registration_disabled")
+		return
+	case payload.ResetToken != "" && payload.Login != "":
+		writeError(writer, http.StatusBadRequest, "invalid_registration_input")
+		return
+	case payload.ResetToken != "":
+		account, err := s.auth.ResetTokenAccount(request.Context(), payload.ResetToken)
+		if errors.Is(err, services.ErrInvalidResetToken) {
+			writeError(writer, http.StatusUnauthorized, "invalid_reset_token")
+			return
+		}
+		if err != nil {
+			internalError(writer, err)
+			return
+		}
+		noteAuditAccount(writer, account.ID)
+		noteAuditOperation(writer, string(opaque.Reset))
+		name = account.Login
+		begin = func() (opaque.RecordStart, error) {
+			return s.auth.StartResetRecord(account, payload.ResetToken, payload.RegistrationRequest)
+		}
+	}
+	nameSlot, ok := s.reserveLoginIdentifier(name)
 	if !ok {
 		noteAuditLimiter(writer, s.authLimiter)
 		writeRateLimited(s.authLimiter, writer, nameSlot)
 		return
 	}
-	start, err := s.auth.StartRegistration(payload.Login, payload.RegistrationRequest)
+	start, err := begin()
 	switch {
 	case errors.Is(err, services.ErrInvalidRegistrationInput), errors.Is(err, services.ErrProofMalformed):
 		writeError(writer, http.StatusBadRequest, "invalid_registration_input")

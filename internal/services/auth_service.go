@@ -804,29 +804,62 @@ func (s *AuthService) ResetPasswordWithTOTP(
 		return PasswordResetResult{}, ErrWeakNewPassword
 	}
 
-	// Read-only precheck: a token that is already unknown, consumed or
-	// expired costs no bcrypt. The input is the bearer token alone, never a
-	// login, so the early answer reveals nothing about which logins exist;
-	// the claim in the reset write still decides. Its account picks the
-	// branch: every TOTP enable or disable deletes the account's reset tokens
-	// in its own transaction, so a branch taken on a TOTP state that has since
-	// changed meets a dead token at the claim.
-	tokenHash := security.HashToken(resetToken)
-	accountID, err := s.store.ResetTokenAccountID(ctx, tokenHash, s.now().UTC())
+	account, err := s.ResetTokenAccount(ctx, resetToken)
+	if err != nil {
+		return PasswordResetResult{}, err
+	}
+	return s.resetPassword(ctx, resetToken, account, totpCode, func() (string, error) {
+		return security.HashPassword(newPassword)
+	})
+}
+
+// ResetPasswordWithRecord is ResetPasswordWithTOTP with a registration record
+// in the place of the new password, made from the answer of StartResetRecord to
+// the same reset token. A held reset holds the record. The record is checked
+// before the code, so that a bad one spends neither the code nor the token.
+func (s *AuthService) ResetPasswordWithRecord(ctx context.Context, resetToken, ticket, record, totpCode string) (PasswordResetResult, error) {
+	account, err := s.ResetTokenAccount(ctx, resetToken)
+	if err != nil {
+		return PasswordResetResult{}, err
+	}
+	credential, err := s.opaque.FinishRecord(opaque.Reset, account.Login, resetToken, ticket, record)
+	if err != nil {
+		return PasswordResetResult{}, err
+	}
+	return s.resetPassword(ctx, resetToken, account, totpCode, func() (string, error) { return credential, nil })
+}
+
+// ResetTokenAccount is the account of a reset token that is neither unknown,
+// consumed nor expired: a read-only check, so that a dead token costs no bcrypt.
+// The input is the bearer token alone, never a login, so the answer reveals
+// nothing about which logins exist; the claim in the reset write still decides.
+func (s *AuthService) ResetTokenAccount(ctx context.Context, resetToken string) (models.Account, error) {
+	accountID, err := s.store.ResetTokenAccountID(ctx, security.HashToken(resetToken), s.now().UTC())
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
-			return PasswordResetResult{}, ErrInvalidResetToken
+			return models.Account{}, ErrInvalidResetToken
 		}
-		return PasswordResetResult{}, err
+		return models.Account{}, err
 	}
 	account, err := s.store.FindAccountByID(ctx, accountID)
-	if err != nil {
-		if errors.Is(err, db.ErrNotFound) {
-			return PasswordResetResult{}, ErrInvalidResetToken // codecov:ignore -- the token row cascades with its account, so this needs an erase between two reads.
-		}
-		return PasswordResetResult{}, err
+	if errors.Is(err, db.ErrNotFound) {
+		return models.Account{}, ErrInvalidResetToken // codecov:ignore -- the token row cascades with its account, so this needs an erase between two reads.
 	}
+	return account, err
+}
 
+// resetPassword is the part of a reset that both credentials share. The TOTP
+// state of account picks the branch: every TOTP enable or disable deletes the
+// account's reset tokens in its own transaction, so a branch taken on a state
+// that has since changed meets a dead token at the claim.
+func (s *AuthService) resetPassword(
+	ctx context.Context,
+	resetToken string,
+	account models.Account,
+	totpCode string,
+	newCredential func() (string, error),
+) (PasswordResetResult, error) {
+	tokenHash := security.HashToken(resetToken)
 	holdForDelay := account.TOTPEnabled && strings.TrimSpace(totpCode) == ""
 	if account.TOTPEnabled && !holdForDelay {
 		if s.totpChallenges == nil {
@@ -840,9 +873,9 @@ func (s *AuthService) ResetPasswordWithTOTP(
 	}
 
 	// Hashed before the transaction so no write lock is held across bcrypt.
-	newPasswordHash, err := security.HashPassword(newPassword)
+	newPasswordHash, err := newCredential()
 	if err != nil {
-		return PasswordResetResult{}, err // codecov:ignore -- newPassword already passed ValidatePassword above, and HashPassword cannot fail on validated input (see its own codecov:ignore on the bcrypt error).
+		return PasswordResetResult{}, err // codecov:ignore -- the new password already passed ValidatePassword, and HashPassword cannot fail on validated input (see its own codecov:ignore on the bcrypt error); a record is made before.
 	}
 
 	plainRecovery, recoveryHash, err := security.NewRecoveryCode()

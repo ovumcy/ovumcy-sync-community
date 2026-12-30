@@ -269,6 +269,12 @@ paths:
         as before. It counts in the failed-attempt budget of the login, taken or
         not, and gives the attempt back once the record is stored.
 
+        For a password reset send the `reset_token` from
+        `POST /auth/forgot-password` in place of `login`; the second request is
+        then `POST /auth/reset-password` with the same token. It counts in the
+        budget of the token's account in the same way, and a server that is
+        closed to new accounts answers it too.
+
         The server's implementation is the project's own and has had no
         independent review.
       security: []
@@ -282,10 +288,16 @@ paths:
                 login:
                   type: string
                   maxLength: 254
+                reset_token:
+                  type: string
+                  description: In place of `login`, for the new record of a password reset.
                 registration_request:
                   type: string
                   description: 33 bytes in standard base64 with padding.
-              required: [login, registration_request]
+              required: [registration_request]
+              oneOf:
+                - required: [login]
+                - required: [reset_token]
               additionalProperties: false
       responses:
         "200":
@@ -306,7 +318,7 @@ paths:
                     description: Opaque text, to be sent back unchanged.
                 required: [registration_response, ksf_profile, ticket]
         "400":
-          description: Invalid login or message (`invalid_registration_input`), or `invalid_json`.
+          description: Invalid login or message, or a `login` beside a `reset_token` (`invalid_registration_input`), or `invalid_json`.
           content:
             application/json:
               schema:
@@ -314,8 +326,17 @@ paths:
               examples:
                 invalidInput:
                   value: { error: invalid_registration_input }
+        "401":
+          description: Reset token unknown, expired, or already consumed.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                invalidResetToken:
+                  value: { error: invalid_reset_token }
         "403":
-          description: Registration is closed on this server.
+          description: Registration is closed on this server. Never answered to a request with a `reset_token`.
           content:
             application/json:
               schema:
@@ -347,7 +368,9 @@ paths:
 
         A login without an account, one that signs in with its password and one
         with a record are answered alike. A client learns from `ke2` whether the
-        password was right.
+        password was right. Once a held password reset is due, the answer is for
+        its new password; the sign-in then applies the reset, and a proof begun
+        before that time answers 409 `proof_expired`.
 
         Every request counts as a failed login in the budgets of
         `POST /auth/login`; a sign-in with a valid proof gives the attempt back.
@@ -369,7 +392,8 @@ paths:
         `cancel-reset` is limited for each session alone.
 
         An account without a registration record sends `current_password` as
-        before and gets 409 `password_reset_required` here. A session that is
+        before and gets 409 `password_reset_required` here; a password reset
+        with a record gives it one. A session that is
         not valid answers 401 and is never taken for a request without one.
       security:
         - {}
@@ -729,6 +753,12 @@ paths:
         cleared, and every session is revoked. A credential change in the
         meantime voids it, and any signed-in session can cancel it
         (`DELETE /account/pending-reset`).
+
+        With OPAQUE the body carries `ticket` and `registration_record` in place
+        of `new_password`, made from the answer of `POST /auth/opaque/register`
+        to the same reset token. The server never sees such a password, so its
+        rules are the client's to check. A held reset holds the record. An
+        account that had a password before signs in with the record from then on.
       security: []
       requestBody:
         required: true
@@ -744,7 +774,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/PasswordResetResult"
         "400":
-          description: New password fails the strength check (the reset token is not consumed and stays usable), or the body is not acceptable JSON (`invalid_json`, see `InvalidJSON`).
+          description: New password fails the strength check (the reset token is not consumed and stays usable), a record that is malformed or beside a password (`invalid_registration_input`, neither the token nor the TOTP code is used), or the body is not acceptable JSON (`invalid_json`, see `InvalidJSON`).
           content:
             application/json:
               schema:
@@ -752,6 +782,8 @@ paths:
               examples:
                 invalidJSON:
                   value: { error: invalid_json }
+                invalidRecord:
+                  value: { error: invalid_registration_input }
                 weak:
                   value: { error: weak_new_password }
         "401":
@@ -767,6 +799,15 @@ paths:
                   value: { error: totp_invalid_code }
                 totpReplayed:
                   value: { error: totp_replayed }
+        "409":
+          description: The `ticket` is older than two minutes, from another server process, or for another reset token. Ask for a new one; the reset token stays usable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                proofExpired:
+                  value: { error: proof_expired }
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
         "429":
@@ -3313,7 +3354,16 @@ components:
         code:
           type: string
           description: A current TOTP code, optional. A TOTP-enrolled account that sends one resets at once and keeps TOTP; without it the reset is held (see the route).
-      required: [reset_token, new_password]
+        ticket:
+          type: string
+          description: From `POST /auth/opaque/register` with the same reset token, unchanged.
+        registration_record:
+          type: string
+          description: 129 bytes in standard base64 with padding, in place of `new_password`.
+      required: [reset_token]
+      oneOf:
+        - required: [new_password]
+        - required: [ticket, registration_record]
       additionalProperties: false
 
     AccountDeleteRequest:

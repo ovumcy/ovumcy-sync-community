@@ -127,10 +127,11 @@ func (s *Store) UseOpaqueTicket(ctx context.Context, ticketID []byte, expiresAt 
 // more), so nobody could sign in with it.
 var ErrKeySetGone = errors.New("opaque_key_set_gone")
 
-// requireStoredKeySet guards the writes that can store a registration record (a
-// new account, a password change), in their transaction: its key set is still
-// stored. Keys can be replaced
-// while a server runs. Any other credential needs no key set.
+// requireStoredKeySet guards every write that takes a new registration record (a
+// new account, a password change, a reset, a held reset), in its transaction: the
+// record's key set is still stored. Keys can be replaced while a server runs. Any
+// other credential needs no key set. A held record whose key set has gone since
+// is applied all the same (ApplyDuePendingPasswordReset).
 func requireStoredKeySet(ctx context.Context, tx *sql.Tx, credential string) error {
 	keyID, isRecord := opaque.StoredKeyID(credential)
 	if !isRecord {

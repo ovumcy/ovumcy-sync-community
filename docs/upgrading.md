@@ -243,7 +243,8 @@ Take a backup of the database before `migrate`, as for every upgrade. Migration 
 tables, `opaque_server_keys` and `opaque_used_tickets`, and changes no existing row. They belong to a
 sign-in with OPAQUE (RFC 9807), in which the server never sees the password. An account registered
 that way has a registration record in the place of its bcrypt hash. Every other account goes on
-signing in with its password. No released app uses the new sign-in yet.
+signing in with its password, until a password reset with the recovery code gives it a record. No
+released app uses the new sign-in yet.
 
 **An older server cannot sign in an account with a record.** It does not know the record and answers
 as for a wrong password. An account that has one needs a password reset with the recovery code after
