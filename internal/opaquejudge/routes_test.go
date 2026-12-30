@@ -34,6 +34,7 @@ const (
 	owner         = "owner@example.com"
 	ownerPassword = "a long pass phrase of the owner"
 	bcryptOwner   = "older@example.com"
+	serverName    = "sync.example.org"
 )
 
 type routes struct {
@@ -51,6 +52,7 @@ type routeOptions struct {
 	withoutTOTP      bool
 	registrationOff  bool
 	allowedOrigin    string
+	allowedHosts     []string
 	additionalKeySet bool
 }
 
@@ -92,7 +94,7 @@ func newRoutes(t *testing.T, options routeOptions) *routes {
 		services.NewManagedBridgeService(store, auth), totp, api.ServerOptions{
 			AuthRateLimitCount: max(options.limit, 1), AuthRateLimitWindow: time.Hour, MaxBlobBytes: 1 << 20,
 			SyncRateLimitCount: 100, SyncRateLimitWindow: time.Hour,
-			RegistrationDisabled: options.registrationOff, AllowedOrigins: []string{options.allowedOrigin},
+			RegistrationDisabled: options.registrationOff, AllowedOrigins: []string{options.allowedOrigin}, AllowedHosts: options.allowedHosts,
 			Logger: slog.New(slog.NewTextHandler(logged, nil)),
 		})
 	return &routes{t: t, handler: handler, store: store, raw: raw, auth: auth, server: server, logged: logged}
@@ -187,7 +189,13 @@ type begun struct {
 
 func ke1Of(t *testing.T, password string) (*judge.Client, string) {
 	t.Helper()
-	client := newClient(t, "ovumcy/v2/opaque-context/sync/1/sign-in")
+	return ke1For(t, serverName, password)
+}
+
+// ke1For is ke1Of for an app that connected to name.
+func ke1For(t *testing.T, name, password string) (*judge.Client, string) {
+	t.Helper()
+	client := newClient(t, "ovumcy/v2/opaque-context/sync/1/sign-in/"+name)
 	ke1, err := client.GenerateKE1([]byte(password))
 	must(t, err)
 	return client, b64(ke1.Serialize())
@@ -196,7 +204,12 @@ func ke1Of(t *testing.T, password string) (*judge.Client, string) {
 func (r *routes) start(login, password, device string) (begun, *httptest.ResponseRecorder) {
 	r.t.Helper()
 	client, ke1 := ke1Of(r.t, password)
-	payload := map[string]string{"login": login, "purpose": "sign-in", "ke1": ke1}
+	return r.startWith(client, ke1, serverName, login, device)
+}
+
+func (r *routes) startWith(client *judge.Client, ke1, name, login, device string) (begun, *httptest.ResponseRecorder) {
+	r.t.Helper()
+	payload := map[string]string{"login": login, "purpose": "sign-in", "ke1": ke1, "server_name": name}
 	if device != "" {
 		payload["device_id"] = device
 	}
@@ -295,7 +308,7 @@ func TestEveryStartCountsUntilItsProofIsGood(t *testing.T) {
 	from := func(login string) *httptest.ResponseRecorder {
 		address++
 		_, ke1 := ke1Of(t, "a guess")
-		body := encode(t, map[string]string{"login": login, "purpose": "sign-in", "ke1": ke1})
+		body := encode(t, map[string]string{"login": login, "purpose": "sign-in", "ke1": ke1, "server_name": serverName})
 		return r.send("/auth/opaque/start", body, func(request *http.Request) {
 			request.RemoteAddr = fmt.Sprintf("198.51.100.%d:1", address)
 		})
@@ -463,7 +476,7 @@ func TestOnlyTheFirstRequestOfAProofGivesTheAttemptBack(t *testing.T) {
 	wants(t, r.send("/auth/login", append(slices.Clone(body), ' '), proofOf(proof)), http.StatusUnauthorized, "invalid_credentials")
 	wants(t, r.send("/auth/login", body, proofOf(proof)), http.StatusConflict, "proof_used")
 	_, ke1 := ke1Of(t, ownerPassword)
-	start := encode(t, map[string]string{"login": owner, "purpose": "sign-in", "ke1": ke1})
+	start := encode(t, map[string]string{"login": owner, "purpose": "sign-in", "ke1": ke1, "server_name": serverName})
 	for i, status := range []int{http.StatusOK, http.StatusTooManyRequests} {
 		answer := r.send("/auth/opaque/start", start, func(request *http.Request) {
 			request.RemoteAddr = fmt.Sprintf("198.51.100.%d:1", i)
@@ -482,10 +495,10 @@ func TestAStartWithoutASessionIsASignInOnly(t *testing.T) {
 		"change-password", "recovery-code", "totp-enroll", "totp-disable", "delete-account", "cancel-reset",
 		"recovery-key", "remove-device", "state-write", "rekey", "state-permission", "register", "reset", "",
 	} {
-		wants(t, r.post("/auth/opaque/start", map[string]string{"login": owner, "purpose": purpose, "ke1": ke1}), http.StatusBadRequest, "invalid_proof")
+		wants(t, r.post("/auth/opaque/start", map[string]string{"login": owner, "purpose": purpose, "ke1": ke1, "server_name": serverName}), http.StatusBadRequest, "invalid_proof")
 	}
 
-	good := encode(t, map[string]string{"login": owner, "purpose": "sign-in", "ke1": ke1})
+	good := encode(t, map[string]string{"login": owner, "purpose": "sign-in", "ke1": ke1, "server_name": serverName})
 	for _, value := range []string{"", "Bearer", "Bearer ", "Bearer made-up", "Basic b3duZXI6eA=="} {
 		answer := r.send("/auth/opaque/start", good, func(request *http.Request) { request.Header["Authorization"] = []string{value} })
 		wants(t, answer, http.StatusUnauthorized, "unauthorized")
@@ -494,6 +507,50 @@ func TestAStartWithoutASessionIsASignInOnly(t *testing.T) {
 	answer := r.send("/auth/opaque/start", good, func(request *http.Request) { request.Header.Set("Authorization", "Bearer "+session) })
 	wants(t, answer, http.StatusBadRequest, "invalid_proof")
 	wants(t, r.send("/auth/opaque/start", good, nil), http.StatusOK, "")
+}
+
+// With ALLOWED_HOSTS set, a sign-in begins only under a name in it. An address
+// and localhost, which the Host check lets pass, are no exception.
+func TestASignInIsForOneNameOfTheServer(t *testing.T) {
+	r := newRoutes(t, routeOptions{limit: 7, allowedHosts: []string{"example.com", "Sync.Example.org.", "other.example:8443", "192.168.1.5", "2001:db8:0::5", "[::ffff:192.168.1.5]:8080"}})
+	r.registered(owner)
+	body := encode(t, map[string]string{"login": owner})
+	for _, name := range []string{"sync.example.org", "other.example", "192.168.1.5", "[2001:db8::5]", "[::ffff:c0a8:105]"} {
+		client, ke1 := ke1For(t, name, ownerPassword)
+		begun, answer := r.startWith(client, ke1, name, owner, "")
+		wants(t, answer, http.StatusOK, "")
+		proof, err := begun.proof(t, body)
+		must(t, err)
+		wants(t, r.send("/auth/login", body, proofOf(proof)), http.StatusOK, "")
+	}
+
+	// The server computes with the name it was sent, and with no other.
+	client, ke1 := ke1For(t, "other.example", ownerPassword)
+	begun, answer := r.startWith(client, ke1, serverName, owner, "")
+	wants(t, answer, http.StatusOK, "")
+	if _, err := begun.proof(t, body); err == nil {
+		t.Fatal("the answer for one name is good under another")
+	}
+
+	for _, name := range []string{"www.sync.example.org", "example.org", "192.168.1.6", "127.0.0.1", "localhost", "[::1]"} {
+		_, ke1 := ke1For(t, name, ownerPassword)
+		request := encode(t, map[string]string{"login": owner, "purpose": "sign-in", "ke1": ke1, "server_name": name})
+		answer := r.send("/auth/opaque/start", request, func(request *http.Request) { request.RemoteAddr = "198.51.100.7:1" })
+		wants(t, answer, http.StatusForbidden, "server_name_not_allowed")
+	}
+	// None of them counted for the name.
+	for i, status := range []int{200, 200, 200, 200, 200, 200, 429} {
+		_, ke1 := ke1Of(t, "x")
+		request := encode(t, map[string]string{"login": owner, "purpose": "sign-in", "ke1": ke1, "server_name": serverName})
+		answer := r.send("/auth/opaque/start", request, func(request *http.Request) { request.RemoteAddr = fmt.Sprintf("203.0.113.%d:1", i) })
+		wants(t, answer, status, "")
+	}
+
+	// Without the list any name goes.
+	r = newRoutes(t, routeOptions{limit: 7})
+	client, ke1 = ke1For(t, "any.example", ownerPassword)
+	_, answer = r.startWith(client, ke1, "any.example", owner, "")
+	wants(t, answer, http.StatusOK, "")
 }
 
 func TestAProofIsOfTheAccountAsItIsNow(t *testing.T) {
@@ -510,10 +567,7 @@ func TestAProofIsOfTheAccountAsItIsNow(t *testing.T) {
 	// Another credential since the start.
 	body = encode(t, map[string]string{"login": owner})
 	proof := r.proven(owner, body)
-	change := func() {
-		r.exec(`UPDATE accounts SET password_hash = (SELECT password_hash FROM accounts WHERE login = 'other@example.com') WHERE login = ?`, owner)
-	}
-	change()
+	r.exec(`UPDATE accounts SET password_hash = (SELECT password_hash FROM accounts WHERE login = 'other@example.com') WHERE login = ?`, owner)
 	wants(t, r.send("/auth/login", body, proofOf(proof)), http.StatusConflict, "proof_expired")
 
 	// Another one between the check of the proof and the session.
@@ -537,10 +591,13 @@ func TestMalformedRequestsOfTheSignIn(t *testing.T) {
 	r.registered(owner)
 	_, ke1 := ke1Of(t, ownerPassword)
 	for name, payload := range map[string]map[string]string{
-		"no name":         {"login": " ", "purpose": "sign-in", "ke1": ke1},
-		"another purpose": {"login": owner, "purpose": "change-password", "ke1": ke1},
-		"no ke1":          {"login": owner, "purpose": "sign-in"},
-		"ke1 with a tail": {"login": owner, "purpose": "sign-in", "ke1": ke1 + "AAAA"},
+		"no name":           {"login": " ", "purpose": "sign-in", "ke1": ke1, "server_name": serverName},
+		"another purpose":   {"login": owner, "purpose": "change-password", "ke1": ke1, "server_name": serverName},
+		"no ke1":            {"login": owner, "purpose": "sign-in", "server_name": serverName},
+		"ke1 with a tail":   {"login": owner, "purpose": "sign-in", "ke1": ke1 + "AAAA", "server_name": serverName},
+		"no server name":    {"login": owner, "purpose": "sign-in", "ke1": ke1},
+		"a port":            {"login": owner, "purpose": "sign-in", "ke1": ke1, "server_name": serverName + ":8443"},
+		"upper-case letter": {"login": owner, "purpose": "sign-in", "ke1": ke1, "server_name": "Sync.example.org"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			wants(t, r.post("/auth/opaque/start", payload), http.StatusBadRequest, "invalid_proof")
@@ -673,7 +730,7 @@ func TestASpentNameStillAnswersItsOwnDevice(t *testing.T) {
 	r.exec(`INSERT INTO devices (account_id, device_id, device_label, created_at, last_seen_at) VALUES (?, 'phone', 'Phone', '2026-12-30T00:00:00Z', '2026-12-30T00:00:00Z')`, accountID)
 	from := func(address, login, device string) (begun, *httptest.ResponseRecorder) {
 		client, ke1 := ke1Of(t, ownerPassword)
-		body := encode(t, map[string]string{"login": login, "purpose": "sign-in", "ke1": ke1, "device_id": device})
+		body := encode(t, map[string]string{"login": login, "purpose": "sign-in", "ke1": ke1, "server_name": serverName, "device_id": device})
 		answer := r.send("/auth/opaque/start", body, func(request *http.Request) { request.RemoteAddr = address + ":1" })
 		if answer.Code != http.StatusOK {
 			return begun{}, answer
@@ -735,7 +792,7 @@ func TestABrokenDatabaseIsAnErrorOfTheServer(t *testing.T) {
 		r.exec(`PRAGMA foreign_keys = OFF`)
 		r.exec(`DROP TABLE devices`)
 		_, ke1 := ke1Of(t, "x")
-		body := encode(t, map[string]string{"login": owner, "purpose": "sign-in", "ke1": ke1, "device_id": "phone"})
+		body := encode(t, map[string]string{"login": owner, "purpose": "sign-in", "ke1": ke1, "server_name": serverName, "device_id": "phone"})
 		wants(t, r.send("/auth/opaque/start", body, func(request *http.Request) { request.RemoteAddr = "198.51.100.1:1" }), http.StatusInternalServerError, "internal_error")
 	})
 	t.Run("accounts", func(t *testing.T) {

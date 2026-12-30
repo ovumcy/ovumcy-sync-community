@@ -103,13 +103,18 @@ func TestParseAllowedHostEntryAcceptsAnOptionalCanonicalPort(t *testing.T) {
 		"Sync.Example.com":      "sync.example.com",
 		"sync.example.com:8443": "sync.example.com:8443",
 		" sync.example.com. ":   "sync.example.com",
+		"192.168.1.5:8080":      "192.168.1.5:8080",
+		"2001:DB8::5":           "[2001:db8::5]",
+		" [2001:db8:0::5] ":     "[2001:db8::5]",
+		"[2001:db8::5]:8080":    "[2001:db8::5]:8080",
 	}
 	for in, want := range good {
 		if got, err := ParseAllowedHostEntry(in); err != nil || got != want {
 			t.Errorf("ParseAllowedHostEntry(%q) = %q, %v, want %q", in, got, err, want)
 		}
 	}
-	for _, in := range []string{"sync.example.com:", "sync.example.com:0", "sync.example.com:08443", "sync.example.com:65536", "sync.example.com:+443", "sync.example.com:80:80", ":8443", "sync.example.com:http", "sync.example.com:443", "sync.example.com:80"} {
+	for _, in := range []string{"sync.example.com:", "sync.example.com:0", "sync.example.com:08443", "sync.example.com:65536", "sync.example.com:+443", "sync.example.com:80:80", ":8443", "sync.example.com:http", "sync.example.com:443", "sync.example.com:80",
+		"[::1", "[]", "[::1]8080", "[::1]:", "[::1]:443", "[::1]:8080:1", "[192.168.1.5]", "[sync.example.com]", "fe80::1%eth0", "http://[::1]"} {
 		if got, err := ParseAllowedHostEntry(in); err == nil {
 			t.Errorf("ParseAllowedHostEntry(%q) = %q, want a refusal", in, got)
 		}

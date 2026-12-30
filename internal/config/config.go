@@ -1167,13 +1167,21 @@ func ParseAllowedHost(value string) (string, error) {
 // ParseAllowedHostEntry parses one ALLOWED_HOSTS entry: a bare host name
 // (any port is accepted for it) or `name:port` (only that port is accepted).
 // The returned key is the normalized name, with ":port" appended when the
-// entry carries one; a port is 1-65535 without padding or a sign. It is the
-// parser shared by config validation and the API host check.
+// entry carries one; a port is 1-65535 without padding or a sign. An IPv6
+// address stands in brackets in the key, and has to in the entry when a port
+// follows. It is the parser shared by config validation and the API host check.
 func ParseAllowedHostEntry(value string) (string, error) {
-	name, port, hasPort := strings.Cut(strings.Trim(value, " \t\r\n"), ":")
-	parsed, err := ParseAllowedHost(name)
+	entry := strings.Trim(value, " \t\r\n")
+	parsed, rest, err := cutIPv6Host(entry)
+	port, hasPort := strings.CutPrefix(rest, ":")
 	if err != nil {
-		return "", err
+		var name string
+		name, port, hasPort = strings.Cut(entry, ":")
+		if parsed, err = ParseAllowedHost(name); err != nil {
+			return "", err
+		}
+	} else if rest != "" && !hasPort {
+		return "", fmt.Errorf("only a port may follow an IPv6 address")
 	}
 	if !hasPort {
 		return parsed, nil
@@ -1187,6 +1195,20 @@ func ParseAllowedHostEntry(value string) (string, error) {
 		return "", fmt.Errorf("a default port (80, 443) is never sent in Host; list the bare name")
 	}
 	return parsed + ":" + port, nil
+}
+
+// cutIPv6Host splits an entry that begins with an IPv6 address into the address
+// in brackets and what follows it.
+func cutIPv6Host(entry string) (host, rest string, err error) {
+	address := entry
+	if inner, ok := strings.CutPrefix(entry, "["); ok {
+		address, rest, _ = strings.Cut(inner, "]")
+	}
+	ip, err := netip.ParseAddr(address)
+	if err != nil || !ip.Is6() || ip.Zone() != "" {
+		return "", "", fmt.Errorf("must be an IPv6 address")
+	}
+	return "[" + ip.String() + "]", rest, nil
 }
 
 // CanonicalPort reports a decimal port 1-65535 written without a sign or

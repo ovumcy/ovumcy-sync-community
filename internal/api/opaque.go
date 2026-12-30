@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -40,10 +41,11 @@ type opaqueRegisterResponse struct {
 }
 
 type opaqueStartRequest struct {
-	Login    string `json:"login"`
-	Purpose  string `json:"purpose"`
-	KE1      string `json:"ke1"`
-	DeviceID string `json:"device_id,omitempty"`
+	Login      string `json:"login"`
+	Purpose    string `json:"purpose"`
+	KE1        string `json:"ke1"`
+	ServerName string `json:"server_name"`
+	DeviceID   string `json:"device_id,omitempty"`
 }
 
 type opaqueStartResponse struct {
@@ -89,6 +91,33 @@ func (s *Server) handleOpaqueRegister(writer http.ResponseWriter, request *http.
 	})
 }
 
+// parseServerNames gives the names in ALLOWED_HOSTS, without their ports, or nil
+// for an empty list.
+func parseServerNames(values []string) map[opaque.ServerName]struct{} {
+	if len(values) == 0 {
+		return nil
+	}
+	names := make(map[opaque.ServerName]struct{}, len(values))
+	for key := range parseAllowedHosts(values) {
+		host := key
+		if name, _, err := net.SplitHostPort(key); err == nil {
+			host = name
+		}
+		if name, err := opaque.CanonicalServerName(host); err == nil {
+			names[name] = struct{}{}
+		}
+	}
+	return names
+}
+
+// answersAs reports whether the server signs in under name. Unlike the Host
+// check it lets no address and no localhost pass that is not listed: an app says
+// here which server it believes to talk to. Without a list any name passes.
+func (s *Server) answersAs(name opaque.ServerName) bool {
+	_, listed := s.serverNames[name]
+	return listed || s.serverNames == nil
+}
+
 // handleOpaqueStart answers the first message of a sign-in. It spends the
 // budgets of POST /auth/login: the client address, then the name, or past the
 // name's budget the device that is named and the account's device budget.
@@ -108,15 +137,20 @@ func (s *Server) handleOpaqueStart(writer http.ResponseWriter, request *http.Req
 	if !decodeJSON(writer, request, &payload, 4<<10) {
 		return
 	}
-	if payload.Purpose != string(opaque.SignIn) || security.NormalizeLogin(payload.Login) == "" {
+	serverName, err := opaque.ParseServerName(payload.ServerName)
+	if err != nil || payload.Purpose != string(opaque.SignIn) || security.NormalizeLogin(payload.Login) == "" {
 		writeError(writer, http.StatusBadRequest, "invalid_proof")
+		return
+	}
+	if !s.answersAs(serverName) {
+		writeError(writer, http.StatusForbidden, "server_name_not_allowed")
 		return
 	}
 	budget, ok := s.reserveLogin(writer, payload.Login, payload.DeviceID)
 	if !ok {
 		return
 	}
-	start, refundDevice, err := s.auth.StartSignIn(request.Context(), payload.Login, payload.KE1, budget.deviceID)
+	start, refundDevice, err := s.auth.StartSignIn(request.Context(), serverName, payload.Login, payload.KE1, budget.deviceID)
 	switch {
 	case errors.Is(err, services.ErrStartDeviceRefused):
 		// The answer a request without a device gets.

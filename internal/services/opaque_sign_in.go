@@ -98,7 +98,10 @@ func bridgeOnly(account models.Account) bool {
 // budget; otherwise ErrStartDeviceRefused, before anything is evaluated: an
 // answer to an invented device id would be one more guess at the password. The
 // refund is never nil and gives the device budget back.
-func (s *AuthService) StartSignIn(ctx context.Context, login string, ke1 string, requiredDeviceID string) (opaque.ProofStart, func(), error) {
+//
+// serverName is the name the app connected to; whether it is one of this
+// server's is the caller's check.
+func (s *AuthService) StartSignIn(ctx context.Context, serverName opaque.ServerName, login string, ke1 string, requiredDeviceID string) (opaque.ProofStart, func(), error) {
 	refund := func() {}
 	account, err := s.signInAccount(ctx, login)
 	if err != nil {
@@ -121,7 +124,7 @@ func (s *AuthService) StartSignIn(ctx context.Context, login string, ke1 string,
 			}
 		}
 	}
-	start, err := s.opaque.StartProof(opaque.SignIn, security.NormalizeLogin(login), opaqueAccount(account), ke1, "")
+	start, err := s.opaque.StartProof(opaque.SignIn, serverName, security.NormalizeLogin(login), opaqueAccount(account), ke1, "")
 	return start, refund, err
 }
 

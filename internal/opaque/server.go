@@ -157,10 +157,14 @@ type ProofStart struct {
 // usable record and one whose key set is gone are answered alike, from the
 // record for unknown names. For a password change, and only then, the request
 // for the new record comes with it. An account of another name is refused: the
-// answer would test a password under the key of name.
-func (s *Server) StartProof(purpose Purpose, name string, account Account, ke1, registrationRequest string) (ProofStart, error) {
+// answer would test a password under the key of name. The proof is good only for
+// an app that connected to serverName.
+func (s *Server) StartProof(purpose Purpose, serverName ServerName, name string, account Account, ke1, registrationRequest string) (ProofStart, error) {
 	if !slices.Contains(proofPurposes[s.kind], purpose) {
 		return ProofStart{}, ErrPurpose
+	}
+	if _, err := ParseServerName(string(serverName)); err != nil {
+		return ProofStart{}, err
 	}
 	if account.ID != "" && account.Name != name {
 		return ProofStart{}, ErrAccount
@@ -173,7 +177,7 @@ func (s *Server) StartProof(purpose Purpose, name string, account Account, ke1, 
 		return ProofStart{}, err
 	}
 	record, known := s.usableRecord(account)
-	names := transcriptNames{context: []byte(s.contextLabel(purpose))}
+	names := transcriptNames{context: []byte(s.contextLabel(purpose, serverName))}
 	ke2, state, err := s.keys[record.keyID].answerSignIn(names, credentialIdentifier(name), record.record, message, s.random())
 	if err != nil {
 		return ProofStart{}, err
@@ -392,8 +396,8 @@ func (s *Server) expiry() time.Time { return s.now().Add(ticketLifetime) }
 
 func (s *Server) label(what string) string { return "ovumcy/v2/opaque-" + what + "/" + string(s.kind) }
 
-func (s *Server) contextLabel(purpose Purpose) string {
-	return s.label("context") + "/" + profile1Text + "/" + string(purpose)
+func (s *Server) contextLabel(purpose Purpose, serverName ServerName) string {
+	return s.label("context") + "/" + profile1Text + "/" + string(purpose) + "/" + string(serverName)
 }
 
 func (s *Server) ticketLabel(purpose Purpose) string {
