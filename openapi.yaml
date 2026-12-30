@@ -2440,8 +2440,8 @@ paths:
         `start_over` (`409 start_over_required`).
 
         An `append` with `package_replacement` stores a new recovery package
-        and nothing else: `entries` is empty, `deliveries` is empty or absent,
-        and there is no `blob`. A listed device signs it, over the newest
+        and nothing else: `entries` and `deliveries` are empty or absent, and
+        there is no `blob`. A listed device signs it, over the newest
         entry, the package it replaces and the new package. It needs no
         password, code or permission. When another package is stored, or none,
         the answer is `409 recovery_package_conflict`; so is the answer to the
@@ -3590,7 +3590,7 @@ components:
         entries:
           type: array
           maxItems: 512
-          description: The new registry entries, oldest first; for `start_over` a whole chain from its first entry. A registry holds 512 entries at most. Empty with `package_replacement`, and only then.
+          description: The new registry entries, oldest first; for `start_over` a whole chain from its first entry. A registry holds 512 entries at most. Required, except with `package_replacement`, where it is empty or absent.
           items:
             $ref: "#/components/schemas/SignedObject"
         deliveries:
@@ -3635,7 +3635,7 @@ components:
         permission:
           type: string
           description: Managed accounts only, in place of `current_password` and `code`. The token from `POST /managed/accounts/{account_id}/state-permission`.
-      required: [operation, entries, expected_generation]
+      required: [operation, expected_generation]
       additionalProperties: false
 
     PackageReplacement:
