@@ -202,7 +202,8 @@ func runServe(cfg config.Config) error {
 	if err := checkFieldKeyStrength(readyCtx, store, cfg); err != nil {
 		return err
 	}
-	if err := openSignInKeys(readyCtx, store, cfg); err != nil {
+	signIn, err := openSignInKeys(readyCtx, store, cfg)
+	if err != nil {
 		return err
 	}
 	warnReservedNamespaceAccounts(readyCtx, store)
@@ -214,6 +215,7 @@ func runServe(cfg config.Config) error {
 	}
 
 	authService := newAuthService(store, cfg) // codecov:ignore -- process wiring reached only by a full serve; newAuthService itself is covered by TestNewAuthServiceAppliesTheConfiguredSessionCap.
+	authService.AttachOpaque(signIn)          // codecov:ignore -- process wiring reached only by a full serve, as above.
 	syncService := services.NewSyncService(store, services.SyncOptions{
 		MaxDevices:   cfg.MaxDevices,
 		MaxBlobBytes: cfg.MaxBlobBytes,

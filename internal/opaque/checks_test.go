@@ -202,6 +202,21 @@ func TestStartProofRefusesMalformedRequests(t *testing.T) {
 	}
 }
 
+func TestStartProofRefusesAnAccountOfAnotherName(t *testing.T) {
+	f := newSignInFixture(t, "sign-in")
+	ke1 := b64(unhex(t, f.vector.Ke1Hex))
+	for _, name := range []string{"bella", "", f.name + " "} {
+		start, err := f.server.StartProof(SignIn, name, f.account, ke1, "")
+		wantError(t, "account of another name", err, ErrAccount)
+		if start != (ProofStart{}) {
+			t.Error("an answer came with the error")
+		}
+	}
+	if _, err := f.server.StartProof(SignIn, "bella", Account{}, ke1, ""); err != nil {
+		t.Errorf("a name without an account: %v", err)
+	}
+}
+
 func TestOnlyTheRightKE3OpensAProof(t *testing.T) {
 	f := newSignInFixture(t, "sign-in")
 	ticket := f.start(t).Ticket
@@ -209,7 +224,7 @@ func TestOnlyTheRightKE3OpensAProof(t *testing.T) {
 	for i := range ke3 {
 		changed := slices.Clone(ke3)
 		changed[i] ^= 0x80
-		opened, err := f.server.OpenProof(SignIn, ticket+"."+b64(changed)+"."+b64(confirm))
+		opened, err := f.open(SignIn, ticket+"."+b64(changed)+"."+b64(confirm))
 		wantError(t, "a changed KE3", err, ErrProof)
 		if opened != nil {
 			t.Fatal("a proof came with the error")
@@ -225,7 +240,7 @@ func TestOnlyTheRightKE3OpensAProof(t *testing.T) {
 		"empty":              "",
 		"short ticket":       ticket[4:] + "." + b64(ke3) + "." + b64(confirm),
 	} {
-		_, err := f.server.OpenProof(SignIn, text)
+		_, err := f.open(SignIn, text)
 		wantError(t, name, err, ErrMessage)
 	}
 }
@@ -234,15 +249,15 @@ func TestATicketOpensForItsPurposeOnly(t *testing.T) {
 	f := newSignInFixture(t, "sign-in")
 	proof := f.proof(t, f.start(t).Ticket)
 	for _, purpose := range proofPurposes[KindSync] {
-		_, err := f.server.OpenProof(purpose, proof)
+		_, err := f.open(purpose, proof)
 		if purpose == SignIn {
 			wantError(t, string(purpose), err, nil)
 			continue
 		}
 		wantError(t, string(purpose), err, ErrTicket)
 	}
-	for _, purpose := range []Purpose{Register, CancelReset, ""} {
-		_, err := f.server.OpenProof(purpose, proof)
+	for _, purpose := range []Purpose{Register, StatePermission, ""} {
+		_, err := f.open(purpose, proof)
 		wantError(t, string(purpose), err, ErrPurpose)
 	}
 }
@@ -250,10 +265,10 @@ func TestATicketOpensForItsPurposeOnly(t *testing.T) {
 func TestATicketOpensInItsProcessOnlyAndUnchanged(t *testing.T) {
 	f, restarted := newSignInFixture(t, "sign-in"), newSignInFixture(t, "sign-in")
 	ticket := f.start(t).Ticket
-	_, err := restarted.server.OpenProof(SignIn, f.proof(t, ticket))
+	_, err := restarted.open(SignIn, f.proof(t, ticket))
 	wantError(t, "after a restart", err, ErrTicket)
 	changed := strings.Replace(ticket, ticket[:4], "AAAA", 1)
-	_, err = f.server.OpenProof(SignIn, f.proof(t, changed))
+	_, err = f.open(SignIn, f.proof(t, changed))
 	wantError(t, "a changed ticket", err, ErrTicket)
 }
 
@@ -261,17 +276,17 @@ func TestAProofExpires(t *testing.T) {
 	f := newSignInFixture(t, "sign-in")
 	proof := f.proof(t, f.start(t).Ticket)
 	f.clock = f.clock.Add(ticketLifetime - time.Second)
-	if _, err := f.server.OpenProof(SignIn, proof); err != nil {
+	if _, err := f.open(SignIn, proof); err != nil {
 		t.Errorf("a second before the end: %v", err)
 	}
 	f.clock = f.clock.Add(time.Second)
-	_, err := f.server.OpenProof(SignIn, proof)
+	_, err := f.open(SignIn, proof)
 	wantError(t, "at the end", err, ErrTicket)
 }
 
 func TestAProofIsForOneActionOnly(t *testing.T) {
 	f := newSignInFixture(t, "remove-device")
-	opened, err := f.server.OpenProof(RemoveDevice, f.proof(t, f.start(t).Ticket))
+	opened, err := f.open(RemoveDevice, f.proof(t, f.start(t).Ticket))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +310,7 @@ func TestAProofIsForOneActionOnly(t *testing.T) {
 
 func TestAProofIsForOneAccountAndItsPresentCredential(t *testing.T) {
 	f := newSignInFixture(t, "sign-in")
-	opened, err := f.server.OpenProof(SignIn, f.proof(t, f.start(t).Ticket))
+	opened, err := f.open(SignIn, f.proof(t, f.start(t).Ticket))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,6 +337,65 @@ func TestAProofIsForOneAccountAndItsPresentCredential(t *testing.T) {
 	}
 	_, err = proof.NewStored(b64(madeUpRecord(t, 9)))
 	wantError(t, "a new record outside a password change", err, ErrPurpose)
+	if id, err := proof.Allows(SignIn); err != nil || id != f.account.ID {
+		t.Errorf("the proof allows a sign-in of %q, %v", id, err)
+	}
+	for name, c := range map[string]struct {
+		proof   *Proof
+		purpose Purpose
+	}{
+		"another purpose": {proof, DeleteAccount},
+		"no purpose":      {proof, ""},
+		"an empty proof":  {&Proof{}, SignIn},
+		"no proof":        {nil, SignIn},
+	} {
+		id, err := c.proof.Allows(c.purpose)
+		wantError(t, name, err, ErrPurpose)
+		if id != "" {
+			t.Errorf("%s: an account came with the error", name)
+		}
+	}
+	_, err = new(Proof).NewStored(b64(madeUpRecord(t, 9)))
+	wantError(t, "a new record with an empty proof", err, ErrPurpose)
+}
+
+// Only a right KE3 marks a ticket, and there is no proof without the mark.
+func TestAProofOpensOnlyWithItsTicketMarked(t *testing.T) {
+	f := newSignInFixture(t, "sign-in")
+	ticket := f.start(t).Ticket
+	var marked []byte
+	marks := 0
+	failure := errors.New("not marked")
+	mark := func(err error) func([]byte, time.Time) error {
+		return func(id []byte, expires time.Time) error {
+			marked = id
+			marks++
+			if !expires.Equal(f.clock.Add(2 * time.Minute)) {
+				t.Errorf("the ticket expires at %v", expires)
+			}
+			return err
+		}
+	}
+	wrong := ticket + "." + b64(make([]byte, hashBytes)) + "." + b64(unhex(t, f.vector.ConfirmHex))
+	_, err := f.server.OpenProof(SignIn, wrong, mark(nil))
+	wantError(t, "a wrong KE3", err, ErrProof)
+	_, err = f.server.OpenProof(DeleteAccount, f.proof(t, ticket), mark(nil))
+	wantError(t, "another purpose", err, ErrTicket)
+	if marks != 0 {
+		t.Fatalf("%d marks without a right KE3", marks)
+	}
+
+	opened, err := f.server.OpenProof(SignIn, f.proof(t, ticket), mark(failure))
+	wantError(t, "a mark that fails", err, failure)
+	if opened != nil {
+		t.Error("a proof came with the error")
+	}
+	if opened, err = f.server.OpenProof(SignIn, f.proof(t, ticket), mark(nil)); err != nil || opened == nil {
+		t.Fatalf("a mark that succeeds: %v", err)
+	}
+	if marks != 2 || len(marked) != ticketIDBytes {
+		t.Errorf("%d marks, the last with an id of %d bytes", marks, len(marked))
+	}
 }
 
 func TestNewRecordsAreChecked(t *testing.T) {
@@ -453,12 +527,14 @@ func TestUnusableAccountsAnswerLikeUnknownNames(t *testing.T) {
 			t.Errorf("%s: usable", name)
 		}
 		change.account = account
+		change.account.Name = change.name
 		changed := change.start(t)
 		if len(changed.KE2) != len(wantChange.KE2) || len(changed.Ticket) != len(wantChange.Ticket) ||
 			changed.RegistrationResponse != wantChange.RegistrationResponse || len(changed.RegistrationMAC) != len(wantChange.RegistrationMAC) {
 			t.Errorf("%s: the start of a password change tells it from an account with a record", name)
 		}
 		f.account = account
+		f.account.Name = f.name
 		start := f.start(t)
 		if start.KE2 != b64(unhex(t, f.vector.Ke2Hex)) {
 			t.Errorf("%s: not answered from the record for unknown names", name)

@@ -98,7 +98,8 @@ func FuzzOpaqueOpenProof(f *testing.F) {
 	f.Add("")
 	f.Fuzz(func(t *testing.T, text string) {
 		// Nobody here knows the KE3 of a ticket, so nothing may open.
-		if opened, err := server.OpenProof(SignIn, text); err == nil || opened != nil {
+		opened, err := server.OpenProof(SignIn, text, func([]byte, time.Time) error { return nil })
+		if err == nil || opened != nil {
 			t.Fatalf("opened %q", text)
 		}
 	})

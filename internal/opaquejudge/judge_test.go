@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	judge "github.com/bytemare/opaque"
 
@@ -26,6 +27,9 @@ func random(size int) []byte {
 	_, _ = rand.Read(out)
 	return out
 }
+
+// unused marks a ticket that nobody has used.
+func unused([]byte, time.Time) error { return nil }
 
 func b64(raw []byte) string { return base64.StdEncoding.EncodeToString(raw) }
 
@@ -115,7 +119,7 @@ func TestAnotherClientSignsInHere(t *testing.T) {
 		must(t, err)
 		stored, err := before.FinishRecord(opaque.Register, name, "", answer.Ticket, newRecord(t, client, answer.RegistrationResponse))
 		must(t, err)
-		account := opaque.Account{ID: "account-" + name, Stored: stored}
+		account := opaque.Account{ID: "account-" + name, Name: name, Stored: stored}
 
 		// signIn returns the other client's verdict on KE2 and, if good, the proof.
 		signIn := func(purpose opaque.Purpose, account opaque.Account, password []byte, registration string) (opaque.ProofStart, string, []byte, error) {
@@ -133,7 +137,7 @@ func TestAnotherClientSignsInHere(t *testing.T) {
 			return start, start.Ticket + "." + b64(ke3.Serialize()) + "." + confirmation(sessionKey, string(purpose), target, body), sessionKey, nil
 		}
 		prove := func(purpose opaque.Purpose, proof string) *opaque.Proof {
-			opened, err := server.OpenProof(purpose, proof)
+			opened, err := server.OpenProof(purpose, proof, unused)
 			must(t, err)
 			confirmed, err := opened.Confirm(target, body)
 			must(t, err)
@@ -178,7 +182,7 @@ func TestAnotherClientSignsInHere(t *testing.T) {
 		_, late, _, err := signIn(opaque.SignIn, old, password, "")
 		must(t, err)
 		account.Stored = stored
-		opened, err := server.OpenProof(opaque.SignIn, late)
+		opened, err := server.OpenProof(opaque.SignIn, late, unused)
 		must(t, err)
 		confirmed, err := opened.Confirm(target, body)
 		must(t, err)

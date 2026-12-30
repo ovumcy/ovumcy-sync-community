@@ -9,6 +9,7 @@ import (
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/db"
 	"github.com/ovumcy/ovumcy-sync-community/internal/models"
+	"github.com/ovumcy/ovumcy-sync-community/internal/opaque"
 	"github.com/ovumcy/ovumcy-sync-community/internal/security"
 )
 
@@ -67,6 +68,7 @@ type AuthService struct {
 	hashPassword   func(string) (string, error)
 	rehashPassword func(string) (string, error)
 	totpChallenges TOTPChallengeIssuer
+	opaque         *opaque.Server
 	// sessionIssueGate charges one issued session to the account's budget
 	// (nil = unmetered) and reports whether it fit; refund gives the slot back
 	// when no session was written after all.
@@ -239,6 +241,18 @@ func (s *AuthService) Register(ctx context.Context, login string, password strin
 		return AuthResult{}, ErrInvalidRegistrationInput
 	}
 
+	return s.createAccount(ctx, normalizedLogin, func() (string, error) {
+		passwordHash, err := s.hashPassword(password)
+		if errors.Is(err, security.ErrWeakPassword) {
+			return "", ErrInvalidRegistrationInput
+		}
+		return passwordHash, err
+	})
+}
+
+// createAccount registers normalizedLogin with the credential that
+// makeCredential returns and issues the first session.
+func (s *AuthService) createAccount(ctx context.Context, normalizedLogin string, makeCredential func() (string, error)) (AuthResult, error) {
 	// A full cap refuses before bcrypt, so a spent server spends no hash per
 	// request. The refusal does not depend on the login, so it reveals
 	// nothing; the capped INSERT below stays the authority against a race.
@@ -252,12 +266,9 @@ func (s *AuthService) Register(ctx context.Context, login string, password strin
 		}
 	}
 
-	passwordHash, err := s.hashPassword(password)
+	credential, err := makeCredential()
 	if err != nil {
-		if errors.Is(err, security.ErrWeakPassword) {
-			return AuthResult{}, ErrInvalidRegistrationInput
-		}
-		return AuthResult{}, err // codecov:ignore -- HashPassword fails only with ErrWeakPassword on input it validated (see its own codecov:ignore on the bcrypt error).
+		return AuthResult{}, err
 	}
 
 	recoveryCode, recoveryCodeHash, err := security.NewRecoveryCode()
@@ -278,7 +289,7 @@ func (s *AuthService) Register(ctx context.Context, login string, password strin
 	err = s.store.CreateAccountWithSessionCapped(ctx, models.Account{
 		ID:               accountID,
 		Login:            normalizedLogin,
-		PasswordHash:     passwordHash,
+		PasswordHash:     credential,
 		RecoveryCodeHash: recoveryCodeHash,
 		Mode:             "self_hosted",
 		PremiumActive:    false,
@@ -337,7 +348,7 @@ func (s *AuthService) login(ctx context.Context, login string, password string, 
 		return AuthResult{}, err
 	}
 
-	if account.Mode == "managed" || security.IsReservedManagedLogin(account.Login) {
+	if bridgeOnly(account) {
 		// Managed-bridge accounts (login "managed:<id>", see
 		// managed_bridge_service.go) store the non-bcrypt "managed_service_only"
 		// sentinel as PasswordHash — they never authenticate via password, only
@@ -433,6 +444,20 @@ func (s *AuthService) login(ctx context.Context, login string, password string, 
 		}
 	}
 
+	result, err := s.signInVerified(ctx, account, verifiedHash)
+	if errors.Is(err, errLoginStateMoved) || (err == nil && result.TOTPChallenge == nil) {
+		// A session was issued, or the state moved under a verified password and
+		// LoginFromDevice verifies once more (charging again): only failures and
+		// challenges keep the device-path charge.
+		refundDevicePath()
+	}
+	return result, err
+}
+
+// signInVerified ends a sign-in whose password was verified against
+// verifiedCredential: with a session, or with a challenge when the account has
+// TOTP enabled. errLoginStateMoved when the credential or TOTP changed since.
+func (s *AuthService) signInVerified(ctx context.Context, account models.Account, verifiedCredential string) (AuthResult, error) {
 	if account.TOTPEnabled {
 		if s.totpChallenges == nil {
 			// Fail closed. The account opted into TOTP 2FA, but this server has
@@ -444,12 +469,8 @@ func (s *AuthService) login(ctx context.Context, login string, password string, 
 			// ResetPasswordWithTOTP), or the operator restores the key.
 			return AuthResult{}, ErrTOTPNotConfigured
 		}
-		challengeID, expiresAt, issueErr := s.totpChallenges.IssueChallengeForVerifiedPassword(ctx, account.ID, verifiedHash)
+		challengeID, expiresAt, issueErr := s.totpChallenges.IssueChallengeForVerifiedPassword(ctx, account.ID, verifiedCredential)
 		if issueErr != nil {
-			if errors.Is(issueErr, errLoginStateMoved) {
-				// Not a guess: LoginFromDevice verifies once more and charges again.
-				refundDevicePath()
-			}
 			return AuthResult{}, issueErr
 		}
 		return AuthResult{
@@ -461,14 +482,7 @@ func (s *AuthService) login(ctx context.Context, login string, password string, 
 		}, nil
 	}
 
-	result, err := s.createSessionForVerifiedPassword(ctx, account.ID, verifiedHash)
-	if err == nil || errors.Is(err, errLoginStateMoved) {
-		// A session was issued, or the state moved under a verified password and
-		// LoginFromDevice verifies once more (charging again): only failures keep
-		// the device-path charge.
-		refundDevicePath()
-	}
-	return result, err
+	return s.createSessionForVerifiedPassword(ctx, account.ID, verifiedCredential)
 }
 
 // sessionIdle reports whether session has gone unused for the idle bound at

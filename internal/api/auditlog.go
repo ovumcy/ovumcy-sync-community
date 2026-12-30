@@ -59,6 +59,8 @@ var auditTOTPCodeRoutes = map[string]bool{
 var auditRouteEvents = map[string]string{
 	"POST /auth/register":                                 "register",
 	"POST /auth/login":                                    "login",
+	"POST /auth/opaque/register":                          "register_start",
+	"POST /auth/opaque/start":                             "sign_in_start",
 	"POST /auth/totp/challenge":                           "totp_challenge",
 	"POST /auth/totp/enroll":                              "totp_enroll_start",
 	"POST /auth/totp/verify":                              "totp_enable",

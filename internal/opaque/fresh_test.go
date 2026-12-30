@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The other tests take the random values of the published vectors, so here the
@@ -49,11 +50,15 @@ func TestATicketAlwaysOpensWithItsOwnID(t *testing.T) {
 	f := newSignInFixture(t, "sign-in")
 	open := func(proof string) []byte {
 		t.Helper()
-		opened, err := f.server.OpenProof(SignIn, proof)
+		var marked []byte
+		_, err := f.server.OpenProof(SignIn, proof, func(id []byte, _ time.Time) error {
+			marked = id
+			return nil
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return opened.TicketID
+		return marked
 	}
 	first, second := f.proof(t, f.start(t).Ticket), f.proof(t, f.start(t).Ticket)
 	id := open(first)

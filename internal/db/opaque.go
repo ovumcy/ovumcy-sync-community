@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/models"
+	"github.com/ovumcy/ovumcy-sync-community/internal/opaque"
 )
 
 // ErrTicketUsed: the ticket of a password proof was used before.
@@ -102,11 +103,11 @@ func usedTicketTime(expiresAt time.Time) int64 {
 	return expiresAt.UTC().Truncate(time.Hour).Add(2 * time.Hour).Unix()
 }
 
-// useOpaqueTicket marks a ticket as used through execer: the transaction of the
-// action it proves, or the store itself when that action was refused.
-// ErrTicketUsed when it is marked already.
-func useOpaqueTicket(ctx context.Context, execer accountExecer, ticketID []byte, expiresAt time.Time) error {
-	result, err := execer.ExecContext(ctx,
+// UseOpaqueTicket marks a ticket as used, in a write of its own that is stored
+// before the action begins. ErrTicketUsed when it is marked already: of two
+// requests with one ticket exactly one goes on.
+func (s *Store) UseOpaqueTicket(ctx context.Context, ticketID []byte, expiresAt time.Time) error {
+	result, err := s.db.ExecContext(ctx,
 		`INSERT INTO opaque_used_tickets (ticket_id, expires_unix) VALUES (?, ?) ON CONFLICT(ticket_id) DO NOTHING`,
 		ticketID, usedTicketTime(expiresAt))
 	if err != nil {
@@ -122,9 +123,26 @@ func useOpaqueTicket(ctx context.Context, execer accountExecer, ticketID []byte,
 	return nil
 }
 
-// UseOpaqueTicket marks a ticket as used by itself, outside any action.
-func (s *Store) UseOpaqueTicket(ctx context.Context, ticketID []byte, expiresAt time.Time) error {
-	return useOpaqueTicket(ctx, s.db, ticketID, expiresAt)
+// ErrKeySetGone: a registration record names a key set that is not stored (any
+// more), so nobody could sign in with it.
+var ErrKeySetGone = errors.New("opaque_key_set_gone")
+
+// requireStoredKeySet guards every write of a credential, in its transaction:
+// the key set of a registration record is still stored. Keys can be replaced
+// while a server runs. Any other credential needs no key set.
+func requireStoredKeySet(ctx context.Context, tx *sql.Tx, credential string) error {
+	keyID, isRecord := opaque.StoredKeyID(credential)
+	if !isRecord {
+		return nil
+	}
+	var stored bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM opaque_server_keys WHERE key_id = ?)`, keyID).Scan(&stored); err != nil {
+		return fmt.Errorf("look for the key set of a record: %w", err)
+	}
+	if !stored {
+		return ErrKeySetGone
+	}
+	return nil
 }
 
 // DeleteExpiredOpaqueTickets deletes up to limit used tickets whose time has

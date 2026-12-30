@@ -148,6 +148,7 @@ TOTP endpoints stay inactive (`503 totp_not_configured`) until `FIELD_ENCRYPTION
 
 - `GET /healthz` liveness · `GET /readyz` readiness · `GET /metrics` optional Prometheus endpoint
 - `POST /auth/register` · `POST /auth/login`
+- `POST /auth/opaque/register` · `POST /auth/opaque/start` first request of a registration and of a sign-in with OPAQUE (RFC 9807), in which the server never sees the password. The implementation is the project's own and has had no independent review
 - `POST /auth/change-password` (auth) · `POST /auth/forgot-password` · `POST /auth/reset-password` · `POST /auth/recovery-code/regenerate` (auth)
 - `POST /auth/totp/enroll` (auth) · `POST /auth/totp/verify` (auth) · `POST /auth/totp/disable` (auth) · `POST /auth/totp/challenge`
 - `GET /auth/session` (auth) returns `account_id` / `login` / `totp_enabled` · `DELETE /auth/session`

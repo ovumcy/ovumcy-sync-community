@@ -3,7 +3,7 @@ package db
 import (
 	"bytes"
 	"context"
-	"database/sql"
+	"encoding/base64"
 	"errors"
 	"slices"
 	"strings"
@@ -129,35 +129,59 @@ func TestATicketWorksOnce(t *testing.T) {
 	}
 }
 
-// The mark goes and comes with the action, and stands by itself when the action
-// was rolled back.
-func TestATicketIsMarkedInTheTransactionOfItsAction(t *testing.T) {
+func TestOfManyMarksOfOneTicketOneSucceeds(t *testing.T) {
+	store, _ := newFileBackedTestStore(t)
+	expires := time.Now().Add(2 * time.Minute)
+	results := make(chan error, 16)
+	for range cap(results) {
+		go func() { results <- store.UseOpaqueTicket(context.Background(), ticketID(1), expires) }()
+	}
+	first := 0
+	for range cap(results) {
+		switch err := <-results; {
+		case err == nil:
+			first++
+		case !errors.Is(err, ErrTicketUsed):
+			t.Errorf("got %v, want ErrTicketUsed", err)
+		}
+	}
+	if first != 1 {
+		t.Fatalf("%d marks succeeded", first)
+	}
+}
+
+// A record can be stored only while its key set is.
+func TestACredentialNeedsItsStoredKeySet(t *testing.T) {
 	store := openTestStore(t)
 	ctx := context.Background()
-	expires := time.Now().Add(2 * time.Minute)
-	inAction := func(end func(*sql.Tx) error) error {
+	check := func(credential string) error {
 		tx, err := store.db.BeginTx(ctx, nil)
 		if err != nil {
 			t.Fatalf("begin: %v", err)
 		}
-		if err := useOpaqueTicket(ctx, tx, ticketID(1), expires); err != nil {
-			_ = tx.Rollback()
-			return err
-		}
-		return end(tx)
+		defer func() { _ = tx.Rollback() }()
+		return requireStoredKeySet(ctx, tx, credential)
 	}
-
-	if err := inAction((*sql.Tx).Rollback); err != nil {
-		t.Fatalf("rolled back action: %v", err)
+	// A point of the curve, x = 5, and 96 bytes that a record may hold as it likes.
+	point := append([]byte{2, 32: 5}, make([]byte, 96)...)
+	record := "opaque1$0011223344556677$1$" + base64.StdEncoding.EncodeToString(point)
+	if err := check("$2a$12$bcrypt"); err != nil {
+		t.Errorf("a bcrypt hash: %v", err)
 	}
-	if err := inAction((*sql.Tx).Commit); err != nil {
-		t.Fatalf("the rollback kept the mark: %v", err)
+	if err := check(record); !errors.Is(err, ErrKeySetGone) {
+		t.Errorf("no key set: got %v, want ErrKeySetGone", err)
 	}
-	if err := inAction((*sql.Tx).Commit); !errors.Is(err, ErrTicketUsed) {
-		t.Fatalf("got %v, want ErrTicketUsed", err)
+	if err := putServerKeys(t, store, models.OpaqueServerKeys{KeyID: "0011223344556677", Keys: "keys"}); err != nil {
+		t.Fatalf("store a key set: %v", err)
 	}
-	if err := store.UseOpaqueTicket(ctx, ticketID(1), expires); !errors.Is(err, ErrTicketUsed) {
-		t.Fatalf("by itself: got %v, want ErrTicketUsed", err)
+	if err := check(record); err != nil {
+		t.Errorf("with its key set: %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `DROP TABLE opaque_server_keys`); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(record); err == nil || errors.Is(err, ErrKeySetGone) {
+		t.Errorf("without the table: got %v, want the failure itself", err)
 	}
 }
 

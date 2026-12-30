@@ -236,9 +236,14 @@ back the image does not bring them back.
 ## Upgrading to the server's sign-in keys (migration 0023)
 
 Take a backup of the database before `migrate`, as for every upgrade. Migration 0023 adds two empty
-tables, `opaque_server_keys` and `opaque_used_tickets`, and changes no existing row. They prepare a
-sign-in with OPAQUE (RFC 9807), in which the server never sees the password. No app uses it yet: every
-account goes on signing in as before, and no route changes.
+tables, `opaque_server_keys` and `opaque_used_tickets`, and changes no existing row. They belong to a
+sign-in with OPAQUE (RFC 9807), in which the server never sees the password. An account registered
+that way has a registration record in the place of its bcrypt hash. Every other account goes on
+signing in with its password. No released app uses the new sign-in yet.
+
+**An older server cannot sign in an account with a record.** It does not know the record and answers
+as for a wrong password. An account that has one needs a password reset with the recovery code after
+going back to such a server.
 
 The first start of `serve` after `migrate` makes the server's own sign-in keys and stores them in the
 database. From then on:

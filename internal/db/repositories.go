@@ -96,8 +96,8 @@ var ErrAccountLimit = errors.New("account_limit")
 // CreateAccountWithSessionCapped is CreateAccountWithSession under an optional
 // ceiling on self-hosted accounts (maxAccounts <= 0: none). The count and the
 // insert are one statement, so concurrent registrations cannot overshoot;
-// managed-mode accounts are not counted. ErrAccountLimit at the cap, nothing
-// stored.
+// managed-mode accounts are not counted. ErrAccountLimit at the cap,
+// ErrKeySetGone for a registration record without its key set; nothing stored.
 func (s *Store) CreateAccountWithSessionCapped(ctx context.Context, account models.Account, session models.Session, maxAccounts int) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -107,6 +107,9 @@ func (s *Store) CreateAccountWithSessionCapped(ctx context.Context, account mode
 		_ = tx.Rollback()
 	}()
 
+	if err := requireStoredKeySet(ctx, tx, account.PasswordHash); err != nil {
+		return err
+	}
 	if maxAccounts > 0 {
 		if err := insertAccountUnderCap(ctx, tx, account, maxAccounts); err != nil {
 			return err

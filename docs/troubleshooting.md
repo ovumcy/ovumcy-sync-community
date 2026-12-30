@@ -109,7 +109,7 @@ docker compose run --rm ovumcy-sync-community replace-sign-in-keys -confirm -del
 
 This cannot be undone without a backup of the database. Key sets that still open stay in use. Under a
 deleted one, every account that signs in with OPAQUE has to reset its password with the recovery code;
-its synced data stays. No app signs in with OPAQUE yet, so at present no account is affected. 2FA
+its synced data stays. No released app signs in with OPAQUE yet. 2FA
 secrets under the lost key stay unreadable either way: see "An account with 2FA fails to log in after
 a key change".
 
@@ -196,7 +196,7 @@ not affected.
 another site, not an API client: `ALLOWED_ORIGINS` does not apply to it; call the API with
 `fetch` from an allowed origin instead. For a refused `Origin`, add the exact origin (scheme, host, port, no trailing slash) to the comma-separated
 `ALLOWED_ORIGINS` and restart. Allowed origins get `Access-Control-Allow-Headers:
-Authorization, Content-Type` and methods `GET, POST, PUT, DELETE, OPTIONS`. If the proxy
+Authorization, Content-Type, Ovumcy-Proof` and methods `GET, POST, PUT, DELETE, OPTIONS`. If the proxy
 answers `OPTIONS` itself, make sure it does not strip these headers.
 
 ## Every request rejected: `403 host_not_allowed`
