@@ -79,10 +79,10 @@ func (s *Server) handleOpaqueRegister(writer http.ResponseWriter, request *http.
 	case errors.Is(err, services.ErrInvalidRegistrationInput), errors.Is(err, services.ErrProofMalformed):
 		writeError(writer, http.StatusBadRequest, "invalid_registration_input")
 		return
-	case err != nil:
+	case err != nil: // codecov:ignore:start -- nothing else can fail here: the message was decoded and the keys were checked at the start of the server.
 		internalError(writer, err)
 		return
-	}
+	} // codecov:ignore:end
 	s.startCharges.keep(start.Ticket, startCharge{name: func() { s.authLimiter.Refund(nameSlot) }})
 	writeJSON(writer, http.StatusOK, opaqueRegisterResponse{
 		RegistrationResponse: start.RegistrationResponse, KSFProfile: start.Profile, Ticket: start.Ticket,

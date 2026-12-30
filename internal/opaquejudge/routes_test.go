@@ -510,8 +510,26 @@ func TestAProofIsOfTheAccountAsItIsNow(t *testing.T) {
 	// Another credential since the start.
 	body = encode(t, map[string]string{"login": owner})
 	proof := r.proven(owner, body)
-	r.exec(`UPDATE accounts SET password_hash = (SELECT password_hash FROM accounts WHERE login = 'other@example.com') WHERE login = ?`, owner)
+	change := func() {
+		r.exec(`UPDATE accounts SET password_hash = (SELECT password_hash FROM accounts WHERE login = 'other@example.com') WHERE login = ?`, owner)
+	}
+	change()
 	wants(t, r.send("/auth/login", body, proofOf(proof)), http.StatusConflict, "proof_expired")
+
+	// Another one between the check of the proof and the session.
+	const late = "late@example.com"
+	r.registered(late)
+	body = encode(t, map[string]string{"login": late})
+	proof = r.proven(late, body)
+	sessions := r.count(`SELECT COUNT(*) FROM sessions`)
+	r.auth.SetSessionIssueGate(nil, func(string) (func(), bool) {
+		r.exec(`UPDATE accounts SET password_hash = (SELECT password_hash FROM accounts WHERE login = 'other@example.com') WHERE login = ?`, late)
+		return func() {}, true
+	})
+	wants(t, r.send("/auth/login", body, proofOf(proof)), http.StatusConflict, "proof_expired")
+	if r.count(`SELECT COUNT(*) FROM sessions`) != sessions {
+		t.Fatal("a session for a credential that is gone")
+	}
 }
 
 func TestMalformedRequestsOfTheSignIn(t *testing.T) {
@@ -719,6 +737,13 @@ func TestABrokenDatabaseIsAnErrorOfTheServer(t *testing.T) {
 		_, ke1 := ke1Of(t, "x")
 		body := encode(t, map[string]string{"login": owner, "purpose": "sign-in", "ke1": ke1, "device_id": "phone"})
 		wants(t, r.send("/auth/opaque/start", body, func(request *http.Request) { request.RemoteAddr = "198.51.100.1:1" }), http.StatusInternalServerError, "internal_error")
+	})
+	t.Run("accounts", func(t *testing.T) {
+		r := newRoutes(t, routeOptions{limit: 2})
+		r.registered(owner)
+		proof := r.proven(owner, body)
+		r.exec(`ALTER TABLE accounts RENAME TO away`)
+		wants(t, r.send("/auth/login", body, proofOf(proof)), http.StatusInternalServerError, "internal_error")
 	})
 	t.Run("closed", func(t *testing.T) {
 		r := newRoutes(t, routeOptions{limit: 10})
