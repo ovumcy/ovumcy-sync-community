@@ -65,9 +65,14 @@ type expiredRowsStore interface {
 // A used ticket's row goes at least an hour after the ticket expired, and only
 // the ticket's own expiry refuses it from then on. Its cutoff is therefore the
 // earlier of the clock and steadyNow, so a clock that jumps ahead during a sweep
-// and is set back drops no row of a ticket that is valid again. What is left: a
-// clock set back by more than an hour revives a ticket whose row a sweep has
-// deleted in time, for the two minutes a ticket lives, and until a restart.
+// and is set back drops no row of a ticket that is valid again. What is left:
+//   - a clock set back by more than an hour revives a ticket whose row a sweep
+//     has deleted in time, until the clock reaches the ticket's expiry again or
+//     the process that made it ends;
+//   - a second process on the same database that starts while the clock is ahead
+//     takes that time for its own steadyNow and drops the first one's rows;
+//   - a process that starts while the clock is behind keeps the rows longer by
+//     that much.
 type ExpiredRowsSweepService struct {
 	store expiredRowsStore
 	now   func() time.Time
