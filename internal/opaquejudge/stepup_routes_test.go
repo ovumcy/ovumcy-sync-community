@@ -2,6 +2,7 @@ package opaquejudge
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -21,6 +22,7 @@ import (
 
 	judge "github.com/bytemare/opaque"
 
+	"github.com/ovumcy/ovumcy-sync-community/internal/models"
 	"github.com/ovumcy/ovumcy-sync-community/internal/opaque"
 	"github.com/ovumcy/ovumcy-sync-community/internal/registry"
 	"github.com/ovumcy/ovumcy-sync-community/internal/registry/registrytest"
@@ -620,8 +622,23 @@ func TestARefusedProofGivesNoAttemptBack(t *testing.T) {
 	wants(t, answer, http.StatusTooManyRequests, "rate_limited")
 }
 
+// afterCode runs then once a code is found right, between an action's checks and
+// its write.
+type afterCode struct {
+	*services.TOTPService
+	then func()
+}
+
+func (v afterCode) VerifyAccountCode(ctx context.Context, account models.Account, code string) error {
+	if err := v.TOTPService.VerifyAccountCode(ctx, account, code); err != nil {
+		return err
+	}
+	v.then()
+	return nil
+}
+
 // The routes check a proof before the action begins. The action does not rely on
-// that: the account may have changed in between.
+// that: the account may have changed in between, or change while it runs.
 func TestAnActionChecksTheProofItself(t *testing.T) {
 	r := newRoutes(t, routeOptions{limit: 100})
 	m := r.member(owner)
@@ -629,9 +646,14 @@ func TestAnActionChecksTheProofItself(t *testing.T) {
 	attachTablet(m)
 	m.holdReset()
 	ctx := t.Context()
+	record := "x"
 	confirmed := func(purpose string) *opaque.ConfirmedProof {
 		t.Helper()
-		opened, err := r.server.OpenProof(opaque.Purpose(purpose), m.begun(purpose).header(t, "", nil), unused)
+		step := m.begun(purpose)
+		if step.next != nil {
+			record = newRecord(t, step.next, step.response)
+		}
+		opened, err := r.server.OpenProof(opaque.Purpose(purpose), step.header(t, "", nil), unused)
 		must(t, err)
 		proof, err := opened.Confirm("", nil)
 		must(t, err)
@@ -647,7 +669,7 @@ func TestAnActionChecksTheProofItself(t *testing.T) {
 	}
 	do := map[string]func(services.StepUp) error{
 		"change-password": func(s services.StepUp) error {
-			_, err := r.auth.ChangePasswordWithRecord(ctx, m.id, s, "x")
+			_, err := r.auth.ChangePasswordWithRecord(ctx, m.id, s, record)
 			return err
 		},
 		"recovery-code": func(s services.StepUp) error {
@@ -687,12 +709,31 @@ func TestAnActionChecksTheProofItself(t *testing.T) {
 		}
 		var credential string
 		must(t, r.raw.QueryRow(`SELECT password_hash FROM accounts WHERE id = ?`, m.id).Scan(&credential))
-		r.exec(`UPDATE accounts SET password_hash = (SELECT password_hash FROM accounts WHERE id = ?) WHERE id = ?`, other.id, m.id)
+		change := func() {
+			r.exec(`UPDATE accounts SET password_hash = (SELECT password_hash FROM accounts WHERE id = ?) WHERE id = ?`, other.id, m.id)
+		}
+		restore := func() { r.exec(`UPDATE accounts SET password_hash = ? WHERE id = ?`, credential, m.id) }
+		change()
 		err := act(late)
-		r.exec(`UPDATE accounts SET password_hash = ? WHERE id = ?`, credential, m.id)
+		restore()
 		// A hold that the credential moved past is no hold any more.
 		if (!errors.Is(err, services.ErrProofExpired) && name != "cancel-reset") || err == nil || r.stored() != before {
 			t.Errorf("%s with the proof of an earlier password: %v", name, err)
+		}
+
+		// These reach the code with the bodies above.
+		if !slices.Contains([]string{"change-password", "recovery-code", "delete-account", "remove-device", "recovery-key"}, name) {
+			continue
+		}
+		during := stepUp(confirmed(name))
+		r.auth.AttachTOTPChallengeIssuer(afterCode{r.totp, change})
+		r.sync.AttachTOTPCodeVerifier(afterCode{r.totp, change})
+		err = act(during)
+		r.auth.AttachTOTPChallengeIssuer(r.totp)
+		r.sync.AttachTOTPCodeVerifier(r.totp)
+		restore()
+		if !errors.Is(err, services.ErrProofExpired) || r.stored() != before {
+			t.Errorf("%s with a password that changes meanwhile: %v", name, err)
 		}
 	}
 	if _, err := r.auth.ChangePasswordWithRecord(ctx, m.id, stepUp(nil), "x"); !errors.Is(err, services.ErrProofMalformed) {
@@ -720,6 +761,9 @@ func TestAStolenSessionDoesNotBlockTheCancel(t *testing.T) {
 	}
 	_, answer = thief.begin("cancel-reset", "a guess")
 	wants(t, answer, http.StatusTooManyRequests, "rate_limited")
+	// A password counts in the same budget.
+	cancel := actions["cancel-reset"]
+	wants(t, thief.call(cancel.method, cancel.path, []byte(`{"current_password":"a guess"}`), nil), http.StatusTooManyRequests, "rate_limited")
 	// Those guesses count for every other action, in every session.
 	_, answer = m.begin("delete-account", "a guess")
 	wants(t, answer, http.StatusTooManyRequests, "rate_limited")

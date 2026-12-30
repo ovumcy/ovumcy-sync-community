@@ -588,7 +588,7 @@ func (s *AuthService) ChangePassword(
 
 		newHash, err := s.hashPassword(newPassword)
 		if errors.Is(err, security.ErrWeakPassword) {
-			return "", ErrWeakNewPassword
+			return "", ErrWeakNewPassword // codecov:ignore -- the rules above are a superset of what HashPassword refuses as weak.
 		}
 		return newHash, err
 	})
