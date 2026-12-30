@@ -115,6 +115,10 @@ registration with OPAQUE may fail with a 500. 2FA
 secrets under the lost key stay unreadable either way: see "An account with 2FA fails to log in after
 a key change".
 
+A password reset that is held at that time (`PASSWORD_RESET_TOTP_DELAY`) is affected too. It still takes
+effect when it is due, but the new password chosen with OPAQUE opens nothing. From then on the person
+needs the recovery code that was shown at that reset; the earlier one no longer works.
+
 ## Startup fails: `sign_in_keys_damaged`
 
 **Cause.** A stored set of sign-in keys was read, but it is not a valid one, or an unencrypted set stands
@@ -138,7 +142,7 @@ docker compose run --rm ovumcy-sync-community replace-sign-in-keys -confirm
 ```
 
 Every account that signs in with OPAQUE then has to reset its password with the recovery code; its synced
-data stays.
+data stays. For a reset that is held at that time, see `sign_in_keys_locked` above.
 
 ## An account with 2FA fails to log in after a key change
 

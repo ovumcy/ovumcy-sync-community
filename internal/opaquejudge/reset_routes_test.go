@@ -3,9 +3,12 @@ package opaquejudge
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log"
 	"maps"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -367,12 +370,98 @@ func TestAHeldRecordWithoutItsKeySetLeavesTheRecoveryCode(t *testing.T) {
 	r := newRoutes(t, routeOptions{limit: 100})
 	m := r.member(owner)
 	m.enrollTOTP()
+	r.exec(recordWithoutKeys)
+	m.hold()
+	// Until it is due the second factor is on, so another reset is held as well.
 	recoveryCode := m.hold()
+	r.exec(heldRecordWithoutKeys)
 	m.due()
-	r.exec(`UPDATE pending_password_resets SET new_password_hash = replace(new_password_hash, substr(new_password_hash, 9, 16), 'ffffffffffffffff')`)
 	r.wantsNoPassword(owner, newPassword)
-	wants(t, r.post("/auth/reset-password", r.resetBody(r.resetToken(owner, recoveryCode), newPassword)), http.StatusOK, "")
-	r.wantsPassword(owner, newPassword)
+
+	// The reset that took effect turned the second factor off, as every held one
+	// does, and without it a reset is not held.
+	answer := r.post("/auth/reset-password", r.resetBody(r.resetToken(owner, recoveryCode), ownerPassword))
+	wants(t, answer, http.StatusOK, "")
+	reset := decode(t, answer)
+	if reset["reset_state"] != "completed" {
+		t.Fatalf("got %v", reset)
+	}
+
+	// With a second factor again the next one waits the whole time again.
+	m.recoveryCode = reset["recovery_code"].(string)
+	m = m.again()
+	m.enrollTOTP()
+	m.hold()
+	if r.count(`SELECT COUNT(*) FROM pending_password_resets WHERE julianday(effective_at) - julianday('now') BETWEEN 1.99 AND 2`) != 1 {
+		t.Fatal("the reset is not held for 48 hours")
+	}
+	r.wantsPassword(owner, ownerPassword)
+}
+
+const (
+	recordWithoutKeys     = `UPDATE accounts SET password_hash = replace(password_hash, substr(password_hash, 9, 16), 'ffffffffffffffff')`
+	heldRecordWithoutKeys = `UPDATE pending_password_resets SET new_password_hash = replace(new_password_hash, substr(new_password_hash, 9, 16), 'ffffffffffffffff')`
+)
+
+// Nobody can tell from the answers or from the limits that a reset is due, or
+// that it has just been applied.
+func TestAHeldRecordWithoutItsKeySetAnswersLikeAnUnknownName(t *testing.T) {
+	r := newRoutes(t, routeOptions{limit: 3})
+	m := r.member(owner)
+	m.enrollTOTP()
+	r.exec(recordWithoutKeys)
+	m.hold()
+	r.exec(heldRecordWithoutKeys)
+	m.due()
+
+	_, ke1 := ke1Of(t, newPassword)
+	address := 0
+	// Another address each time, so only the name's budget can end this.
+	send := func(path string, payload map[string]string) *httptest.ResponseRecorder {
+		address++
+		return r.send(path, encode(t, payload), func(request *http.Request) {
+			request.RemoteAddr = fmt.Sprintf("198.51.100.%d:1", address)
+		})
+	}
+	// attempts is what a stranger sees: the evaluated element is all of a KE2 that
+	// is not random.
+	attempts := func(login string) []string {
+		var seen []string
+		start := func() (element []byte) {
+			answer := send("/auth/opaque/start", map[string]string{"login": login, "purpose": "sign-in", "ke1": ke1, "server_name": serverName})
+			got := decode(t, answer)
+			lengths := map[string]int{}
+			for key, value := range got {
+				lengths[key] = len(fmt.Sprint(value))
+			}
+			seen = append(seen, fmt.Sprint(answer.Code, lengths))
+			if answer.Code != http.StatusOK {
+				return nil
+			}
+			return unb64(t, got["ke2"].(string))[:33]
+		}
+		before := start()
+		answer := send("/auth/login", map[string]string{"login": login, "password": "x"})
+		seen = append(seen, fmt.Sprint(answer.Code, answer.Body))
+		if after := start(); before == nil || !bytes.Equal(before, after) {
+			t.Errorf("%s: the answer changed between two starts", login)
+		}
+		start()
+		return seen
+	}
+	want := attempts("nobody@example.com")
+	if !strings.HasPrefix(want[3], "429") {
+		t.Fatalf("the limit does not end this: %v", want)
+	}
+	if r.count(`SELECT COUNT(*) FROM pending_password_resets`) != 1 {
+		t.Fatal("no reset is held")
+	}
+	if got := attempts(owner); !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if r.count(`SELECT COUNT(*) FROM pending_password_resets`) != 0 {
+		t.Fatal("the reset was not applied between the starts")
+	}
 }
 
 // A token can die between the check of the code and the write.
