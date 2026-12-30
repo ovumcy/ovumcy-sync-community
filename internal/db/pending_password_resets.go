@@ -312,9 +312,9 @@ func (s *Store) DueHeldCredential(ctx context.Context, account models.Account, n
 // failure in any step rolls everything back.
 //
 // A held registration record whose key set was replaced meanwhile is applied
-// too. Nobody can sign in with it, but the recovery code handed out at the hold
-// comes into force with it and opens the next reset. Without that code the
-// account could be lost to its owner.
+// too. Once the server runs with the new keys nobody can sign in with it, but
+// the recovery code handed out at the hold comes into force with it and opens
+// the next reset. Without that code the account could be lost to its owner.
 func (s *Store) ApplyDuePendingPasswordReset(
 	ctx context.Context,
 	accountID string,
