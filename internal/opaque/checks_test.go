@@ -194,10 +194,17 @@ func TestStartProofRefusesMalformedRequests(t *testing.T) {
 		"request is no base64":      {ChangePassword, ke1, "?", ErrMessage},
 		"request without a point":   {ChangePassword, ke1, b64(make([]byte, requestBytes)), ErrMessage},
 	} {
-		start, err := f.server.StartProof(c.purpose, f.name, f.account, c.ke1, c.request)
+		start, err := f.server.StartProof(c.purpose, f.vector.ServerName, f.name, f.account, c.ke1, c.request)
 		wantError(t, name, err, c.want)
 		if start != (ProofStart{}) {
 			t.Errorf("%s: an answer came with the error", name)
+		}
+	}
+	for _, serverName := range []ServerName{"", "Sync.example.org", "sync.example.org."} {
+		start, err := f.server.StartProof(SignIn, serverName, f.name, f.account, ke1, "")
+		wantError(t, "server name "+string(serverName), err, ErrServerName)
+		if start != (ProofStart{}) {
+			t.Error("an answer came with the error")
 		}
 	}
 }
@@ -206,13 +213,13 @@ func TestStartProofRefusesAnAccountOfAnotherName(t *testing.T) {
 	f := newSignInFixture(t, "sign-in")
 	ke1 := b64(unhex(t, f.vector.Ke1Hex))
 	for _, name := range []string{"bella", "", f.name + " "} {
-		start, err := f.server.StartProof(SignIn, name, f.account, ke1, "")
+		start, err := f.server.StartProof(SignIn, f.vector.ServerName, name, f.account, ke1, "")
 		wantError(t, "account of another name", err, ErrAccount)
 		if start != (ProofStart{}) {
 			t.Error("an answer came with the error")
 		}
 	}
-	if _, err := f.server.StartProof(SignIn, "bella", Account{}, ke1, ""); err != nil {
+	if _, err := f.server.StartProof(SignIn, f.vector.ServerName, "bella", Account{}, ke1, ""); err != nil {
 		t.Errorf("a name without an account: %v", err)
 	}
 }
@@ -598,7 +605,7 @@ func TestKeySetsAreChecked(t *testing.T) {
 func TestThePackageImportsOnlyWhatItNeeds(t *testing.T) {
 	allowed := []string{
 		"crypto/aes", "crypto/cipher", "crypto/hkdf", "crypto/hmac", "crypto/rand", "crypto/sha256", "crypto/subtle",
-		"encoding/base64", "encoding/binary", "errors", "fmt", "slices", "strings", "time",
+		"encoding/base64", "encoding/binary", "errors", "fmt", "net/netip", "slices", "strings", "time",
 		"filippo.io/bigmod", "filippo.io/nistec",
 	}
 	for name, file := range sourceFiles(t) {

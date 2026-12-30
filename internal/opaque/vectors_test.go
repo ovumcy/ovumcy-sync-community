@@ -137,6 +137,7 @@ type productVectors struct {
 		SignIn, Registration, RegistrationMacHex string
 	}
 	Contexts      []labelVector
+	ServerNames   []struct{ URL, Name string }
 	RecordTickets []labelVector
 	Points        struct {
 		AcceptedHex string
@@ -155,6 +156,7 @@ type signInVector struct {
 	ID                                             string
 	Server                                         Kind
 	Purpose                                        Purpose
+	ServerName                                     ServerName
 	CredentialIdentifierUtf8, RecordHex            string
 	MaskingNonceHex, ServerNonceHex, ServerSeedHex string
 	Ke1Hex, Ke2Hex, ExpectedKe3Hex, SessionHex     string
@@ -164,6 +166,7 @@ type signInVector struct {
 type labelVector struct {
 	Server                     Kind
 	Purpose                    Purpose
+	ServerName                 ServerName
 	ContextUtf8, TicketAadUtf8 string
 }
 
@@ -233,7 +236,7 @@ func newSignInFixture(t testing.TB, id string) *signInFixture {
 
 func (f *signInFixture) start(t testing.TB) ProofStart {
 	t.Helper()
-	start, err := f.server.StartProof(f.vector.Purpose, f.name, f.account, b64(unhex(t, f.vector.Ke1Hex)), f.request)
+	start, err := f.server.StartProof(f.vector.Purpose, f.vector.ServerName, f.name, f.account, b64(unhex(t, f.vector.Ke1Hex)), f.request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,6 +354,19 @@ func (f *signInFixture) prove(t testing.TB, start ProofStart) *Proof {
 	return proof
 }
 
+// The names that the app sends are taken as they are.
+func TestPublishedServerNamesAreTaken(t *testing.T) {
+	names := readProductVectors(t).ServerNames
+	if len(names) != 7 {
+		t.Fatalf("%d names, want 7", len(names))
+	}
+	for _, v := range names {
+		if got, err := ParseServerName(v.Name); err != nil || string(got) != v.Name {
+			t.Errorf("%s of %s: %q, %v", v.Name, v.URL, got, err)
+		}
+	}
+}
+
 // The purposes and labels are a contract with the app: both lists are compared
 // whole, in both directions.
 func TestPurposesAndLabelsMatchTheVectors(t *testing.T) {
@@ -363,7 +379,7 @@ func TestPurposesAndLabelsMatchTheVectors(t *testing.T) {
 			if got := server.ticketLabel(v.Purpose); got != v.TicketAadUtf8 {
 				t.Errorf("%s: ticket label %q, want %q", what, got, v.TicketAadUtf8)
 			}
-			if got := server.contextLabel(v.Purpose); v.ContextUtf8 != "" && got != v.ContextUtf8 {
+			if got := server.contextLabel(v.Purpose, v.ServerName); v.ContextUtf8 != "" && got != v.ContextUtf8 {
 				t.Errorf("%s: context %q, want %q", what, got, v.ContextUtf8)
 			}
 			seen[v.Server] = append(seen[v.Server], v.Purpose)

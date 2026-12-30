@@ -268,6 +268,12 @@ database. From then on:
 - **If the sign-in keys are gone from the database** while accounts already sign in with OPAQUE, `serve`
   exits with `sign_in_keys_missing` and makes no new ones by itself.
 
+**If `ALLOWED_HOSTS` is set, list every name and address that people type into the app.** The new
+sign-in tells the server which name the app connected to, and a server with the list refuses any other
+with `server_name_not_allowed`. IP addresses and `localhost` count here, although the `Host` check lets
+them pass. Someone who opens the server by its address or by a second name cannot sign in there until
+that entry is in the list. An IPv6 address may stand in it, in brackets when a port follows.
+
 An older image refuses the migrated database, so rolling back means restoring the backup taken
 before `migrate`.
 

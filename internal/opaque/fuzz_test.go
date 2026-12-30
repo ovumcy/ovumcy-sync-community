@@ -69,7 +69,7 @@ func FuzzOpaqueStartProof(f *testing.F) {
 	f.Add(base64.StdEncoding.EncodeToString([]byte(fuzzPoint+string(make([]byte, nonceBytes))+fuzzPoint)), base64.StdEncoding.EncodeToString([]byte(fuzzPoint)))
 	f.Add("", "")
 	f.Fuzz(func(t *testing.T, ke1, request string) {
-		start, err := server.StartProof(ChangePassword, "anna", Account{}, ke1, request)
+		start, err := server.StartProof(ChangePassword, "sync.example.org", "anna", Account{}, ke1, request)
 		first, ok1 := canonical(ke1, ke1Bytes)
 		second, ok2 := canonical(request, requestBytes)
 		want := ok1 && ok2 && isPoint(first[:pointBytes]) && isPoint(first[pointBytes+nonceBytes:]) && isPoint(second)
@@ -88,7 +88,7 @@ func FuzzOpaqueStartProof(f *testing.F) {
 
 func FuzzOpaqueOpenProof(f *testing.F) {
 	server := fuzzServer(f)
-	start, err := server.StartProof(SignIn, "anna", Account{}, base64.StdEncoding.EncodeToString([]byte(fuzzPoint+string(make([]byte, nonceBytes))+fuzzPoint)), "")
+	start, err := server.StartProof(SignIn, "sync.example.org", "anna", Account{}, base64.StdEncoding.EncodeToString([]byte(fuzzPoint+string(make([]byte, nonceBytes))+fuzzPoint)), "")
 	if err != nil {
 		f.Fatal(err)
 	}

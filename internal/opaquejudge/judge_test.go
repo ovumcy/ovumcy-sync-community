@@ -123,10 +123,10 @@ func TestAnotherClientSignsInHere(t *testing.T) {
 
 		// signIn returns the other client's verdict on KE2 and, if good, the proof.
 		signIn := func(purpose opaque.Purpose, account opaque.Account, password []byte, registration string) (opaque.ProofStart, string, []byte, error) {
-			client := newClient(t, "ovumcy/v2/opaque-context/sync/1/"+string(purpose))
+			client := newClient(t, "ovumcy/v2/opaque-context/sync/1/"+string(purpose)+"/sync.example.org")
 			ke1, err := client.GenerateKE1(password)
 			must(t, err)
-			start, err := server.StartProof(purpose, name, account, b64(ke1.Serialize()), registration)
+			start, err := server.StartProof(purpose, "sync.example.org", name, account, b64(ke1.Serialize()), registration)
 			must(t, err)
 			ke2, err := client.Deserialize.KE2(unb64(t, start.KE2))
 			must(t, err)

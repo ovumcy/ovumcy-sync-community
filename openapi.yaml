@@ -371,11 +371,20 @@ paths:
                 ke1:
                   type: string
                   description: 98 bytes in standard base64 with padding.
+                server_name:
+                  type: string
+                  maxLength: 255
+                  description: |
+                    The host the client connected to, as the URL standard writes
+                    it (lower case, `xn--` labels, an IPv6 address in brackets),
+                    without the port and without one final dot. Both sides
+                    compute with it, so an answer is good under this name only.
+                  example: sync.example.org
                 device_id:
                   type: string
                   maxLength: 128
                   description: An id of a device already attached to the account. Only consulted when the login's failed-attempt budget is spent.
-              required: [login, purpose, ke1]
+              required: [login, purpose, ke1, server_name]
               additionalProperties: false
       responses:
         "200":
@@ -396,7 +405,7 @@ paths:
                     description: Opaque text, to be sent back unchanged.
                 required: [ke2, ksf_profile, ticket]
         "400":
-          description: No login, an unknown purpose, a malformed `ke1` or a session beside them (`invalid_proof`), or `invalid_json`.
+          description: No login, an unknown purpose, a malformed `ke1` or `server_name`, or a session beside them (`invalid_proof`), or `invalid_json`.
           content:
             application/json:
               schema:
@@ -406,6 +415,15 @@ paths:
                   value: { error: invalid_proof }
         "401":
           $ref: "#/components/responses/Unauthorized"
+        "403":
+          description: The server has `ALLOWED_HOSTS` set and `server_name` is not in it. An IP address and `localhost` have to be listed here too, unlike for the `Host` check. The request counts for the client's address, not for the login.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                serverNameNotAllowed:
+                  value: { error: server_name_not_allowed }
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
         "429":

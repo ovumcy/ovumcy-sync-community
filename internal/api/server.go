@@ -26,6 +26,7 @@ import (
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/config"
 	"github.com/ovumcy/ovumcy-sync-community/internal/models"
+	"github.com/ovumcy/ovumcy-sync-community/internal/opaque"
 	"github.com/ovumcy/ovumcy-sync-community/internal/security"
 	"github.com/ovumcy/ovumcy-sync-community/internal/services"
 )
@@ -48,6 +49,7 @@ type Server struct {
 	startCharges        startCharges
 	allowedOrigins      map[string]struct{}
 	allowedHosts        map[string]struct{}
+	serverNames         map[opaque.ServerName]struct{}
 	registrationOff     bool
 	trustedProxyCIDRs   []netip.Prefix
 	maxBlobRequestBytes int64
@@ -139,6 +141,7 @@ func NewServer(
 		registerFailLimiter: security.NewRateLimiter(registerFailureRateLimitCount(options.AuthRateLimitCount), registerFailureWindow),
 		allowedOrigins:      originSet,
 		allowedHosts:        parseAllowedHosts(options.AllowedHosts),
+		serverNames:         parseServerNames(options.AllowedHosts),
 		registrationOff:     options.RegistrationDisabled,
 		trustedProxyCIDRs:   parseTrustedProxyCIDRs(options.TrustedProxyCIDRs),
 		maxBlobRequestBytes: encodedBlobRequestLimit(options.MaxBlobBytes),

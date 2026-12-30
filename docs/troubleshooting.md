@@ -208,6 +208,12 @@ server (port and case do not matter). Behind a reverse proxy that rewrites `Host
 `proxy_set_header Host $proxy_host`, for one), pass the original `Host` through (`$host`) or list
 the name the proxy sends. A request to an IP address or to `localhost` always passes.
 
+## Sign-in refused: `403 server_name_not_allowed`
+
+`ALLOWED_HOSTS` is set, and the server address in the app is not in it. Add that name or address (without
+the scheme; an IPv6 address may stand in brackets) and restart. For the sign-in an IP address and
+`localhost` have to be listed too. Behind a proxy the name in the app counts, not the one the proxy sends.
+
 ## `/metrics` returns `404 not_found`, `401 unauthorized` or `403`
 
 - `404 not_found` — `METRICS_ENABLED` is not `true`; the endpoint is off by default.
