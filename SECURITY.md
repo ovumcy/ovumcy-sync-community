@@ -210,7 +210,7 @@ snapshot.
   variable is not made mandatory, because that would stop existing servers at an
   upgrade; every start without it logs a warning, and the first start with it
   encrypts the keys. A copy of the database made before that keeps them
-  readable. No route uses these keys yet and no account has an OPAQUE record.
+  readable.
   The code that stores them is the project's own and has had no independent
   review.
 - **Timing-equalization tests assert call counts, not wall-clock latency.**
@@ -464,8 +464,8 @@ on the account's next successful login.
 
 ### Server Sign-In Keys (OPAQUE)
 
-Storage for a sign-in with OPAQUE (RFC 9807). No route uses it yet. The code is
-the project's own and has had no independent review.
+Storage for a sign-in with OPAQUE (RFC 9807). The code is the project's own and
+has had no independent review.
 
 | Claim | Enforced by |
 | --- | --- |
@@ -480,20 +480,26 @@ the project's own and has had no independent review.
 | Servers that start at once on one new database end up with one key set | `TestServersThatStartAtOnceShareOneKeySet` in [internal/services/sign_in_keys_test.go](internal/services/sign_in_keys_test.go) |
 | New keys are made on purpose only: `replace-sign-in-keys` needs `-confirm`, keeps the sets that open, deletes the others only with `-delete-lost`, and always refuses without `FIELD_ENCRYPTION_KEY` while encrypted sets are stored | `TestReplacingKeysDropsOnlyTheLostOnes` in [internal/services/sign_in_keys_test.go](internal/services/sign_in_keys_test.go); `TestReplaceSignInKeysCommand`, `TestReplaceSignInKeysRefusesWhatItCannotDoSafely` in [cmd/ovumcy-sync-community/sign_in_keys_test.go](cmd/ovumcy-sync-community/sign_in_keys_test.go) |
 | Every place that checks a password refuses an account with an OPAQUE record and changes nothing; its recovery code still resets it | `TestEveryStepUpRefusesAnOpaqueRecord`, `TestEnrollmentAndCancelRefuseAnOpaqueRecord`, `TestTheRecoveryCodeResetsAnAccountWithAnOpaqueRecord` in [internal/services/opaque_record_readers_test.go](internal/services/opaque_record_readers_test.go) |
-| A password proof is marked as used in the transaction of the action it proves, a second use is refused, and the sweep keeps the mark for at least an hour after the proof expired | `TestATicketWorksOnce`, `TestATicketIsMarkedInTheTransactionOfItsAction`, `TestSweepDropsOnlyTicketsPastTheirTime` in [internal/db/opaque_test.go](internal/db/opaque_test.go) |
+| A password proof is marked as used in a write of its own, stored before the server reads the body: without the mark nothing is done, a second use is refused, of many at once one goes on, and only a right KE3 writes. The sweep keeps the mark for at least an hour after the proof expired | `TestATicketWorksOnce`, `TestOfManyMarksOfOneTicketOneSucceeds`, `TestSweepDropsOnlyTicketsPastTheirTime` in [internal/db/opaque_test.go](internal/db/opaque_test.go); `TestAProofOpensOnlyWithItsTicketMarked` in [internal/opaque/checks_test.go](internal/opaque/checks_test.go); `TestATicketIsMarkedBeforeTheSignInBegins`, `TestMalformedRequestsOfTheSignIn` in [internal/opaquejudge/routes_test.go](internal/opaquejudge/routes_test.go) |
+| A proof allows one purpose for one account; a nil or an empty one allows nothing, and no proof begins for an account under another name | `TestAProofIsForOneAccountAndItsPresentCredential`, `TestStartProofRefusesAnAccountOfAnotherName` in [internal/opaque/checks_test.go](internal/opaque/checks_test.go) |
+| Without a session `POST /auth/opaque/start` answers a sign-in only, and an `Authorization` header that is not valid is refused, never taken for none | `TestAStartWithoutASessionIsASignInOnly` in [internal/opaquejudge/routes_test.go](internal/opaquejudge/routes_test.go) |
+| Only the first request of a proof gives the counted attempt back | `TestOnlyTheFirstRequestOfAProofGivesTheAttemptBack` in [internal/opaquejudge/routes_test.go](internal/opaquejudge/routes_test.go) |
 | A clock that jumps ahead during a sweep and is set back drops no mark of a proof that is valid again. Not covered: a clock set back by more than an hour after the mark was deleted in time, and a second server started on the same database while the clock was ahead; a proof then works again until the clock reaches its expiry or the server that began it ends | `TestASweepUnderAFastClockKeepsAUsedTicket` in [internal/services/expired_rows_sweep_service_test.go](internal/services/expired_rows_sweep_service_test.go) |
 | The mark names no account and no time finer than an hour | `TestAUsedTicketSaysNothingFinerThanAnHour` in [internal/db/opaque_test.go](internal/db/opaque_test.go) |
 
 ### Sign-In Protocol (OPAQUE)
 
-The server's half of the protocol is the package `internal/opaque`. No route uses
-it yet and the released binary does not contain it. The project wrote it itself,
-on curve and hash libraries; it has had no independent review. The vectors, the
+The server's half of the protocol is the package `internal/opaque`. The project
+wrote it itself, on curve and hash libraries; it has had no independent review. The vectors, the
 300 cases and the other implementation show agreement with the standard, not more.
 
 Known limit: after `replace-sign-in-keys` an account whose record is still under an
 older key set can be told from an unknown name, because unknown names and new
 records answer under the newest one. Its next password change or reset ends that.
+
+With OPAQUE the server never sees a new password, so it cannot refuse a weak one:
+the app checks the rules, and a changed app can leave them out for its own
+account.
 
 | Claim | Enforced by |
 | --- | --- |
@@ -503,7 +509,14 @@ records answer under the newest one. Its next password change or reset ends that
 | A received point is 33 bytes, on the curve and not the identity: blinded element, client key share and client key, at registration and at sign-in | `TestEveryReceivedPointIsChecked`, `TestOnlyTheCompressedFormOfAPointIsRead` in [internal/opaque/checks_test.go](internal/opaque/checks_test.go) |
 | A proof of the password holds for one purpose, one target, one body, one account and its present credential, for two minutes and in one process | `TestATicketOpensForItsPurposeOnly`, `TestAProofIsForOneActionOnly`, `TestAProofIsForOneAccountAndItsPresentCredential`, `TestAProofExpires`, `TestATicketOpensInItsProcessOnlyAndUnchanged` in [internal/opaque/checks_test.go](internal/opaque/checks_test.go) |
 | A ticket for a new record works only for the name, reset token or session that asked for it | `TestATicketForANewRecordIsForWhoAskedForIt` in [internal/opaque/checks_test.go](internal/opaque/checks_test.go) |
-| A name without an account, an account without a record and one whose key set is gone get the same answer, with lengths equal to those of an account that has a record | `TestUnusableAccountsAnswerLikeUnknownNames` in [internal/opaque/checks_test.go](internal/opaque/checks_test.go) |
+| A name without an account, an account without a record and one whose key set is gone get the same answer, with lengths equal to those of an account that has a record | `TestUnusableAccountsAnswerLikeUnknownNames` in [internal/opaque/checks_test.go](internal/opaque/checks_test.go); over HTTP `TestAStartTellsNoAccountFromAnother` in [internal/opaquejudge/routes_test.go](internal/opaquejudge/routes_test.go) |
+| Each first request counts as a failed attempt in the limits of `POST /auth/login`, for a name without an account too; only a valid proof, or the stored record at a registration, gives it back | `TestEveryStartCountsUntilItsProofIsGood`, `TestAnAddressHasOneBudgetForSignIns`, `TestARegistrationRequestCountsUntilTheRecordIsStored` in [internal/opaquejudge/routes_test.go](internal/opaquejudge/routes_test.go) |
+| Past the name's budget a start is answered only for a device attached to the account; a made-up device id gets the refusal that no device id gets, and no answer to test a guess with | `TestASpentNameStillAnswersItsOwnDevice` in [internal/opaquejudge/routes_test.go](internal/opaquejudge/routes_test.go) |
+| A proof signs in once, also with two requests at the same time and after a refused one; one changed byte of the body is refused | `TestAProofIsGoodForOneRequest` in [internal/opaquejudge/routes_test.go](internal/opaquejudge/routes_test.go) |
+| A proof of another account, or of a credential that has changed since, signs nobody in | `TestAProofIsOfTheAccountAsItIsNow` in [internal/opaquejudge/routes_test.go](internal/opaquejudge/routes_test.go) |
+| A proof never replaces the second factor | `TestAProofNeverReplacesTheSecondFactor` in [internal/opaquejudge/routes_test.go](internal/opaquejudge/routes_test.go) |
+| A record is stored only while its key set is | `TestMalformedRegistrationsWithARecord` in [internal/opaquejudge/routes_test.go](internal/opaquejudge/routes_test.go) |
+| No log entry holds a name, a password, a ticket, a proof, a record, a key or a session token of this sign-in | `TestTheLogHoldsNothingOfTheSignIn` in [internal/opaquejudge/routes_test.go](internal/opaquejudge/routes_test.go) |
 
 ### Sessions
 

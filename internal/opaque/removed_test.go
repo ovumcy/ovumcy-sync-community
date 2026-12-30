@@ -14,8 +14,8 @@ import (
 type removal struct{ name, file, from, to string }
 
 // removals are the checks of the server, one by one. The list is kept by hand:
-// a new check on a received value gets a row here. "Used once" is missing:
-// that check is the caller's, and its test is with the table of used tickets.
+// a new check on a received value gets a row here. That a ticket is marked once
+// only is the caller's check, and its test is with the table of used tickets.
 var removals = []removal{
 	{"length of a message", "suite.go", "if err != nil || len(raw) != size {", "if err != nil {"},
 	{"one spelling of a text", "suite.go", "if base64.StdEncoding.EncodeToString(raw) != text {", "if false {"},
@@ -42,7 +42,11 @@ var removals = []removal{
 	{"credential unchanged", "server.go", "if !equal(p.opened.ticket.credential, digest(account.Stored)) {", "if false {"},
 	{"KE3", "server.go", "if !equal(ticket.ke3, ke3) {", "if len(ke3) == 0 {"},
 	{"confirmation", "server.go", "if !equal(confirmation(p.ticket.sessionKey, p.purpose, target, body), p.confirmation) {", "if false {"},
-	{"new record only in a password change", "server.go", "if p.opened.purpose != ChangePassword {", "if false {"},
+	{"ticket marked as used", "server.go", "if err := mark(ticket.id, expires); err != nil {", "if err := mark(ticket.id, expires); err != nil && false {"},
+	{"name of the account at the start", "server.go", "if account.ID != \"\" && account.Name != name {", "if false {"},
+	{"purpose of an action", "server.go", "p.opened == nil || p.opened.purpose != purpose {", "p.opened == nil {"},
+	{"an empty proof", "server.go", "if p == nil || p.opened == nil || p.opened.purpose != purpose {", "if p == nil || p.opened != nil && p.opened.purpose != purpose {"},
+	{"new record only in a password change", "server.go", "if _, err := p.Allows(ChangePassword); err != nil {", "if _, err := p.Allows(ChangePassword); err != nil && p.opened == nil {"},
 
 	{"expiry of a ticket for a new record", "server.go", "if !s.now().Before(expires) {\n\t\treturn \"\", ErrTicket", "if expires.IsZero() {\n\t\treturn \"\", ErrTicket"},
 	{"name and holder of a new record", "server.go", "if !equal(opened.claim, claimDigest(name, holder)) {", "if false {"},

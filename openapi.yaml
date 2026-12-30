@@ -200,13 +200,20 @@ paths:
         `AUTH_RATE_LIMIT_COUNT` times within 24 hours (20 at the default)
         answers 429 `rate_limited` to further registrations until that
         24-hour window ends; successful and malformed registrations do not count.
+
+        With OPAQUE (RFC 9807) the body carries `ticket` and
+        `registration_record` in place of `password`, see
+        `POST /auth/opaque/register`. The server never sees such a password, so
+        the client checks the password rules.
       security: []
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CredentialsRequest"
+              oneOf:
+                - $ref: "#/components/schemas/CredentialsRequest"
+                - $ref: "#/components/schemas/RecordRegistrationRequest"
       responses:
         "201":
           description: Account created; session issued.
@@ -238,6 +245,167 @@ paths:
                   value: { error: registration_disabled }
                 accountLimitReached:
                   value: { error: account_limit_reached }
+        "409":
+          $ref: "#/components/responses/ProofExpired"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /auth/opaque/register:
+    post:
+      tags: [auth]
+      operationId: startRecordRegistration
+      summary: Ask for the server's half of a registration record (OPAQUE)
+      description: |
+        First of the two requests of a registration in which the server never
+        sees the password (OPAQUE-3DH, P256-SHA256, RFC 9807). The second is
+        `POST /auth/register` with the `ticket` and the record, within two
+        minutes and at the same server process.
+
+        The route never says whether the login is taken; the registration does,
+        as before. It counts in the failed-attempt budget of the login, taken or
+        not, and gives the attempt back once the record is stored.
+
+        The server's implementation is the project's own and has had no
+        independent review.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                login:
+                  type: string
+                  maxLength: 254
+                registration_request:
+                  type: string
+                  description: 33 bytes in standard base64 with padding.
+              required: [login, registration_request]
+              additionalProperties: false
+      responses:
+        "200":
+          description: The server's half of the record.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  registration_response:
+                    type: string
+                    description: 66 bytes in standard base64 with padding.
+                  ksf_profile:
+                    type: integer
+                    description: The key-stretching profile to use; `1` is the only one.
+                  ticket:
+                    type: string
+                    description: Opaque text, to be sent back unchanged.
+                required: [registration_response, ksf_profile, ticket]
+        "400":
+          description: Invalid login or message (`invalid_registration_input`), or `invalid_json`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                invalidInput:
+                  value: { error: invalid_registration_input }
+        "403":
+          description: Registration is closed on this server.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                registrationDisabled:
+                  value: { error: registration_disabled }
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /auth/opaque/start:
+    post:
+      tags: [auth]
+      operationId: startPasswordProof
+      summary: Begin a sign-in with OPAQUE
+      description: |
+        First of the two requests of a sign-in in which the server never sees
+        the password (OPAQUE-3DH, P256-SHA256, RFC 9807). The second is
+        `POST /auth/login` with the header `Ovumcy-Proof`, within two minutes and
+        at the same server process.
+
+        A login without an account, one that signs in with its password and one
+        with a record are answered alike. A client learns from `ke2` whether the
+        password was right.
+
+        Every request counts as a failed login in the budgets of
+        `POST /auth/login`; a sign-in with a valid proof gives the attempt back.
+        Past the login's budget the route answers only a `device_id` attached to
+        the account, and 429 otherwise.
+
+        Send no `Authorization` header. A session that is not valid answers 401
+        and is never taken for a request without one; a valid one answers 400
+        `invalid_proof`, because a sign-in needs none.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                login:
+                  type: string
+                  maxLength: 254
+                  description: Normalized (lowercased, trimmed) server-side.
+                purpose:
+                  type: string
+                  enum: [sign-in]
+                ke1:
+                  type: string
+                  description: 98 bytes in standard base64 with padding.
+                device_id:
+                  type: string
+                  maxLength: 128
+                  description: An id of a device already attached to the account. Only consulted when the login's failed-attempt budget is spent.
+              required: [login, purpose, ke1]
+              additionalProperties: false
+      responses:
+        "200":
+          description: The server's message and the ticket.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ke2:
+                    type: string
+                    description: 259 bytes in standard base64 with padding.
+                  ksf_profile:
+                    type: integer
+                    description: The key-stretching profile to use; `1` is the only one.
+                  ticket:
+                    type: string
+                    description: Opaque text, to be sent back unchanged.
+                required: [ke2, ksf_profile, ticket]
+        "400":
+          description: No login, an unknown purpose, a malformed `ke1` or a session beside them (`invalid_proof`), or `invalid_json`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                invalidProof:
+                  value: { error: invalid_proof }
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
         "429":
@@ -274,7 +442,14 @@ paths:
         and the device is attached to the account; any other outcome, a right
         password from an unattached device included, is the same 401
         `invalid_credentials` as a wrong password.
+
+        With OPAQUE the header `Ovumcy-Proof` takes the place of `password`, see
+        `POST /auth/opaque/start`. An account with a registration record signs in
+        only that way and answers a password with `invalid_credentials`. A valid
+        proof is used up by the request, whatever its answer.
       security: []
+      parameters:
+        - $ref: "#/components/parameters/PasswordProof"
       requestBody:
         required: true
         content:
@@ -289,9 +464,20 @@ paths:
               schema:
                 $ref: "#/components/schemas/AuthResult"
         "400":
-          $ref: "#/components/responses/InvalidJSON"
+          description: The body is not acceptable JSON (`invalid_json`, see `InvalidJSON`), or the proof is malformed, sent twice, sent beside a password or with a `Content-Encoding` (`invalid_proof`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                invalidJSON:
+                  value: { error: invalid_json }
+                invalidProof:
+                  value: { error: invalid_proof }
+        "409":
+          $ref: "#/components/responses/ProofSpent"
         "401":
-          description: Unknown login or wrong password.
+          description: Unknown login, wrong password, or a proof that does not fit the request.
           content:
             application/json:
               schema:
@@ -2656,7 +2842,50 @@ components:
         whenever METRICS_ENABLED=true (startup refuses the combination
         without it).
 
+  parameters:
+    PasswordProof:
+      name: Ovumcy-Proof
+      in: header
+      required: false
+      description: |
+        Takes the place of the password: `<ticket>.<KE3>.<confirm>`, where
+        `ticket` comes from `POST /auth/opaque/start` and the other two are 32
+        bytes each in standard base64 with padding. `confirm` covers the exact
+        bytes of the body, so a request that carries it must not be compressed
+        or re-encoded on the way. At most 512 bytes. It is a credential: do not
+        log it.
+      schema:
+        type: string
+        format: password
+        maxLength: 512
+
   responses:
+    ProofExpired:
+      description: The ticket is no longer good. It expired, belongs to another login or another process of the server. Begin again with a new first request.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          examples:
+            proofExpired:
+              value: { error: proof_expired }
+    ProofSpent:
+      description: |
+        Nothing was done with this request. `proof_expired`: the proof is too
+        old, belongs to another process of the server, the account changed since
+        the first request, or the server could not store that the proof is used;
+        begin again once with a new first request. `proof_used`: an earlier
+        request came with the same proof, and it may still be running or have
+        succeeded; do not begin again without asking the person.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          examples:
+            proofExpired:
+              value: { error: proof_expired }
+            proofUsed:
+              value: { error: proof_used }
     Unauthorized:
       description: Missing/invalid/expired bearer session token.
       content:
@@ -2825,9 +3054,26 @@ components:
       required: [login, password]
       additionalProperties: false
 
+    RecordRegistrationRequest:
+      type: object
+      description: Registration with an OPAQUE record in place of the password.
+      properties:
+        login:
+          type: string
+          maxLength: 254
+          description: The login named in `POST /auth/opaque/register`; the rules of `CredentialsRequest` apply.
+        ticket:
+          type: string
+          description: From `POST /auth/opaque/register`, unchanged.
+        registration_record:
+          type: string
+          description: 129 bytes in standard base64 with padding.
+      required: [login, ticket, registration_record]
+      additionalProperties: false
+
     LoginRequest:
       type: object
-      description: Login request body. `device_id` is optional and additive; clients that omit it behave as before.
+      description: Login request body. `password` is required unless the request carries `Ovumcy-Proof`, and refused beside it. `device_id` is optional and additive; clients that omit it behave as before.
       properties:
         login:
           type: string
@@ -2839,8 +3085,8 @@ components:
         device_id:
           type: string
           maxLength: 128
-          description: An id of a device already attached to the account (`POST /sync/devices`). Only consulted when the login's failed-attempt budget is spent; advertised as `login_device_id` in the capability document.
-      required: [login, password]
+          description: An id of a device already attached to the account (`POST /sync/devices`). Only consulted when the login's failed-attempt budget is spent; advertised as `login_device_id` in the capability document. Not read beside `Ovumcy-Proof`, where `POST /auth/opaque/start` has named it.
+      required: [login]
       additionalProperties: false
 
     ChangePasswordRequest:

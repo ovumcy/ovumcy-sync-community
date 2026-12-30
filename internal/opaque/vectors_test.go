@@ -207,7 +207,7 @@ func newSignInFixture(t testing.TB, id string) *signInFixture {
 	if id == "unknown-name" {
 		unknown = unhex(t, v.RecordHex)
 	} else {
-		f.account = Account{ID: "account-1", Stored: storedRecord{"1", unhex(t, v.RecordHex)}.String()}
+		f.account = Account{ID: "account-1", Name: f.name, Stored: storedRecord{"1", unhex(t, v.RecordHex)}.String()}
 	}
 	keys := vectors.Servers[v.Server]
 	server, err := NewServer(v.Server, []KeySet{{
@@ -240,6 +240,11 @@ func (f *signInFixture) start(t testing.TB) ProofStart {
 	return start
 }
 
+// open opens a proof whose ticket nobody has used.
+func (f *signInFixture) open(purpose Purpose, text string) (*OpenedProof, error) {
+	return f.server.OpenProof(purpose, text, func([]byte, time.Time) error { return nil })
+}
+
 // proof is the header the app would send for the published action.
 func (f *signInFixture) proof(t testing.TB, ticket string) string {
 	t.Helper()
@@ -254,12 +259,9 @@ func TestPublishedSignInsRunThroughTheServer(t *testing.T) {
 			if start.KE2 != b64(unhex(t, f.vector.Ke2Hex)) || start.Profile != 1 {
 				t.Fatalf("KE2 or profile differs: %+v", start)
 			}
-			opened, err := f.server.OpenProof(f.vector.Purpose, f.proof(t, start.Ticket))
+			opened, err := f.open(f.vector.Purpose, f.proof(t, start.Ticket))
 			if err != nil {
 				t.Fatal(err)
-			}
-			if len(opened.TicketID) != 16 || !opened.Expires.Equal(f.clock.Add(2*time.Minute)) {
-				t.Errorf("ticket id %x, expires %v", opened.TicketID, opened.Expires)
 			}
 			wantBytes(t, "session key", opened.ticket.sessionKey, unhex(t, f.vector.SessionHex))
 			confirmed, err := opened.Confirm(f.vector.Target, []byte(f.vector.BodyUtf8))
@@ -334,7 +336,7 @@ func TestAPasswordChangeCarriesTheNewRecord(t *testing.T) {
 // prove runs the published action to the end.
 func (f *signInFixture) prove(t testing.TB, start ProofStart) *Proof {
 	t.Helper()
-	opened, err := f.server.OpenProof(f.vector.Purpose, f.proof(t, start.Ticket))
+	opened, err := f.open(f.vector.Purpose, f.proof(t, start.Ticket))
 	if err != nil {
 		t.Fatal(err)
 	}

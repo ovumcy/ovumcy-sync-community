@@ -4,14 +4,14 @@
 // section 2.6.1 of the protocol specification in ovumcy/ovumcy-app.
 //
 // The project wrote this code itself, on curve and hash libraries. Nobody
-// outside the project has reviewed it, and no route uses it yet.
+// outside the project has reviewed it.
 //
 // The package knows neither HTTP nor a database. A caller has three duties that
 // it cannot check: it counts every StartProof and StartRecord in the limits of
-// the name (StartProof for a password change twice), it marks the ticket of an
-// OpenedProof as used, and it stores a record only while the key set it names
-// is still stored. An action takes a *Proof, never an OpenedProof: only For
-// says whose password it was.
+// the name (StartProof for a password change twice), the mark it hands to
+// OpenProof succeeds once for a ticket, and it stores a record only while the
+// key set it names is still stored. An action takes its account from
+// Proof.Allows: only For says whose password it was.
 package opaque
 
 import (
@@ -59,7 +59,7 @@ const (
 var proofPurposes = map[Kind][]Purpose{
 	KindSync: {
 		SignIn, ChangePassword, RecoveryCode, TOTPEnroll, TOTPDisable, DeleteAccount, RecoveryKey,
-		RemoveDevice, StateWrite, Rekey,
+		CancelReset, RemoveDevice, StateWrite, Rekey,
 	},
 	KindAccount: {
 		SignIn, ChangePassword, RecoveryCode, TOTPEnroll, TOTPDisable, DeleteAccount, RecoveryKey,
@@ -78,8 +78,11 @@ var (
 	ErrTicket = errors.New("opaque: ticket not valid")
 	// ErrProof: KE3 or the confirmation is wrong.
 	ErrProof = errors.New("opaque: proof refused")
-	// ErrPurpose: this kind of server has no such purpose.
+	// ErrPurpose: this kind of server has no such purpose, or the proof is for
+	// another one.
 	ErrPurpose = errors.New("opaque: unknown purpose")
+	// ErrAccount: the account given to StartProof has another name.
+	ErrAccount = errors.New("opaque: account of another name")
 	// ErrKeys: the key sets given to NewServer are not usable.
 	ErrKeys = errors.New("opaque: unusable server keys")
 )
@@ -136,6 +139,7 @@ func NewServer(kind Kind, sets []KeySet) (*Server, error) {
 // name without an account.
 type Account struct {
 	ID     string
+	Name   string // The name of the same row, after the server's normalisation.
 	Stored string // The credential column, whatever it holds.
 }
 
@@ -152,10 +156,14 @@ type ProofStart struct {
 // StartProof answers KE1. A name without an account, an account without a
 // usable record and one whose key set is gone are answered alike, from the
 // record for unknown names. For a password change, and only then, the request
-// for the new record comes with it.
+// for the new record comes with it. An account of another name is refused: the
+// answer would test a password under the key of name.
 func (s *Server) StartProof(purpose Purpose, name string, account Account, ke1, registrationRequest string) (ProofStart, error) {
 	if !slices.Contains(proofPurposes[s.kind], purpose) {
 		return ProofStart{}, ErrPurpose
+	}
+	if account.ID != "" && account.Name != name {
+		return ProofStart{}, ErrAccount
 	}
 	if (purpose == ChangePassword) != (registrationRequest != "") {
 		return ProofStart{}, ErrMessage
@@ -220,23 +228,20 @@ func (s *Server) usableRecord(account Account) (storedRecord, bool) {
 	return record, false
 }
 
-// OpenedProof is a ticket that opened, with the right KE3 beside it: whoever
-// sent it knows the password. That alone allows no action yet. The caller marks
-// TicketID as used, in the transaction of the action, or by itself when the
-// action is refused.
+// OpenedProof is a ticket that opened, with the right KE3 beside it, and is
+// marked as used: whoever sent it knows the password of some name. That alone
+// allows no action yet.
 type OpenedProof struct {
-	TicketID []byte
-	Expires  time.Time
-
-	server       *Server
 	purpose      Purpose
 	ticket       proofTicket
 	confirmation []byte
 }
 
 // OpenProof checks the text <ticket>.<KE3>.<confirm>. It needs no body, so a
-// caller runs it before it reads one.
-func (s *Server) OpenProof(purpose Purpose, text string) (*OpenedProof, error) {
+// caller runs it before it reads one. When KE3 is right, and only then, it calls
+// mark, which stores for good that the ticket is used and fails when it was
+// before. Without that there is no proof: an error of mark comes back as it is.
+func (s *Server) OpenProof(purpose Purpose, text string, mark func(ticketID []byte, expires time.Time) error) (*OpenedProof, error) {
 	if !slices.Contains(proofPurposes[s.kind], purpose) {
 		return nil, ErrPurpose
 	}
@@ -255,10 +260,10 @@ func (s *Server) OpenProof(purpose Purpose, text string) (*OpenedProof, error) {
 	if !equal(ticket.ke3, ke3) {
 		return nil, ErrProof
 	}
-	return &OpenedProof{
-		TicketID: ticket.id, Expires: expires,
-		server: s, purpose: purpose, ticket: ticket, confirmation: confirmation,
-	}, nil
+	if err := mark(ticket.id, expires); err != nil {
+		return nil, err
+	}
+	return &OpenedProof{purpose: purpose, ticket: ticket, confirmation: confirmation}, nil
 }
 
 // ConfirmedProof is a proof whose target and body are the ones the app meant.
@@ -275,7 +280,20 @@ func (p *OpenedProof) Confirm(target string, body []byte) (*ConfirmedProof, erro
 }
 
 // Proof allows one action for one account.
-type Proof struct{ opened *OpenedProof }
+type Proof struct {
+	opened    *OpenedProof
+	accountID string
+}
+
+// Allows returns the id of the account whose password was proved for purpose.
+// An action asks for its own purpose and acts on that account and no other. A
+// nil or an empty proof allows nothing.
+func (p *Proof) Allows(purpose Purpose) (accountID string, err error) {
+	if p == nil || p.opened == nil || p.opened.purpose != purpose {
+		return "", ErrPurpose
+	}
+	return p.accountID, nil
+}
 
 // For checks that the proof is of this account and of the credential it has
 // now. With a session the account is the session's. The caller makes the write
@@ -287,14 +305,14 @@ func (p *ConfirmedProof) For(account Account) (*Proof, error) {
 	if !equal(p.opened.ticket.credential, digest(account.Stored)) {
 		return nil, ErrTicket
 	}
-	return &Proof{opened: p.opened}, nil
+	return &Proof{opened: p.opened, accountID: account.ID}, nil
 }
 
 // NewStored checks the new record of a password change and returns the
 // credential to store.
 func (p *Proof) NewStored(record string) (string, error) {
-	if p.opened.purpose != ChangePassword {
-		return "", ErrPurpose
+	if _, err := p.Allows(ChangePassword); err != nil {
+		return "", err
 	}
 	return newStored(p.opened.ticket.newKeyID, record)
 }

@@ -30,7 +30,8 @@ Every authentication outcome and every refused gate writes one entry with `msg` 
 | `reason` | Only on `sessions_ended`: `device_dropped` (a new device took the place of the one unused for longest), `device_removed` (`DELETE /sync/devices/{device_id}`) or `session_cap` (a sign-in past `MAX_SESSIONS_PER_ACCOUNT`) |
 | `sessions` | Only on `sessions_ended`: how many sessions ended. The device and the sessions are never named; this entry has no `status` |
 
-Events: `register`, `login`, `totp_challenge`, `totp_enroll_start`, `totp_enable`, `totp_disable`,
+Events: `register`, `login`, `register_start` and `sign_in_start` (the first request of a
+registration and of a sign-in with OPAQUE), `totp_challenge`, `totp_enroll_start`, `totp_enable`, `totp_disable`,
 `password_change`, `password_reset_request`, `password_reset`, `password_reset_cancel` (the owner
 cancelling a held reset), `recovery_code_regenerate`, `account_delete`, `session_revoke` (client
 logout and the bridge revoke), `managed_session`, `managed_account_purge`, `managed_recovery_key`,
@@ -53,6 +54,11 @@ sign-in is a `totp_challenge` failure, one completing enrollment a `totp_enable`
 a password reset a `password_reset` failure, `error_code` naming which. Successes log at INFO,
 refusals and failures at WARN, 500s at ERROR. The route table is `auditRouteEvents`; a test checks every key against the
 registered routes.
+
+With OPAQUE the app learns first that a password was wrong and sends no second request. A wrong
+password is then a `sign_in_start` that no `login` follows, and it names no account, because the
+server cannot tell. Many of them in a short time are what `login` failures are for a password. The
+`Ovumcy-Proof` header and the messages in the bodies are never logged.
 
 The login string is never logged, with or without `LOG_CLIENT_IP`. The client address is off by
 default: it is personal data, and the account id and limiter class already say who and what. Turn it

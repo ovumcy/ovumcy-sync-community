@@ -45,6 +45,7 @@ type Server struct {
 	// registerFailLimiter counts, per client address over registerFailureWindow,
 	// the registrations refused because the login was taken.
 	registerFailLimiter *security.RateLimiter
+	startCharges        startCharges
 	allowedOrigins      map[string]struct{}
 	allowedHosts        map[string]struct{}
 	registrationOff     bool
@@ -201,6 +202,8 @@ func (s *Server) routes() {
 	s.handleRoute("GET /metrics", "", http.HandlerFunc(s.handleMetrics))
 	s.handleRoute("POST /auth/register", "auth_register", http.HandlerFunc(s.handleRegister))
 	s.handleRoute("POST /auth/login", "auth_login", http.HandlerFunc(s.handleLogin))
+	s.handleRoute("POST /auth/opaque/register", "auth_opaque_register", http.HandlerFunc(s.handleOpaqueRegister))
+	s.handleRoute("POST /auth/opaque/start", "auth_opaque_start", http.HandlerFunc(s.handleOpaqueStart))
 	s.handleRoute("POST /auth/change-password", "auth_change_password", s.withAuth(s.handleChangePassword))
 	s.handleRoute("POST /auth/forgot-password", "auth_forgot_password", http.HandlerFunc(s.handleForgotPassword))
 	s.handleRoute("POST /auth/reset-password", "auth_reset_password", http.HandlerFunc(s.handleResetPassword))
@@ -280,7 +283,7 @@ func (s *Server) ServeHTTP(rawWriter http.ResponseWriter, request *http.Request)
 			return
 		}
 		writer.Header().Set("Access-Control-Allow-Origin", origin)
-		writer.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+		writer.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, "+proofHeader)
 		writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		writer.Header().Set("Access-Control-Expose-Headers", "Retry-After")
 	} else if isCrossSiteFetch(request) && !isOperatorProbePath(request.URL.Path) {
@@ -606,15 +609,27 @@ func (s *Server) handleRegister(writer http.ResponseWriter, request *http.Reques
 		}
 	}()
 
-	var payload credentialsRequest
+	var payload registerRequest
 	if !decodeJSON(writer, request, &payload, 4<<10) {
 		return
 	}
 
-	result, err := s.auth.Register(request.Context(), payload.Login, payload.Password)
+	var result services.AuthResult
+	var err error
+	withRecord := payload.Ticket != "" || payload.RegistrationRecord != ""
+	switch {
+	case withRecord && payload.Password != "":
+		err = services.ErrInvalidRegistrationInput
+	case withRecord:
+		result, err = s.auth.RegisterWithRecord(request.Context(), payload.Login, payload.Ticket, payload.RegistrationRecord)
+	default:
+		result, err = s.auth.Register(request.Context(), payload.Login, payload.Password)
+	}
 	if err != nil {
 		switch {
-		case errors.Is(err, services.ErrInvalidRegistrationInput):
+		case errors.Is(err, services.ErrProofExpired):
+			writeError(writer, http.StatusConflict, "proof_expired")
+		case errors.Is(err, services.ErrInvalidRegistrationInput), errors.Is(err, services.ErrProofMalformed):
 			writeError(writer, http.StatusBadRequest, "invalid_registration_input")
 		case errors.Is(err, services.ErrRegistrationFailed):
 			keepFailureSlot = true
@@ -627,16 +642,24 @@ func (s *Server) handleRegister(writer http.ResponseWriter, request *http.Reques
 		return
 	}
 
+	if withRecord {
+		s.startCharges.take(payload.Ticket).name()
+	}
 	noteAuditAccount(writer, result.AccountID)
 	writeJSON(writer, http.StatusCreated, result)
 }
 
 func (s *Server) handleLogin(writer http.ResponseWriter, request *http.Request) {
+	if len(request.Header.Values(proofHeader)) > 0 {
+		s.handleLoginWithProof(writer, request)
+		return
+	}
+
 	// The per-IP slot is refunded on every password success, a TOTP
 	// challenge included: at the credential budget, sign-ins behind one
 	// address must not lock each other out; only failures stay charged.
 	// Challenge minting stays metered by the identifier slot below.
-	ipSlot, ok := reserveUnderLimiter(s.authLimiter, writer, request.URL.Path+":"+s.clientIPForRateLimit(request))
+	ipSlot, ok := reserveUnderLimiter(s.authLimiter, writer, s.loginAddressKey(request))
 	if !ok {
 		return
 	}
@@ -646,71 +669,45 @@ func (s *Server) handleLogin(writer http.ResponseWriter, request *http.Request) 
 		return
 	}
 
-	// Per-identifier ceiling layered on top of per-IP. The per-IP limit
-	// alone is bypassable by a distributed attacker (bot-net) brute-forcing
-	// one victim's password / 2FA across many source IPs. Keying the
-	// secondary bucket on the normalized login string forces all those IPs
-	// to share one quota for that identifier, capping practical brute
-	// throughput against a single account. Only failures stay charged: a
-	// login that issues a session refunds its slot. A password success that
-	// stops at a TOTP challenge stays charged, so a stolen password cannot
-	// mint challenges past the ceiling.
-	//
-	// Anyone who knows a login can spend that shared quota, so a spent bucket
-	// must not shut the owner out. A request that names a device
-	// (`device_id`, optional) still proceeds when the bucket is spent, charged
-	// to its own bucket keyed on the login and that device at the same
-	// budget; it succeeds only when the password is right AND the device is
-	// attached to the account, and any other outcome is the ordinary wrong
-	// credential answer. The per-login guess ceiling for a caller that names
-	// no device (or an unattached one) is unchanged, and a device id that
-	// matches nothing confirms no password. The per-IP slot above and the
-	// per-account session-issue budget still apply.
-	identifierSlot, ok := s.reserveLoginIdentifier(payload.Login)
-	// Trimmed like the attach path, so the stored id and the one named here
-	// compare equal and key one bucket.
-	payload.DeviceID = strings.TrimSpace(payload.DeviceID)
-	deviceID := ""
-	var deviceSlot security.Reservation
+	// Only failures stay charged: a login that issues a session refunds its
+	// slot. A password success that stops at a TOTP challenge stays charged, so
+	// a stolen password cannot mint challenges past the ceiling. On the device
+	// path the login succeeds only when the password is right AND the device is
+	// attached to the account; any other outcome is the ordinary wrong
+	// credential answer, so a device id that matches nothing confirms no
+	// password. The per-account session-issue budget still applies.
+	budget, ok := s.reserveLogin(writer, payload.Login, payload.DeviceID)
 	if !ok {
-		key, usable := loginDeviceKey(payload.Login, payload.DeviceID)
-		if !usable {
-			writeRateLimited(s.authLimiter, writer, identifierSlot)
-			return
-		}
-		deviceSlot, ok = reserveUnderLimiter(s.authLimiter, writer, key)
-		if !ok {
-			return
-		}
-		deviceID = payload.DeviceID
-	}
-
-	result, err := s.auth.LoginFromDevice(withPendingResetAudit(writer, request), payload.Login, payload.Password, deviceID)
-	if err == nil {
-		s.authLimiter.Refund(ipSlot)
-		if result.TOTPChallenge == nil {
-			if deviceID != "" {
-				s.authLimiter.Refund(deviceSlot)
-			} else {
-				s.authLimiter.Refund(identifierSlot)
-			}
-		}
-	}
-	if err != nil {
-		switch {
-		case errors.Is(err, services.ErrInvalidCredentials):
-			writeError(writer, http.StatusUnauthorized, "invalid_credentials")
-		case errors.Is(err, services.ErrTOTPNotConfigured):
-			// An enrolled 2FA account on a server whose field encryption key is
-			// no longer configured: fail closed instead of issuing a
-			// password-only session. Mirrors the 503 the TOTP endpoints return.
-			writeError(writer, http.StatusServiceUnavailable, "totp_not_configured")
-		default:
-			internalError(writer, err)
-		}
 		return
 	}
 
+	result, err := s.auth.LoginFromDevice(withPendingResetAudit(writer, request), payload.Login, payload.Password, budget.deviceID)
+	if err != nil {
+		writeLoginError(writer, err)
+		return
+	}
+	s.authLimiter.Refund(ipSlot)
+	if result.TOTPChallenge == nil {
+		s.authLimiter.Refund(budget.charged())
+	}
+	writeLoginResult(writer, result)
+}
+
+func writeLoginError(writer http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, services.ErrInvalidCredentials):
+		writeError(writer, http.StatusUnauthorized, "invalid_credentials")
+	case errors.Is(err, services.ErrTOTPNotConfigured):
+		// An enrolled 2FA account on a server whose field encryption key is
+		// no longer configured: fail closed instead of issuing a
+		// password-only session. Mirrors the 503 the TOTP endpoints return.
+		writeError(writer, http.StatusServiceUnavailable, "totp_not_configured")
+	default:
+		internalError(writer, err)
+	}
+}
+
+func writeLoginResult(writer http.ResponseWriter, result services.AuthResult) {
 	noteAuditAccount(writer, result.AccountID)
 	if result.TOTPChallenge != nil {
 		noteAuditOutcome(writer, "totp_challenge_issued")
@@ -2499,9 +2496,13 @@ func encodedBlobRequestLimit(maxBlobBytes int) int64 {
 	return base64Bytes + 8<<10
 }
 
-type credentialsRequest struct {
-	Login    string `json:"login"`
-	Password string `json:"password"`
+// registerRequest holds the password, or in its place the registration record
+// and the ticket that POST /auth/opaque/register gave for it.
+type registerRequest struct {
+	Login              string `json:"login"`
+	Password           string `json:"password"`
+	Ticket             string `json:"ticket"`
+	RegistrationRecord string `json:"registration_record"`
 }
 
 // loginRequest is the login body: credentials plus an optional device id.

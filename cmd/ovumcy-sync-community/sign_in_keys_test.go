@@ -43,8 +43,9 @@ func startSignInKeys(t *testing.T, dbPath string, fieldKey []byte) {
 		t.Fatalf("open: %v", err)
 	}
 	defer func() { _ = store.Close() }()
-	if err := openSignInKeys(context.Background(), store, config.Config{FieldEncryptionKey: fieldKey}); err != nil {
-		t.Fatalf("start: %v", err)
+	server, err := openSignInKeys(context.Background(), store, config.Config{FieldEncryptionKey: fieldKey})
+	if err != nil || server == nil {
+		t.Fatalf("start: %v, %v", server != nil, err)
 	}
 }
 

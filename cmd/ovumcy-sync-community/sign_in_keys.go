@@ -10,23 +10,29 @@ import (
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/config"
 	"github.com/ovumcy/ovumcy-sync-community/internal/db"
+	"github.com/ovumcy/ovumcy-sync-community/internal/opaque"
 	"github.com/ovumcy/ovumcy-sync-community/internal/services"
 )
 
 // openSignInKeys makes the server's sign-in keys at the first start and checks
 // on every later one that they open. Keys that do not open stop the start; it
-// never makes new ones in their place.
-func openSignInKeys(ctx context.Context, store *db.Store, cfg config.Config) error {
+// never makes new ones in their place. It returns the one server object of the
+// process: the tickets it gives open in no other.
+func openSignInKeys(ctx context.Context, store *db.Store, cfg config.Config) (*opaque.Server, error) {
 	keys, err := services.OpenSignInKeys(ctx, store, cfg.FieldEncryptionKey, cfg.FieldEncryptionKeyPrevious)
 	switch {
 	case errors.Is(err, services.ErrSignInKeysLocked):
-		return fmt.Errorf("%w: the server's sign-in keys are encrypted and FIELD_ENCRYPTION_KEY is not set or not the key they were encrypted under: set the right value, and after a rotation list the old one in FIELD_ENCRYPTION_KEY_PREVIOUS; only if that value is lost, make new keys with `ovumcy-sync-community replace-sign-in-keys` (docs/troubleshooting.md)", err)
+		return nil, fmt.Errorf("%w: the server's sign-in keys are encrypted and FIELD_ENCRYPTION_KEY is not set or not the key they were encrypted under: set the right value, and after a rotation list the old one in FIELD_ENCRYPTION_KEY_PREVIOUS; only if that value is lost, make new keys with `ovumcy-sync-community replace-sign-in-keys` (docs/troubleshooting.md)", err)
 	case errors.Is(err, services.ErrSignInKeysDamaged):
-		return fmt.Errorf("%w: restore the database from a backup, or make new keys with `ovumcy-sync-community replace-sign-in-keys` (docs/troubleshooting.md)", err)
+		return nil, fmt.Errorf("%w: restore the database from a backup, or make new keys with `ovumcy-sync-community replace-sign-in-keys` (docs/troubleshooting.md)", err)
 	case errors.Is(err, services.ErrSignInKeysMissing):
-		return fmt.Errorf("%w: accounts sign in with keys of this server that the database no longer holds: restore the database from a backup, or make new keys with `ovumcy-sync-community replace-sign-in-keys -confirm`, after which each of these accounts resets its password with the recovery code (docs/troubleshooting.md)", err)
+		return nil, fmt.Errorf("%w: accounts sign in with keys of this server that the database no longer holds: restore the database from a backup, or make new keys with `ovumcy-sync-community replace-sign-in-keys -confirm`, after which each of these accounts resets its password with the recovery code (docs/troubleshooting.md)", err)
 	case err != nil:
-		return fmt.Errorf("open sign-in keys: %w", err)
+		return nil, fmt.Errorf("open sign-in keys: %w", err)
+	}
+	server, err := services.NewSignInServer(keys)
+	if err != nil {
+		return nil, err // codecov:ignore -- OpenSignInKeys has read every set with the lengths and the key that NewServer asks for; only a record for unknown names that was changed under the right field key gets here.
 	}
 	if !keys.Encrypted {
 		log.Print("WARNING: FIELD_ENCRYPTION_KEY is not set, so the server's sign-in keys are stored unencrypted and a copy of the database is enough to guess passwords; set it to the output of `openssl rand -hex 32`, keep it apart from the database backup, and restart")
@@ -34,7 +40,7 @@ func openSignInKeys(ctx context.Context, store *db.Store, cfg config.Config) err
 	if keys.WereReadable {
 		log.Print("the server's sign-in keys were stored unencrypted and are encrypted under FIELD_ENCRYPTION_KEY now; destroy older copies of the database")
 	}
-	return nil
+	return server, nil
 }
 
 // runReplaceSignInKeys backs the `replace-sign-in-keys` operator subcommand. It
