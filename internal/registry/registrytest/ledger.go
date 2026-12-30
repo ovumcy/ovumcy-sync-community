@@ -163,6 +163,15 @@ func (l *Ledger) Deliver(sender Party, recipientID string) registry.Signed {
 	return registry.Signed{Body: body, Sig: sender.signature("ovumcy/v2/epoch-delivery-sig", sha256.Sum256(body))}
 }
 
+// Replacement is sender's signature for next, a recovery package of the newest
+// entry, to replace stored without a new entry.
+func (l *Ledger) Replacement(sender Party, stored, next []byte) string {
+	newest := l.Newest()
+	storedHash, nextHash := sha256.Sum256(stored), sha256.Sum256(next)
+	return hex.EncodeToString(ed25519.Sign(sender.sign, slices.Concat([]byte("ovumcy/v2/package-replace-sig"),
+		must(hex.DecodeString(newest.ScopeID)), newest.Hash[:], storedHash[:], nextHash[:])))
+}
+
 // DeliverAll seals the epoch key to every listed device.
 func (l *Ledger) DeliverAll(sender Party) []registry.Signed {
 	var deliveries []registry.Signed

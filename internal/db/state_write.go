@@ -1,6 +1,7 @@
 package db
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -16,16 +17,20 @@ var (
 	// ErrStartOverRequired refuses a first registry entry that would be stored
 	// beside a protocol 1 backup or package. Only a start-over replaces those.
 	ErrStartOverRequired = errors.New("start_over_required")
+	// ErrRecoveryPackageConflict refuses the replacement of a recovery package
+	// that is not the stored one.
+	ErrRecoveryPackageConflict = errors.New("recovery_package_conflict")
 )
 
 // StateHead names the state a write replaces. RegistryHashHex is empty and
 // NewestBody nil without a registry; BlobGeneration is 0 and BlobChecksumHex
-// empty without a blob.
+// empty without a blob; RecoveryPackageBody is nil without a protocol 2 package.
 type StateHead struct {
 	RegistryHashHex      string
 	NewestBody           []byte
 	BlobGeneration       int64
 	BlobChecksumHex      string
+	RecoveryPackageBody  []byte
 	HasRecoveryPackageV1 bool
 	// ExpectedEntry is the entry the managed service remembers while the chain
 	// lacks it; nil otherwise and on every self-hosted account.
@@ -40,6 +45,7 @@ SELECT
   (SELECT body FROM device_registry_entries WHERE account_id = ?1 ORDER BY seq DESC LIMIT 1),
   COALESCE((SELECT generation FROM encrypted_blobs WHERE account_id = ?1), 0),
   COALESCE((SELECT checksum_sha256 FROM encrypted_blobs WHERE account_id = ?1), ''),
+  (SELECT body FROM recovery_packages_v2 WHERE account_id = ?1),
   EXISTS (SELECT 1 FROM recovery_key_packages WHERE account_id = ?1),
   (SELECT seq FROM managed_expected_entries WHERE account_id = ?1),
   (SELECT entry_hash FROM managed_expected_entries WHERE account_id = ?1),
@@ -56,8 +62,8 @@ func readStateHead(ctx context.Context, querier rowQueryer, accountID string) (S
 	var expectedSeq sql.NullInt64
 	var expectedHash sql.NullString
 	if err := querier.QueryRowContext(ctx, stateHeadSQL, accountID).Scan(
-		&head.RegistryHashHex, &head.NewestBody, &head.BlobGeneration, &head.BlobChecksumHex, &head.HasRecoveryPackageV1,
-		&expectedSeq, &expectedHash, &head.BridgeStateWrites); err != nil {
+		&head.RegistryHashHex, &head.NewestBody, &head.BlobGeneration, &head.BlobChecksumHex,
+		&head.RecoveryPackageBody, &head.HasRecoveryPackageV1, &expectedSeq, &expectedHash, &head.BridgeStateWrites); err != nil {
 		return StateHead{}, fmt.Errorf("read state head: %w", err)
 	}
 	if expectedSeq.Valid {
@@ -79,7 +85,12 @@ type StateWrite struct {
 	// ExpectedChecksumHex names the backup that the write replaces, empty for
 	// none. An append without a blob replaces none (NamesStoredBlob).
 	ExpectedChecksumHex string
-	Entries             []models.RegistryEntry
+	// Entries is empty only in a write that replaces the recovery package alone.
+	Entries []models.RegistryEntry
+	// ReplacedPackageBody is the package such a write was signed to replace.
+	ReplacedPackageBody []byte
+	// Newest names the newest entry after the write.
+	Newest models.RegistryHead
 	// Epoch is the newest entry's.
 	Epoch int64
 	// RecoveryKeyID names the newest entry's recovery key.
@@ -114,6 +125,17 @@ func (w StateWrite) Follows(head StateHead) error {
 func (w StateWrite) NamesStoredBlob(head StateHead) error {
 	if (w.Blob != nil || w.StartOver) && head.BlobChecksumHex != w.ExpectedChecksumHex {
 		return ErrStaleGeneration
+	}
+	return nil
+}
+
+// ReplacesStoredPackage reports ErrRecoveryPackageConflict for a write without
+// an entry whose signature names another package than the stored one, or none.
+// Only that comparison keeps a copy of an earlier request from putting an
+// earlier package back.
+func (w StateWrite) ReplacesStoredPackage(head StateHead) error {
+	if len(w.Entries) == 0 && (len(w.ReplacedPackageBody) == 0 || !bytes.Equal(head.RecoveryPackageBody, w.ReplacedPackageBody)) {
+		return ErrRecoveryPackageConflict
 	}
 	return nil
 }
@@ -217,6 +239,9 @@ func (s *Store) admitStateWrite(ctx context.Context, tx *sql.Tx, write StateWrit
 		return err
 	}
 	if err := write.BringsExpectedEntry(head); err != nil {
+		return err
+	}
+	if err := write.ReplacesStoredPackage(head); err != nil {
 		return err
 	}
 	if !guard.Managed {

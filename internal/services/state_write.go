@@ -13,8 +13,9 @@ import (
 
 var (
 	// ErrInvalidStateWrite: the request as a whole is not a state write (an
-	// unknown operation, no entry, a missing expected value, or an epoch
-	// advance without everything it must bring).
+	// unknown operation, no entry and no replacement of the recovery package, a
+	// missing expected value, or an epoch advance without everything it must
+	// bring).
 	ErrInvalidStateWrite     = errors.New("invalid_state_write")
 	ErrInvalidRegistryEntry  = errors.New("invalid_registry_entry")
 	ErrRegistryEntryTooLarge = errors.New("registry_entry_too_large")
@@ -38,6 +39,9 @@ var (
 	// ErrProtocol2Required refuses a protocol 1 write on an account whose
 	// devices sign a registry.
 	ErrProtocol2Required = errors.New("protocol_2_required")
+	// ErrRecoveryPackageConflict: the stored recovery package is not the one
+	// that the replacement names.
+	ErrRecoveryPackageConflict = errors.New("recovery_package_conflict")
 )
 
 // The operations of a state write.
@@ -56,10 +60,12 @@ type SignedObject = registry.Signed
 // StateWriteInput is POST /sync/state's body. A nil ExpectedRegistryHashHex
 // means that no registry is stored.
 type StateWriteInput struct {
-	Operation               string
-	Entries                 []SignedObject
-	Deliveries              []SignedObject
-	RecoveryPackage         *SignedObject
+	Operation       string
+	Entries         []SignedObject
+	Deliveries      []SignedObject
+	RecoveryPackage *SignedObject
+	// PackageReplacement comes with a write that has no entry and only then.
+	PackageReplacement      *PackageReplacement
 	Blob                    *PutBlobInput
 	ExpectedRegistryHashHex *string
 	ExpectedGeneration      *int64
@@ -69,6 +75,13 @@ type StateWriteInput struct {
 	// Permission is a managed account's state permission token, ignored where
 	// none is needed.
 	Permission string
+}
+
+// PackageReplacement is the sender's signature over the recovery package it
+// brings and the stored one, named by the SHA-256 of its body, that it replaces.
+type PackageReplacement struct {
+	ReplacesHex string
+	SigHex      string
 }
 
 // ExpectedChecksum is a request's expected_checksum_sha256: the SHA-256 of the
@@ -127,7 +140,7 @@ func (input StateWriteInput) ChangesPhrase() bool {
 func (input StateWriteInput) checkShape() error {
 	switch {
 	case input.Operation != StateAppend && input.Operation != StateStartOver,
-		len(input.Entries) == 0,
+		(len(input.Entries) == 0 || input.PackageReplacement != nil) && !input.replacesPackageAlone(),
 		input.ExpectedRegistryHashHex != nil && !checksumPattern.MatchString(*input.ExpectedRegistryHashHex),
 		input.ExpectedGeneration == nil || *input.ExpectedGeneration < 0,
 		input.Blob == nil && input.ExpectedChecksum.Sent,
@@ -137,10 +150,23 @@ func (input StateWriteInput) checkShape() error {
 	return nil
 }
 
+// replacesPackageAlone reports whether the request has the one form without an
+// entry: a recovery package with its replacement signature and nothing else.
+func (input StateWriteInput) replacesPackageAlone() bool {
+	return input.Operation == StateAppend && input.PackageReplacement != nil && input.RecoveryPackage != nil &&
+		len(input.Entries) == 0 && len(input.Deliveries) == 0 && input.Blob == nil &&
+		input.ExpectedRegistryHashHex != nil && checksumPattern.MatchString(input.PackageReplacement.ReplacesHex)
+}
+
 // WriteState changes an account's protocol 2 state in one transaction or not
 // at all, and returns the newest entry and the stored generation. It checks
 // every object against the registry entry it belongs to before anything is
 // written; that is admission only, a device trusts its own verification.
+//
+// A write without an entry replaces the recovery package alone. It needs no
+// step-up and no permission, because a listed device signs it over the stored
+// package: a session without a device key can neither make one nor use a copy
+// of an earlier one.
 //
 // A write that needs a step-up (NeedsStepUp) checks the password before it
 // judges the objects and the code after, so a refused write spends no code
@@ -194,12 +220,11 @@ func (s *SyncService) WriteState(
 		return models.RegistryHead{}, 0, stateWriteError(err)
 	}
 
-	newest := write.Entries[len(write.Entries)-1]
 	generation := write.ExpectedGeneration
 	if write.Blob != nil {
 		generation = write.Blob.Generation
 	}
-	return models.RegistryHead{Seq: newest.Seq, EntryHashHex: newest.EntryHashHex}, generation, nil
+	return write.Newest, generation, nil
 }
 
 // judgeStateWrite checks the whole request against the stored state and
@@ -247,6 +272,7 @@ func (s *SyncService) judgeStateWrite(ctx context.Context, accountID string, inp
 		return db.StateWrite{}, err
 	}
 	newest, _ := chain.Newest()
+	write.Newest = models.RegistryHead{Seq: newest.Seq, EntryHashHex: newest.HashHex()}
 	write.Epoch = int64(newest.Epoch)
 	write.RecoveryKeyID = registry.RecoveryKeyID(newest.RecoveryKEMPK)
 	if write.StartOver && sameScope(head.NewestBody, newest) {
@@ -270,6 +296,15 @@ func (s *SyncService) judgeStateWrite(ctx context.Context, accountID string, inp
 			Epoch:         write.Epoch,
 			Body:          input.RecoveryPackage.Body,
 			SigHex:        input.RecoveryPackage.Sig,
+		}
+		if replacement := input.PackageReplacement; replacement != nil {
+			if err := registry.VerifyPackageReplacement(newest, body.SenderID, replacement.ReplacesHex, input.RecoveryPackage.Body, replacement.SigHex); err != nil {
+				return db.StateWrite{}, ErrInvalidRecoveryPackage
+			}
+			if registry.PackageHashHex(head.RecoveryPackageBody) != replacement.ReplacesHex {
+				return db.StateWrite{}, ErrRecoveryPackageConflict
+			}
+			write.ReplacedPackageBody = head.RecoveryPackageBody
 		}
 	}
 	if input.Blob != nil {
@@ -420,6 +455,8 @@ func stateWriteError(err error) error {
 		return ErrStartOverRequired
 	case errors.Is(err, db.ErrNamedEntryMissing):
 		return ErrNamedEntryMissing
+	case errors.Is(err, db.ErrRecoveryPackageConflict):
+		return ErrRecoveryPackageConflict
 	case errors.Is(err, db.ErrStatePermissionRequired):
 		return ErrStatePermissionRequired
 	case errors.Is(err, db.ErrStateWritesClosed):
