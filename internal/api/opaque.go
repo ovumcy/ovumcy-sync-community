@@ -71,8 +71,8 @@ func opaqueStartAnswer(start opaque.ProofStart) opaqueStartResponse {
 // handleOpaqueRegister answers a request for the record of a new account, or for
 // the new record of a reset. The answer tests one guess at the password of the
 // name, so it counts in the name's sign-in budget, taken or not and with a reset
-// token too, until the record is stored. It never says whether the name is
-// taken. A server that is closed to new accounts still resets.
+// token too, until the record is stored; past that budget a live reset token has
+// one of its own. It never says whether the name is taken. A server that is closed to new accounts still resets.
 func (s *Server) handleOpaqueRegister(writer http.ResponseWriter, request *http.Request) {
 	if !s.allowAuthRequest(writer, request) {
 		return
@@ -81,7 +81,7 @@ func (s *Server) handleOpaqueRegister(writer http.ResponseWriter, request *http.
 	if !decodeJSON(writer, request, &payload, 4<<10) {
 		return
 	}
-	name := payload.Login
+	name, resetAccountID := payload.Login, ""
 	begin := func() (opaque.RecordStart, error) {
 		return s.auth.StartRegistration(payload.Login, payload.RegistrationRequest)
 	}
@@ -104,15 +104,18 @@ func (s *Server) handleOpaqueRegister(writer http.ResponseWriter, request *http.
 		}
 		noteAuditAccount(writer, account.ID)
 		noteAuditOperation(writer, string(opaque.Reset))
-		name = account.Login
+		name, resetAccountID = account.Login, account.ID
 		begin = func() (opaque.RecordStart, error) {
 			return s.auth.StartResetRecord(account, payload.ResetToken, payload.RegistrationRequest)
 		}
 	}
-	nameSlot, ok := s.reserveLoginIdentifier(name)
+	slot, ok := s.reserveLoginIdentifier(name)
+	if !ok && resetAccountID != "" {
+		slot, ok = s.authLimiter.Reserve(resetRecordKey(resetAccountID))
+	}
 	if !ok {
 		noteAuditLimiter(writer, s.authLimiter)
-		writeRateLimited(s.authLimiter, writer, nameSlot)
+		writeRateLimited(s.authLimiter, writer, slot)
 		return
 	}
 	start, err := begin()
@@ -124,10 +127,19 @@ func (s *Server) handleOpaqueRegister(writer http.ResponseWriter, request *http.
 		internalError(writer, err)
 		return
 	} // codecov:ignore:end
-	s.startCharges.keep(start.Ticket, startCharge{name: func() { s.authLimiter.Refund(nameSlot) }})
+	s.startCharges.keep(start.Ticket, startCharge{name: func() { s.authLimiter.Refund(slot) }})
 	writeJSON(writer, http.StatusOK, opaqueRegisterResponse{
 		RegistrationResponse: start.RegistrationResponse, KSFProfile: start.Profile, Ticket: start.Ticket,
 	})
+}
+
+// resetRecordKey names the bucket that pays for a request with a live reset
+// token once the name's is spent. Anyone who knows the login can spend the
+// name's, and must not keep the owner from the reset with it. An account has one
+// live token, and the bucket is emptied when a token is issued or used, so it is
+// the token's own and there are never more of them than accounts.
+func resetRecordKey(accountID string) string {
+	return "reset_record:" + accountID
 }
 
 // parseServerNames gives the names in ALLOWED_HOSTS, without their ports, or nil
