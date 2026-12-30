@@ -60,21 +60,31 @@ type expiredRowsStore interface {
 // only because CreateManagedSessionAuthorizedAt refuses an authorized_at
 // past the same bound on the same clock. Change the two together. A host
 // clock run far ahead during a sweep drops tombstones that still order
-// mints once the clock is corrected. A used ticket is the same case: its row
-// goes at least an hour after the ticket expired, and only the ticket's own
-// expiry refuses it from then on.
+// mints once the clock is corrected.
+//
+// A used ticket's row goes at least an hour after the ticket expired, and only
+// the ticket's own expiry refuses it from then on. Its cutoff is therefore the
+// earlier of the clock and steadyNow, so a clock that jumps ahead during a sweep
+// and is set back drops no row of a ticket that is valid again. What is left: a
+// clock set back by more than an hour revives a ticket whose row a sweep has
+// deleted in time, for the two minutes a ticket lives, and until a restart.
 type ExpiredRowsSweepService struct {
 	store expiredRowsStore
 	now   func() time.Time
+	// steadyNow is the time of the service's creation plus the time that has
+	// passed since: a clock that is set does not move it.
+	steadyNow func() time.Time
 }
 
 // NewExpiredRowsSweepService wires the service over the store. The per-batch
 // row cap comes from the caller (config.Config.ExpiredRowsSweepLimit,
 // EXPIRED_ROWS_SWEEP_LIMIT; non-positive = db.DefaultExpiredRowsSweepLimit).
 func NewExpiredRowsSweepService(store *db.Store) *ExpiredRowsSweepService {
+	created := time.Now()
 	return &ExpiredRowsSweepService{
-		store: store,
-		now:   time.Now,
+		store:     store,
+		now:       time.Now,
+		steadyNow: func() time.Time { return created.Add(time.Since(created)) },
 	}
 }
 
@@ -112,7 +122,7 @@ func (s *ExpiredRowsSweepService) Run(ctx context.Context, limit int) (ExpiredRo
 		{s.store.DeleteExpiredPasswordResetTokens, &result.ResetTokens},
 		{s.store.DeleteExpiredTOTPChallenges, &result.TOTPChallenges},
 		{s.deleteStaleRevokeTombstones, &result.RevokeTombstones},
-		{s.store.DeleteExpiredOpaqueTickets, &result.UsedTickets},
+		{s.deleteUsedTickets, &result.UsedTickets},
 	} {
 		deleted, err := drainExpiredRows(ctx, table.deleteBatch, cutoff, limit)
 		*table.total = deleted
@@ -134,6 +144,13 @@ const tombstonePruneMargin = time.Hour
 // no accepted mint can be authorized at or before it.
 func (s *ExpiredRowsSweepService) deleteStaleRevokeTombstones(ctx context.Context, cutoff time.Time, limit int) (int64, error) {
 	return s.store.DeleteStaleRevokeTombstones(ctx, cutoff.Add(-ManagedAuthorizationMaxAge-tombstonePruneMargin), limit)
+}
+
+func (s *ExpiredRowsSweepService) deleteUsedTickets(ctx context.Context, cutoff time.Time, limit int) (int64, error) {
+	if steady := s.steadyNow().UTC(); steady.Before(cutoff) {
+		cutoff = steady
+	}
+	return s.store.DeleteExpiredOpaqueTickets(ctx, cutoff, limit)
 }
 
 type expiredRowsBatchDelete func(ctx context.Context, cutoff time.Time, limit int) (int64, error)

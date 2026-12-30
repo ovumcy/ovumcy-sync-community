@@ -21,6 +21,9 @@ var (
 	ErrSignInKeysLocked = errors.New("sign_in_keys_locked")
 	// ErrSignInKeysDamaged: a stored key set was read but is not one.
 	ErrSignInKeysDamaged = errors.New("sign_in_keys_damaged")
+	// ErrSignInKeysMissing: no key set is stored, but registration records are,
+	// so this is no first start and the keys were lost.
+	ErrSignInKeysMissing = errors.New("sign_in_keys_missing")
 )
 
 // Sizes of the suite P256-SHA256 (RFC 9807): a registration record is the
@@ -63,12 +66,20 @@ func isReadable(row models.OpaqueServerKeys) bool { return !row.Sealed }
 // set in a database that has none. Sets stored unencrypted or under a previous
 // field key are encrypted under the current one in the same transaction. A set
 // that cannot be opened is an error and nothing is written: new keys in its
-// place would shut out every account with a password. So is a readable set
-// beside an encrypted one: the server never stores the two together, and
-// whoever slipped it in would know the keys of every new record.
+// place would shut out every account with a password. So are registration
+// records without any key set, and a readable set beside an encrypted one: the
+// server never stores the two together, and whoever slipped it in would know
+// the keys of every new record.
 func OpenSignInKeys(ctx context.Context, store *db.Store, fieldKey []byte, previousFieldKeys [][]byte) (SignInKeys, error) {
+	// Read before the keys: a record is written only while its key set is
+	// stored, so of two servers that start at once none takes the records of the
+	// other for a loss.
+	records, err := store.HasOpaqueRecords(ctx)
+	if err != nil {
+		return SignInKeys{}, err
+	}
 	keys := SignInKeys{Encrypted: len(fieldKey) > 0}
-	err := store.RewriteOpaqueServerKeys(ctx, func(stored []models.OpaqueServerKeys) ([]models.OpaqueServerKeys, error) {
+	err = store.RewriteOpaqueServerKeys(ctx, func(stored []models.OpaqueServerKeys) ([]models.OpaqueServerKeys, error) {
 		if i := slices.IndexFunc(stored, isReadable); i >= 0 {
 			if slices.ContainsFunc(stored, isSealed) {
 				return nil, fmt.Errorf("sign-in key set %s is readable beside an encrypted one: %w", stored[i].KeyID, ErrSignInKeysDamaged)
@@ -76,6 +87,9 @@ func OpenSignInKeys(ctx context.Context, store *db.Store, fieldKey []byte, previ
 			keys.WereReadable = keys.Encrypted
 		}
 		if len(stored) == 0 {
+			if records {
+				return nil, ErrSignInKeysMissing
+			}
 			set, row, err := newSignInKeySet(fieldKey)
 			if err != nil {
 				return nil, err // codecov:ignore -- only a failing crypto primitive gets here (see newSignInKeySet).

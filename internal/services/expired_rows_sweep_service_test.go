@@ -68,8 +68,9 @@ func TestExpiredRowsSweepRunAggregatesCounts(t *testing.T) {
 	store := &recordingExpiredRowsStore{sessions: 3, resetTokens: 2, totpChallenges: 1, tombstones: 4, usedTickets: 5}
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	service := &ExpiredRowsSweepService{
-		store: store,
-		now:   func() time.Time { return now },
+		store:     store,
+		now:       func() time.Time { return now },
+		steadyNow: func() time.Time { return now },
 	}
 
 	result, err := service.Run(context.Background(), 25)
@@ -123,7 +124,7 @@ func TestExpiredRowsSweepRunContinuesPastAFailingTable(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			store := build()
-			service := &ExpiredRowsSweepService{store: store, now: time.Now}
+			service := &ExpiredRowsSweepService{store: store, now: time.Now, steadyNow: time.Now}
 
 			result, err := service.Run(context.Background(), 0)
 			if err == nil || !strings.Contains(err.Error(), "table on fire") {
@@ -197,7 +198,7 @@ func (s *backlogExpiredRowsStore) DeleteExpiredOpaqueTickets(_ context.Context, 
 // short batch — including the empty batch after an exact multiple.
 func TestExpiredRowsSweepRunDrainsBacklog(t *testing.T) {
 	store := newBacklogExpiredRowsStore(1201, 1000, 0)
-	service := &ExpiredRowsSweepService{store: store, now: time.Now}
+	service := &ExpiredRowsSweepService{store: store, now: time.Now, steadyNow: time.Now}
 
 	result, err := service.Run(context.Background(), 500)
 	if err != nil {
@@ -222,7 +223,7 @@ func TestExpiredRowsSweepRunDrainsBacklog(t *testing.T) {
 // short-batch test uses the same page size the store falls back to.
 func TestExpiredRowsSweepRunDefaultsNonPositiveLimit(t *testing.T) {
 	store := newBacklogExpiredRowsStore(db.DefaultExpiredRowsSweepLimit+1, 0, 0)
-	service := &ExpiredRowsSweepService{store: store, now: time.Now}
+	service := &ExpiredRowsSweepService{store: store, now: time.Now, steadyNow: time.Now}
 
 	result, err := service.Run(context.Background(), 0)
 	if err != nil {
@@ -247,7 +248,7 @@ func TestExpiredRowsSweepRunDefaultsNonPositiveLimit(t *testing.T) {
 func TestExpiredRowsSweepRunKeepsCountsOfAFailedDrain(t *testing.T) {
 	store := newBacklogExpiredRowsStore(25, 25, 25)
 	store.failOnCall["reset tokens"] = 2
-	service := &ExpiredRowsSweepService{store: store, now: time.Now}
+	service := &ExpiredRowsSweepService{store: store, now: time.Now, steadyNow: time.Now}
 
 	result, err := service.Run(context.Background(), 10)
 	if err == nil || !strings.Contains(err.Error(), "reset tokens table on fire") {
@@ -269,7 +270,7 @@ func TestExpiredRowsSweepRunStopsOnCancelledContext(t *testing.T) {
 	store := newBacklogExpiredRowsStore(100, 100, 100)
 	store.cancel = cancel
 	store.cancelOnCall = 1
-	service := &ExpiredRowsSweepService{store: store, now: time.Now}
+	service := &ExpiredRowsSweepService{store: store, now: time.Now, steadyNow: time.Now}
 
 	result, err := service.Run(ctx, 10)
 	if !errors.Is(err, context.Canceled) {
@@ -363,6 +364,38 @@ func TestExpiredRowsSweepPrunesOnlyTombstonesPastTheMintAgeBound(t *testing.T) {
 	}
 	if deleted, err := store.DeleteStaleRevokeTombstones(ctx, now, 0); err != nil || deleted != 1 {
 		t.Fatalf("expected the recent tombstone to survive the sweep, got %d, %v", deleted, err)
+	}
+}
+
+// A ticket is used, the clock jumps ahead for one sweep and is set back while
+// the ticket is still valid: it stays used. A clock that is behind deletes no
+// earlier either, and the row goes once its time has really passed.
+func TestASweepUnderAFastClockKeepsAUsedTicket(t *testing.T) {
+	store := openTestStore(t)
+	ctx := context.Background()
+	service := NewExpiredRowsSweepService(store)
+	ticket, expires := make([]byte, 16), time.Now().Add(2*time.Minute)
+	if err := store.UseOpaqueTicket(ctx, ticket, expires); err != nil {
+		t.Fatalf("use: %v", err)
+	}
+
+	service.now = func() time.Time { return time.Now().Add(24 * time.Hour) }
+	if result, err := service.Run(ctx, 0); err != nil || result.UsedTickets != 0 {
+		t.Fatalf("fast clock: deleted %d, %v", result.UsedTickets, err)
+	}
+	if err := store.UseOpaqueTicket(ctx, ticket, expires); !errors.Is(err, db.ErrTicketUsed) {
+		t.Fatalf("second use after the clock was set back: %v", err)
+	}
+
+	steady := service.steadyNow
+	service.steadyNow = func() time.Time { return steady().Add(3 * time.Hour) }
+	service.now = time.Now
+	if result, err := service.Run(ctx, 0); err != nil || result.UsedTickets != 0 {
+		t.Fatalf("slow clock: deleted %d, %v", result.UsedTickets, err)
+	}
+	service.now = func() time.Time { return time.Now().Add(3 * time.Hour) }
+	if result, err := service.Run(ctx, 0); err != nil || result.UsedTickets != 1 {
+		t.Fatalf("three hours later: deleted %d, %v", result.UsedTickets, err)
 	}
 }
 

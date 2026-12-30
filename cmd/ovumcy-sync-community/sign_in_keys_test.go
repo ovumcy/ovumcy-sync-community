@@ -137,6 +137,32 @@ func TestReplaceSignInKeysCommand(t *testing.T) {
 	}
 }
 
+// A database with records of the OPAQUE sign-in and no keys stops the start with
+// both ways out named. The command is one of them.
+func TestRecordsWithoutKeysStopServe(t *testing.T) {
+	dbPath := migratedForServe(t)
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = raw.Close() }()
+	if _, err := raw.Exec(`INSERT INTO accounts (id, login, password_hash, mode, created_at) VALUES ('a', 'a@example.com', 'opaque1$k$1$', 'self_hosted', '2026-12-30T00:00:00Z')`); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	err = run([]string{"serve"})
+	for _, want := range []string{"sign_in_keys_missing", "restore the database from a backup", "replace-sign-in-keys -confirm", "recovery code"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("got %v, want %q in it", err, want)
+		}
+	}
+
+	var out bytes.Buffer
+	if err := runReplaceSignInKeys(config.Config{DBPath: dbPath}, []string{"-confirm"}, &out); err != nil {
+		t.Fatalf("new keys on purpose: %v", err)
+	}
+	startSignInKeys(t, dbPath, nil)
+}
+
 // A database that is broken in ever more places: the start and the command say
 // what failed, and the command reports nothing it did not do.
 func TestSignInKeysInABrokenDatabaseSurface(t *testing.T) {

@@ -23,6 +23,8 @@ func openSignInKeys(ctx context.Context, store *db.Store, cfg config.Config) err
 		return fmt.Errorf("%w: the server's sign-in keys are encrypted and FIELD_ENCRYPTION_KEY is not set or not the key they were encrypted under: set the right value, and after a rotation list the old one in FIELD_ENCRYPTION_KEY_PREVIOUS; only if that value is lost, make new keys with `ovumcy-sync-community replace-sign-in-keys` (docs/troubleshooting.md)", err)
 	case errors.Is(err, services.ErrSignInKeysDamaged):
 		return fmt.Errorf("%w: restore the database from a backup, or make new keys with `ovumcy-sync-community replace-sign-in-keys` (docs/troubleshooting.md)", err)
+	case errors.Is(err, services.ErrSignInKeysMissing):
+		return fmt.Errorf("%w: accounts sign in with keys of this server that the database no longer holds: restore the database from a backup, or make new keys with `ovumcy-sync-community replace-sign-in-keys -confirm`, after which each of these accounts resets its password with the recovery code (docs/troubleshooting.md)", err)
 	case err != nil:
 		return fmt.Errorf("open sign-in keys: %w", err)
 	}
