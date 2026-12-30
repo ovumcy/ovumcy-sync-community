@@ -175,7 +175,8 @@ Breaking for clients: `POST /auth/reset-password` on a TOTP-enrolled account wit
 `code` no longer resets at once. It answers `200` with `reset_state: "pending"` and `effective_at`,
 and the account stays as it is until `PASSWORD_RESET_TOTP_DELAY` (default `48h`, allowed `24h` to
 `720h`; a value outside that range stops startup) has passed. With a valid `code` the reset is
-immediate and keeps TOTP. Clients read `reset_state` instead of treating every `200` as done, and
+immediate and keeps TOTP. A held reset turns TOTP off when it takes effect, so the next reset is held
+only after a new enrollment. Clients read `reset_state` instead of treating every `200` as done, and
 use the new `GET /account/pending-reset` and `DELETE /account/pending-reset` to show or cancel a
 held reset. Migration 0019 adds `pending_password_resets`; rolling back the image leaves the table
 unused, but a database already migrated is refused by older builds, so restore the pre-upgrade

@@ -272,8 +272,9 @@ paths:
         For a password reset send the `reset_token` from
         `POST /auth/forgot-password` in place of `login`; the second request is
         then `POST /auth/reset-password` with the same token. It counts in the
-        budget of the token's account in the same way, and a server that is
-        closed to new accounts answers it too.
+        budget of the token's account in the same way, and once that is spent in
+        a budget of the token itself. A server that is closed to new accounts
+        answers it too.
 
         The server's implementation is the project's own and has had no
         independent review.

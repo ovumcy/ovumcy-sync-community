@@ -798,6 +798,7 @@ func (s *Server) handleForgotPassword(writer http.ResponseWriter, request *http.
 	// proves it is the owner: the login lockout an attacker built up against
 	// this identifier no longer stands between them and the reset login.
 	s.clearLoginIdentifier(payload.Login)
+	s.authLimiter.Reset(resetRecordKey(result.AccountID))
 	noteAuditAccount(writer, result.AccountID)
 
 	writeJSON(writer, http.StatusOK, result)
@@ -844,6 +845,7 @@ func (s *Server) handleResetPassword(writer http.ResponseWriter, request *http.R
 	if withRecord {
 		s.startCharges.take(payload.Ticket).name()
 	}
+	s.authLimiter.Reset(resetRecordKey(result.AccountID))
 	noteAuditAccount(writer, result.AccountID)
 	if result.ResetState == services.PasswordResetStatePending {
 		noteAuditOutcome(writer, "reset_pending")

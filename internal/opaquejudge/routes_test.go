@@ -47,6 +47,8 @@ type routes struct {
 	totp    *services.TOTPService
 	server  *opaque.Server
 	logged  *bytes.Buffer
+	// addresses counts the client addresses given out by from.
+	addresses int
 }
 
 type routeOptions struct {

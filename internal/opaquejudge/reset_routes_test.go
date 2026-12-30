@@ -291,6 +291,104 @@ func TestMalformedResetsWithARecord(t *testing.T) {
 	wants(t, r.post("/auth/opaque/register", map[string]string{"reset_token": token, "registration_request": request}), http.StatusUnauthorized, "invalid_reset_token")
 }
 
+// from is another address on every call.
+func (r *routes) from() func(*http.Request) {
+	r.addresses++
+	address := fmt.Sprintf("198.51.100.%d:1", r.addresses)
+	return func(request *http.Request) { request.RemoteAddr = address }
+}
+
+// spend uses up the sign-in budget of login, as anybody can who knows it.
+func (r *routes) spend(login string) {
+	r.t.Helper()
+	_, ke1 := ke1Of(r.t, "a guess")
+	start := encode(r.t, map[string]string{"login": login, "purpose": "sign-in", "ke1": ke1, "server_name": serverName})
+	for range 10 {
+		if r.send("/auth/opaque/start", start, r.from()).Code == http.StatusTooManyRequests {
+			return
+		}
+	}
+	r.t.Fatal("the budget of the name does not end")
+}
+
+// A stranger who knows the login spends its budget before every step of the
+// owner.
+func TestAStrangerKeepsNobodyFromAReset(t *testing.T) {
+	for state, stored := range map[string]string{
+		"completed": `SELECT COUNT(*) FROM accounts WHERE password_hash <> ?`,
+		"pending":   `SELECT COUNT(*) FROM pending_password_resets WHERE new_password_hash <> ?`,
+	} {
+		t.Run(state, func(t *testing.T) {
+			r := newRoutes(t, routeOptions{limit: 3})
+			m := r.member(owner)
+			if state == "pending" {
+				m.enrollTOTP()
+			}
+			var before string
+			must(t, r.raw.QueryRow(`SELECT password_hash FROM accounts`).Scan(&before))
+			r.spend(owner)
+			token := r.resetToken(owner, m.recoveryCode)
+			r.spend(owner)
+			body := r.resetBody(token, newPassword)
+			r.spend(owner)
+			answer := r.post("/auth/reset-password", body)
+			wants(t, answer, http.StatusOK, "")
+			if got := decode(t, answer)["reset_state"]; got != state || r.count(stored, before) != 1 {
+				t.Fatalf("the new record is not stored: %v", got)
+			}
+			delete(body, "ticket")
+			delete(body, "registration_record")
+			body["registration_request"] = b64(random(33))
+			wants(t, r.send("/auth/opaque/register", encode(t, body), r.from()), http.StatusUnauthorized, "invalid_reset_token")
+		})
+	}
+}
+
+// Past the budget of the name a live token has one of the same size, whatever
+// the address, and a dead one has none.
+func TestALiveResetTokenHasABudgetOfItsOwn(t *testing.T) {
+	r := newRoutes(t, routeOptions{limit: 2})
+	created, err := r.auth.Register(t.Context(), bcryptOwner, ownerPassword)
+	must(t, err)
+	request, err := newClient(t, "").RegistrationInit([]byte("a guess"))
+	must(t, err)
+	ask := func(token string, from func(*http.Request)) *httptest.ResponseRecorder {
+		return r.send("/auth/opaque/register", encode(t, map[string]string{"reset_token": token, "registration_request": b64(request.Serialize())}), from)
+	}
+	spent := func(token string) {
+		t.Helper()
+		for range 2 {
+			wants(t, ask(token, r.from()), http.StatusOK, "")
+		}
+		answer := ask(token, r.from())
+		wants(t, answer, http.StatusTooManyRequests, "rate_limited")
+		if answer.Header().Get("Retry-After") == "" {
+			t.Fatal("no Retry-After")
+		}
+	}
+
+	first := r.resetToken(bcryptOwner, created.RecoveryCode)
+	r.spend(bcryptOwner)
+	for range 3 {
+		wants(t, ask("made up", r.from()), http.StatusUnauthorized, "invalid_reset_token")
+	}
+	spent(first)
+
+	// A new token replaces the first one, its budget included.
+	second := r.resetToken(bcryptOwner, created.RecoveryCode)
+	r.spend(bcryptOwner)
+	wants(t, ask(first, r.from()), http.StatusUnauthorized, "invalid_reset_token")
+	// One address has its own limit, which the token does not get around.
+	home := r.from()
+	wants(t, ask("made up", home), http.StatusUnauthorized, "invalid_reset_token")
+	wants(t, ask("made up", home), http.StatusUnauthorized, "invalid_reset_token")
+	wants(t, ask(second, home), http.StatusTooManyRequests, "rate_limited")
+	spent(second)
+
+	r.exec(`UPDATE password_reset_tokens SET expires_at = '2020-01-01T00:00:00Z'`)
+	wants(t, ask(second, r.from()), http.StatusUnauthorized, "invalid_reset_token")
+}
+
 // The answer to a request for a record tests a guess at the present password,
 // with a reset token too.
 func TestARequestForTheRecordOfAResetCountsUntilItIsStored(t *testing.T) {
@@ -306,8 +404,6 @@ func TestARequestForTheRecordOfAResetCountsUntilItIsStored(t *testing.T) {
 	_, ke1 := ke1Of(t, "a guess")
 	start := encode(t, map[string]string{"login": bcryptOwner, "purpose": "sign-in", "ke1": ke1, "server_name": serverName})
 	wants(t, r.send("/auth/opaque/start", start, elsewhere), http.StatusTooManyRequests, "rate_limited")
-	again := encode(t, map[string]string{"reset_token": token, "registration_request": last["registration_record"][:44]})
-	wants(t, r.send("/auth/opaque/register", again, elsewhere), http.StatusTooManyRequests, "rate_limited")
 
 	// A refused reset gives nothing back, the stored record gives back one.
 	broken := maps.Clone(last)
@@ -415,13 +511,9 @@ func TestAHeldRecordWithoutItsKeySetAnswersLikeAnUnknownName(t *testing.T) {
 	m.due()
 
 	_, ke1 := ke1Of(t, newPassword)
-	address := 0
 	// Another address each time, so only the name's budget can end this.
 	send := func(path string, payload map[string]string) *httptest.ResponseRecorder {
-		address++
-		return r.send(path, encode(t, payload), func(request *http.Request) {
-			request.RemoteAddr = fmt.Sprintf("198.51.100.%d:1", address)
-		})
+		return r.send(path, encode(t, payload), r.from())
 	}
 	// attempts is what a stranger sees: the evaluated element is all of a KE2 that
 	// is not random.
