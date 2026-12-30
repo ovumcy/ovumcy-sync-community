@@ -175,15 +175,19 @@ func readProvenBody(writer http.ResponseWriter, request *http.Request, proof *op
 // handleLoginWithProof is POST /auth/login with a proof in the place of the
 // password.
 func (s *Server) handleLoginWithProof(writer http.ResponseWriter, request *http.Request) {
-	proof, err := s.openProof(request, opaque.SignIn)
-	if err != nil {
-		// Only a proof that does not open is charged here: the start has
-		// charged the others.
-		if allowUnderLimiter(s.authLimiter, writer, s.loginAddressKey(request)) {
-			writeLoginProofError(writer, err)
-		}
+	// Reserved before the proof costs any work, and given back when it opens:
+	// a used one must not reach the database without a limit. The bucket is not
+	// the one of the starts, so that spent starts do not refuse a good proof.
+	proofSlot, ok := reserveUnderLimiter(s.authLimiter, writer, "proof:"+s.clientIPForRateLimit(request))
+	if !ok {
 		return
 	}
+	proof, err := s.openProof(request, opaque.SignIn)
+	if err != nil {
+		writeLoginProofError(writer, err)
+		return
+	}
+	s.authLimiter.Refund(proofSlot)
 	var payload loginRequest
 	confirmed, err := readProvenBody(writer, request, proof, "", &payload, 4<<10)
 	if err != nil {

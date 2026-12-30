@@ -329,7 +329,31 @@ func TestAnAddressHasOneBudgetForSignIns(t *testing.T) {
 	}
 	_, answer := r.start("another@example.com", "x", "")
 	wants(t, answer, http.StatusTooManyRequests, "rate_limited")
-	wants(t, r.send("/auth/login", []byte(`{}`), proofOf("made.up.proof")), http.StatusTooManyRequests, "rate_limited")
+}
+
+// Proofs that do not open have a budget per address of their own, and past it
+// none is opened: a good one is refused with its ticket unmarked.
+func TestProofsThatDoNotOpenHaveABudgetPerAddress(t *testing.T) {
+	r := newRoutes(t, routeOptions{limit: 3})
+	r.registered(owner)
+	body := encode(t, map[string]string{"login": owner})
+	used := r.proven(owner, body)
+	unused := r.proven(owner, body)
+	r.start(owner, "x", "")
+	// The starts of the address are spent; that refuses no good proof.
+	wants(t, r.send("/auth/login", body, proofOf(used)), http.StatusOK, "")
+	for range 3 {
+		wants(t, r.send("/auth/login", body, proofOf(used)), http.StatusConflict, "proof_used")
+	}
+	wants(t, r.send("/auth/login", body, proofOf(unused)), http.StatusTooManyRequests, "rate_limited")
+	if r.count(`SELECT COUNT(*) FROM opaque_used_tickets`) != 1 {
+		t.Fatal("a proof was opened past the budget")
+	}
+	answer := r.send("/auth/login", body, func(request *http.Request) {
+		proofOf(unused)(request)
+		request.RemoteAddr = "198.51.100.1:1"
+	})
+	wants(t, answer, http.StatusOK, "")
 }
 
 func TestARegistrationRequestCountsUntilTheRecordIsStored(t *testing.T) {

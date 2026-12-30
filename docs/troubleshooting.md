@@ -109,7 +109,9 @@ docker compose run --rm ovumcy-sync-community replace-sign-in-keys -confirm -del
 
 This cannot be undone without a backup of the database. Key sets that still open stay in use. Under a
 deleted one, every account that signs in with OPAQUE has to reset its password with the recovery code;
-its synced data stays. No released app signs in with OPAQUE yet. 2FA
+its synced data stays. No released app signs in with OPAQUE yet. A server that was not stopped goes on
+with the old keys until it restarts: accounts under a deleted set still sign in there, and a new
+registration with OPAQUE may fail with a 500. 2FA
 secrets under the lost key stay unreadable either way: see "An account with 2FA fails to log in after
 a key change".
 
