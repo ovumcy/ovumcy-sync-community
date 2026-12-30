@@ -72,7 +72,8 @@ func opaqueStartAnswer(start opaque.ProofStart) opaqueStartResponse {
 // the new record of a reset. The answer tests one guess at the password of the
 // name, so it counts in the name's sign-in budget, taken or not and with a reset
 // token too, until the record is stored; past that budget a live reset token has
-// one of its own. It never says whether the name is taken. A server that is closed to new accounts still resets.
+// one of its own. It never says whether the name is taken. A server that is
+// closed to new accounts still resets.
 func (s *Server) handleOpaqueRegister(writer http.ResponseWriter, request *http.Request) {
 	if !s.allowAuthRequest(writer, request) {
 		return
