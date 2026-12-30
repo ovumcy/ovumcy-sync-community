@@ -466,6 +466,15 @@ paths:
                   value: { error: server_name_not_allowed }
                 managedAccountStepUp:
                   value: { error: managed_account_step_up }
+        "404":
+          description: "`cancel-reset` only: no reset is held."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                none:
+                  value: { error: no_pending_password_reset }
         "409":
           description: With a session only. The account has no registration record that this server can use. Either it has none, and its password goes in `current_password` as before, or the server lost the keys of its record, and it needs a password reset with the recovery code.
           content:

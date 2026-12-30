@@ -210,11 +210,15 @@ func (s *Server) handleOpaqueStartWithSession(writer http.ResponseWriter, reques
 		writeError(writer, http.StatusForbidden, "server_name_not_allowed")
 		return
 	}
-	if err := s.auth.CanProvePassword(account); err != nil {
+	purpose := opaque.Purpose(payload.Purpose)
+	switch err := s.auth.CanProvePassword(request.Context(), purpose, account); {
+	case errors.Is(err, services.ErrNoPendingPasswordReset):
+		writeError(writer, http.StatusNotFound, "no_pending_password_reset")
+		return
+	case err != nil:
 		mapTOTPError(writer, err)
 		return
 	}
-	purpose := opaque.Purpose(payload.Purpose)
 	refund, ok := s.reserveStepUpStart(writer, purpose, account.ID, sessionKey)
 	if !ok {
 		return
