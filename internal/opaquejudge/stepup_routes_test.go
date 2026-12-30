@@ -103,7 +103,7 @@ func (m *member) holdReset() {
 	wants(m.t, answer, http.StatusOK, "")
 	token := decode(m.t, answer)["reset_token"].(string)
 	wants(m.t, m.post("/auth/reset-password", map[string]string{"reset_token": token, "new_password": "the pass phrase of a thief"}), http.StatusOK, "")
-	if m.count(`SELECT COUNT(*) FROM pending_password_resets`) != 1 {
+	if m.count(`SELECT COUNT(*) FROM pending_password_resets WHERE account_id = ?`, m.id) != 1 {
 		m.t.Fatal("no reset is held")
 	}
 }
@@ -320,6 +320,10 @@ func TestAProofTakesThePlaceOfThePassword(t *testing.T) {
 			r := newRoutes(t, routeOptions{limit: 100})
 			m := r.ready(a)
 			other := r.member("other@example.com")
+			if name == "cancel-reset" {
+				other.enrollTOTP()
+				other.holdReset()
+			}
 			before := r.stored()
 
 			refused := func(what string, answer *httptest.ResponseRecorder, status int, key string) {
@@ -669,7 +673,7 @@ func TestAnActionChecksTheProofItself(t *testing.T) {
 			account, err := r.store.FindAccountByID(ctx, m.id)
 			must(t, err)
 			_, _, err = r.sync.WriteState(ctx, account, s, services.StateWriteInput{
-				Operation: services.StateStartOver, Entries: ledger.Entries, Deliveries: ledger.DeliverAll(device),
+				Operation: services.StateStartOver, Entries: ledger.Entries, Deliveries: ledger.DeliverAll(device), ExpectedGeneration: new(int64),
 			})
 			return err
 		},
