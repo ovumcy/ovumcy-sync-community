@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -20,9 +21,11 @@ import (
 
 	judge "github.com/bytemare/opaque"
 
+	"github.com/ovumcy/ovumcy-sync-community/internal/opaque"
 	"github.com/ovumcy/ovumcy-sync-community/internal/registry"
 	"github.com/ovumcy/ovumcy-sync-community/internal/registry/registrytest"
 	"github.com/ovumcy/ovumcy-sync-community/internal/security"
+	"github.com/ovumcy/ovumcy-sync-community/internal/services"
 )
 
 // The actions of a signed-in account that ask for its password again, with a
@@ -105,8 +108,8 @@ func (m *member) holdReset() {
 	}
 }
 
-// stored is everything the actions can change. A code's step is left out: a
-// refused request may have used one.
+// stored is everything the actions can change. The time of a request is left out,
+// and a code's step: a refused request may have used one.
 func (r *routes) stored() string {
 	r.t.Helper()
 	var tables []string
@@ -136,7 +139,7 @@ func (r *routes) stored() string {
 			}
 			must(r.t, rows.Scan(into...))
 			for i, column := range columns {
-				if column != "totp_last_used_step" && column != "last_seen_at" {
+				if !slices.Contains([]string{"totp_last_used_step", "last_seen_at", "last_active_at"}, column) {
 					fmt.Fprintf(&all, "%s.%s=%v\n", table, column, values[i])
 				}
 			}
@@ -560,8 +563,10 @@ func TestAStartWithASession(t *testing.T) {
 func TestEveryStartWithASessionCountsUntilItsProofIsGood(t *testing.T) {
 	r := newRoutes(t, routeOptions{limit: 4})
 	m := r.member(owner)
-	for range 6 {
+	// More good ones than the budget holds; each route has a limit of its own.
+	for range 3 {
 		wants(t, m.act(actions["totp-enroll"]), http.StatusOK, "")
+		wants(t, m.act(actions["recovery-code"]), http.StatusOK, "")
 	}
 	for _, purpose := range []string{"recovery-code", "delete-account", "change-password"} {
 		_, answer := m.begin(purpose, "a guess")
@@ -599,13 +604,96 @@ func TestAPasswordChangeCountsTwice(t *testing.T) {
 func TestARefusedProofGivesNoAttemptBack(t *testing.T) {
 	r := newRoutes(t, routeOptions{limit: 2})
 	m := r.member(owner)
-	for range 2 {
-		step := m.begun("recovery-code")
-		body := []byte(`{}`)
-		wants(t, m.call(http.MethodPost, "/auth/recovery-code/regenerate", []byte(`{ }`), proofOf(step.header(t, "", body))), http.StatusUnauthorized, "invalid_current_password")
-	}
+	const path = "/auth/recovery-code/regenerate"
+	body := []byte(`{}`)
+	step := m.begun("recovery-code")
+	wants(t, m.call(http.MethodPost, path, []byte(`{ }`), proofOf(step.header(t, "", body))), http.StatusUnauthorized, "invalid_current_password")
+	step = m.begun("recovery-code")
+	r.exec(`UPDATE accounts SET password_hash = replace(password_hash, substr(password_hash, 9, 16), 'ffffffffffffffff')`)
+	wants(t, m.call(http.MethodPost, path, body, proofOf(step.header(t, "", body))), http.StatusConflict, "proof_expired")
+	r.exec(`UPDATE accounts SET password_hash = replace(password_hash, 'ffffffffffffffff', (SELECT key_id FROM opaque_server_keys))`)
 	_, answer := m.begin("recovery-code", ownerPassword)
 	wants(t, answer, http.StatusTooManyRequests, "rate_limited")
+}
+
+// The routes check a proof before the action begins. The action does not rely on
+// that: the account may have changed in between.
+func TestAnActionChecksTheProofItself(t *testing.T) {
+	r := newRoutes(t, routeOptions{limit: 100})
+	m := r.member(owner)
+	m.enrollTOTP()
+	attachTablet(m)
+	m.holdReset()
+	ctx := t.Context()
+	confirmed := func(purpose string) *opaque.ConfirmedProof {
+		t.Helper()
+		opened, err := r.server.OpenProof(opaque.Purpose(purpose), m.begun(purpose).header(t, "", nil), unused)
+		must(t, err)
+		proof, err := opened.Confirm("", nil)
+		must(t, err)
+		return proof
+	}
+	stepUp := func(proof *opaque.ConfirmedProof) services.StepUp {
+		return services.StepUp{SessionTokenHash: security.HashToken(m.session), Proof: proof, TOTPCode: m.code()}
+	}
+	ledger, device, _ := firstState("start_over")
+	recoveryKey := services.PutRecoveryKeyPackageInput{
+		Algorithm: "xchacha20poly1305", KDF: "bip39_seed_hkdf_sha256", MnemonicWordCount: 12, WrapNonceHex: strings.Repeat("a", 48),
+		WrappedMasterKeyHex: strings.Repeat("b", 96), PhraseFingerprintHex: strings.Repeat("c", 16),
+	}
+	do := map[string]func(services.StepUp) error{
+		"change-password": func(s services.StepUp) error {
+			_, err := r.auth.ChangePasswordWithRecord(ctx, m.id, s, "x")
+			return err
+		},
+		"recovery-code": func(s services.StepUp) error {
+			_, err := r.auth.RegenerateRecoveryCode(ctx, m.id, s, s.TOTPCode)
+			return err
+		},
+		"cancel-reset": func(s services.StepUp) error {
+			_, err := r.auth.CancelPendingPasswordReset(ctx, m.id, s, s.TOTPCode)
+			return err
+		},
+		"totp-disable":   func(s services.StepUp) error { return r.totp.Disable(ctx, m.id, s) },
+		"delete-account": func(s services.StepUp) error { return r.auth.DeleteAccount(ctx, m.id, s) },
+		"remove-device":  func(s services.StepUp) error { return r.sync.RemoveDevice(ctx, m.id, s, "tablet-abcd1234") },
+		"recovery-key": func(s services.StepUp) error {
+			_, err := r.sync.PutRecoveryKeyPackage(ctx, m.id, s, recoveryKey)
+			return err
+		},
+		"rekey": func(s services.StepUp) error {
+			_, _, err := r.sync.Rekey(ctx, m.id, s, services.RekeyInput{RecoveryKey: recoveryKey, ExpectedGeneration: new(int64)})
+			return err
+		},
+		"state-write": func(s services.StepUp) error {
+			account, err := r.store.FindAccountByID(ctx, m.id)
+			must(t, err)
+			_, _, err = r.sync.WriteState(ctx, account, s, services.StateWriteInput{
+				Operation: services.StateStartOver, Entries: ledger.Entries, Deliveries: ledger.DeliverAll(device),
+			})
+			return err
+		},
+	}
+	other := r.member("other@example.com")
+	for name, act := range do {
+		wrongPurpose, late := stepUp(confirmed("totp-enroll")), stepUp(confirmed(name))
+		before := r.stored()
+		if err := act(wrongPurpose); !errors.Is(err, opaque.ErrPurpose) || r.stored() != before {
+			t.Errorf("%s with the proof for another action: %v", name, err)
+		}
+		var credential string
+		must(t, r.raw.QueryRow(`SELECT password_hash FROM accounts WHERE id = ?`, m.id).Scan(&credential))
+		r.exec(`UPDATE accounts SET password_hash = (SELECT password_hash FROM accounts WHERE id = ?) WHERE id = ?`, other.id, m.id)
+		err := act(late)
+		r.exec(`UPDATE accounts SET password_hash = ? WHERE id = ?`, credential, m.id)
+		// A hold that the credential moved past is no hold any more.
+		if (!errors.Is(err, services.ErrProofExpired) && name != "cancel-reset") || err == nil || r.stored() != before {
+			t.Errorf("%s with the proof of an earlier password: %v", name, err)
+		}
+	}
+	if _, err := r.auth.ChangePasswordWithRecord(ctx, m.id, stepUp(nil), "x"); !errors.Is(err, services.ErrProofMalformed) {
+		t.Errorf("a record without a proof: %v", err)
+	}
 }
 
 // The cancel of a held reset is the owner's one defence, so a stolen session
@@ -618,12 +706,15 @@ func TestAStolenSessionDoesNotBlockTheCancel(t *testing.T) {
 	m.exec(`INSERT INTO sessions (id, account_id, token_hash, created_at, last_seen_at, expires_at) SELECT 'thief', account_id, ?, created_at, last_seen_at, expires_at FROM sessions WHERE account_id = ? LIMIT 1`,
 		security.HashToken("session-of-the-thief"), m.id)
 	thief.session = "session-of-the-thief"
+	// With nothing to cancel it would only be a second budget of guesses.
+	_, answer := thief.begin("cancel-reset", "a guess")
+	wants(t, answer, http.StatusNotFound, "no_pending_password_reset")
 	m.holdReset()
 	for range 4 {
 		_, answer := thief.begin("cancel-reset", "a guess")
 		wants(t, answer, http.StatusOK, "")
 	}
-	_, answer := thief.begin("cancel-reset", "a guess")
+	_, answer = thief.begin("cancel-reset", "a guess")
 	wants(t, answer, http.StatusTooManyRequests, "rate_limited")
 	// Those guesses count for every other action, in every session.
 	_, answer = m.begin("delete-account", "a guess")
@@ -716,10 +807,10 @@ func TestATicketIsMarkedBeforeTheBodyOfAnAction(t *testing.T) {
 	for name, a := range actions {
 		t.Run(name, func(t *testing.T) {
 			r := newRoutes(t, routeOptions{limit: 100})
-			m := r.member(owner)
+			m := r.ready(a)
 			step := m.begun(a.purpose)
 			body := encode(t, m.body(a, step))
-			marked := -1
+			before, marked := r.count(`SELECT COUNT(*) FROM opaque_used_tickets`), -1
 			m.call(a.method, a.path, body, func(request *http.Request) {
 				proofOf(step.header(t, a.target, body))(request)
 				sent := request.Body
@@ -733,8 +824,8 @@ func TestATicketIsMarkedBeforeTheBodyOfAnAction(t *testing.T) {
 					return sent.Read(p)
 				}), sent}
 			})
-			if marked != 1 {
-				t.Fatalf("%d tickets are marked at the first byte of the body", marked)
+			if marked != before+1 {
+				t.Fatalf("%d tickets are marked at the first byte of the body, %d before", marked, before)
 			}
 		})
 	}

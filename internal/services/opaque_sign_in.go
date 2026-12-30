@@ -151,12 +151,22 @@ func (s *AuthService) OpenProof(ctx context.Context, purpose opaque.Purpose, tex
 // here: ErrManagedStepUp for one without a password, ErrPasswordResetRequired
 // for one without a record that this server can use. It is the account's own
 // session that asks, so unlike at a sign-in the answer is no secret.
-func (s *AuthService) CanProvePassword(account models.Account) error {
+//
+// The cancel of a held reset is not gated by the account's budget, so without a
+// reset to cancel it would be a second budget of guesses:
+// ErrNoPendingPasswordReset, as from the cancel itself.
+func (s *AuthService) CanProvePassword(ctx context.Context, purpose opaque.Purpose, account models.Account) error {
 	switch {
 	case bridgeOnly(account):
 		return ErrManagedStepUp
 	case !s.opaque.Usable(opaqueAccount(account)):
 		return ErrPasswordResetRequired
+	case purpose == opaque.CancelReset:
+		_, found, err := s.GetPendingPasswordReset(ctx, account.ID)
+		if err == nil && !found {
+			err = ErrNoPendingPasswordReset
+		}
+		return err
 	}
 	return nil
 }

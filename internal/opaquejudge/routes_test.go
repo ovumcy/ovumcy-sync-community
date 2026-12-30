@@ -43,6 +43,8 @@ type routes struct {
 	store   *db.Store
 	raw     *sql.DB
 	auth    *services.AuthService
+	sync    *services.SyncService
+	totp    *services.TOTPService
 	server  *opaque.Server
 	logged  *bytes.Buffer
 }
@@ -84,20 +86,22 @@ func newRoutes(t *testing.T, options routeOptions) *routes {
 
 	auth := services.NewAuthService(store, 24*time.Hour)
 	auth.AttachOpaque(server)
+	syncService := services.NewSyncService(store, services.SyncOptions{MaxDevices: 5, MaxBlobBytes: 1 << 20})
 	var totp *services.TOTPService
 	if !options.withoutTOTP {
 		totp = services.NewTOTPService(store, auth, fieldKey, "test")
 		auth.AttachTOTPChallengeIssuer(totp)
+		syncService.AttachTOTPCodeVerifier(totp)
 	}
 	logged := &bytes.Buffer{}
-	handler := api.NewServer(auth, services.NewSyncService(store, services.SyncOptions{MaxDevices: 5, MaxBlobBytes: 1 << 20}),
+	handler := api.NewServer(auth, syncService,
 		services.NewManagedBridgeService(store, auth), totp, api.ServerOptions{
 			AuthRateLimitCount: max(options.limit, 1), AuthRateLimitWindow: time.Hour, MaxBlobBytes: 1 << 20,
 			SyncRateLimitCount: 100, SyncRateLimitWindow: time.Hour,
 			RegistrationDisabled: options.registrationOff, AllowedOrigins: []string{options.allowedOrigin}, AllowedHosts: options.allowedHosts,
 			Logger: slog.New(slog.NewTextHandler(logged, nil)),
 		})
-	return &routes{t: t, handler: handler, store: store, raw: raw, auth: auth, server: server, logged: logged}
+	return &routes{t: t, handler: handler, store: store, raw: raw, auth: auth, sync: syncService, totp: totp, server: server, logged: logged}
 }
 
 func (r *routes) exec(query string, args ...any) {
