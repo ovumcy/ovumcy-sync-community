@@ -9,6 +9,7 @@ import (
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/db"
 	"github.com/ovumcy/ovumcy-sync-community/internal/models"
+	"github.com/ovumcy/ovumcy-sync-community/internal/opaque"
 	"github.com/ovumcy/ovumcy-sync-community/internal/security"
 )
 
@@ -171,7 +172,7 @@ func (s *TOTPService) StartEnrollment(
 		return TOTPEnrollmentStart{}, ErrTOTPAlreadyEnabled
 	}
 
-	if err := compareCurrentPassword(account.PasswordHash, stepUp.CurrentPassword); err != nil {
+	if err := stepUp.check(opaque.TOTPEnroll, account); err != nil {
 		return TOTPEnrollmentStart{}, err
 	}
 
@@ -200,7 +201,7 @@ func (s *TOTPService) StartEnrollment(
 		case errors.Is(err, db.ErrSessionRevoked):
 			return TOTPEnrollmentStart{}, ErrUnauthorized
 		case errors.Is(err, db.ErrPasswordChanged):
-			return TOTPEnrollmentStart{}, ErrInvalidCurrentPassword
+			return TOTPEnrollmentStart{}, stepUp.stale()
 		// codecov:ignore:start -- the branches below need the account row to
 		// change specifically for THIS write, after the FindAccountByID lookup
 		// above within this one synchronous call: ErrNotFound and ErrConflict
@@ -378,8 +379,6 @@ func (s *TOTPService) Disable(
 	accountID string,
 	stepUp StepUp,
 ) error {
-	currentPassword, code := stepUp.CurrentPassword, stepUp.TOTPCode
-
 	if !s.Configured() {
 		return ErrTOTPNotConfigured
 	}
@@ -395,11 +394,11 @@ func (s *TOTPService) Disable(
 		return ErrTOTPNotEnabled
 	}
 
-	if err := compareCurrentPassword(account.PasswordHash, currentPassword); err != nil {
+	if err := stepUp.check(opaque.TOTPDisable, account); err != nil {
 		return err
 	}
 
-	if reservation, err := s.verifyAccountCodeReserved(ctx, account, code, false); err != nil {
+	if reservation, err := s.verifyAccountCodeReserved(ctx, account, stepUp.TOTPCode, false); err != nil {
 		// The claim is bound to the verified secret, so a concurrent disable
 		// that committed first surfaces here as a replay. That is a state
 		// refusal like the not-enabled check above, so it spends no slot.
@@ -428,12 +427,12 @@ func (s *TOTPService) Disable(
 		case !errors.Is(err, db.ErrConflict):
 			return err
 		}
-		current, conflictErr := s.disableConflict(ctx, account, verifiedHash, currentPassword)
+		current, conflictErr := s.disableConflict(ctx, account, verifiedHash, stepUp)
 		if conflictErr != nil {
 			return conflictErr
 		}
 		if attempt > 1 {
-			return ErrInvalidCurrentPassword // codecov:ignore -- needs a further hash or ciphertext move (another rehash or re-encryption) between each retry's read and its write within one synchronous call.
+			return stepUp.stale() // codecov:ignore -- needs a further hash or ciphertext move (another rehash or re-encryption) between each retry's read and its write within one synchronous call.
 		}
 		verifiedHash = current.PasswordHash
 		account.TOTPSecretEncrypted = current.TOTPSecretEncrypted
@@ -444,12 +443,13 @@ func (s *TOTPService) Disable(
 // concurrent disable leaves nothing to disable, a disable-and-re-enroll makes
 // the verified code belong to a secret that no longer exists, and a password
 // change/reset makes the password stale. It returns the fresh row, without
-// an error, when only the hash moved and the password still matches it.
+// an error, when only the hash moved and the password still matches it; a
+// proof is of one credential and matches no other.
 func (s *TOTPService) disableConflict(
 	ctx context.Context,
 	verified models.Account,
 	verifiedHash string,
-	currentPassword string,
+	stepUp StepUp,
 ) (models.Account, error) {
 	current, err := s.store.FindAccountByID(ctx, verified.ID)
 	if err != nil {
@@ -467,12 +467,13 @@ func (s *TOTPService) disableConflict(
 	case moved && !s.sameSecretAfterRewrite(current, verified.TOTPSecretEncrypted, verified.ID, s.openedSecret(verified)):
 		return models.Account{}, ErrTOTPInvalidCode // codecov:ignore -- as above: a re-enroll before the claim loses it (ErrTOTPReplayed); only one between the claim and DisableTOTP within this synchronous call gets here.
 	case !moved && current.PasswordHash == verifiedHash:
-		return models.Account{}, ErrInvalidCurrentPassword // codecov:ignore -- the CAS missed, yet hash, flag and secret all read back unchanged: only a change that was reverted between the two statements of this one synchronous call gets here.
+		return models.Account{}, stepUp.stale() // codecov:ignore -- the CAS missed, yet hash, flag and secret all read back unchanged: only a change that was reverted between the two statements of this one synchronous call gets here.
 	}
 	// A re-encryption of the same secret moved only the ciphertext: the
 	// verified code still belongs to it, so the write retries against it.
-	if current.PasswordHash != verifiedHash && security.ComparePasswordHash(current.PasswordHash, currentPassword) != nil {
-		return models.Account{}, ErrInvalidCurrentPassword
+	if current.PasswordHash != verifiedHash &&
+		(stepUp.Proof != nil || security.ComparePasswordHash(current.PasswordHash, stepUp.CurrentPassword) != nil) {
+		return models.Account{}, stepUp.stale()
 	}
 	return current, nil
 }

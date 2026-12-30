@@ -369,11 +369,13 @@ func (s *Store) ApplyDuePendingPasswordReset(
 //
 // ErrSessionRevoked when the caller's session is gone; ErrNotFound when no
 // held reset stands (a row the account's credentials moved past is deleted
-// then, and nothing is rotated).
+// then, and nothing is rotated); ErrConflict when it stands but the password
+// hash is not verifiedHash any more, and nothing changes then.
 func (s *Store) CancelPendingPasswordReset(
 	ctx context.Context,
 	accountID string,
 	sessionTokenHash string,
+	verifiedHash string,
 	newRecoveryCodeHash string,
 ) error {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -406,13 +408,18 @@ func (s *Store) CancelPendingPasswordReset(
 	}
 	stands := enabled && current == digest
 	if stands {
-		if _, err := tx.ExecContext(
+		result, err := tx.ExecContext(
 			ctx,
-			`UPDATE accounts SET recovery_code_hash = ? WHERE id = ?`,
+			`UPDATE accounts SET recovery_code_hash = ? WHERE id = ? AND password_hash = ?`,
 			newRecoveryCodeHash,
 			accountID,
-		); err != nil {
+			verifiedHash,
+		)
+		if err != nil {
 			return fmt.Errorf("rotate recovery code on cancel: %w", err)
+		}
+		if err := requireOneRow(result, "rotate recovery code on cancel"); err != nil {
+			return ErrConflict
 		}
 		for _, table := range []string{"totp_challenges", "sessions", "password_reset_tokens"} {
 			if _, err := tx.ExecContext(

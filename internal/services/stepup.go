@@ -6,22 +6,48 @@ import (
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/db"
 	"github.com/ovumcy/ovumcy-sync-community/internal/models"
+	"github.com/ovumcy/ovumcy-sync-community/internal/opaque"
 	"github.com/ovumcy/ovumcy-sync-community/internal/security"
 )
 
 // StepUp is the re-authentication a write a stolen session must not be able
 // to make alone carries (account deletion, the recovery-key overwrite): the
-// caller's session, by token hash, the password it re-entered, and on a
-// TOTP-enrolled account a current code (verifyStepUpCode).
+// caller's session, by token hash, the password it re-entered or a proof of it,
+// and on a TOTP-enrolled account a current code (verifyStepUpCode).
 type StepUp struct {
 	SessionTokenHash string
 	CurrentPassword  string
-	TOTPCode         string
+	// Proof stands in the place of CurrentPassword (OPAQUE). Its start was
+	// charged before it could be made.
+	Proof    *opaque.ConfirmedProof
+	TOTPCode string
 	// Unmetered: the caller charged no step-up slot, having authenticated an
 	// account without TOTP. A removal that finds TOTP enrolled since then
 	// refuses as a stale verification instead of comparing a password
 	// unmetered (RemoveDevice).
 	Unmetered bool
+}
+
+// check holds the step-up to the present password of account, for purpose and
+// no other action. An account with a registration record takes only a proof.
+func (u StepUp) check(purpose opaque.Purpose, account models.Account) error {
+	if u.Proof != nil {
+		_, err := proveFor(purpose, u.Proof, account)
+		return err
+	}
+	if _, isRecord := opaque.StoredKeyID(account.PasswordHash); isRecord && u.CurrentPassword != "" {
+		return ErrPasswordProofRequired
+	}
+	return compareCurrentPassword(account.PasswordHash, u.CurrentPassword)
+}
+
+// stale is the answer when the credential, or the second factor, changed after
+// check: a proof has expired, and the app starts again by itself.
+func (u StepUp) stale() error {
+	if u.Proof != nil {
+		return ErrProofExpired
+	}
+	return ErrInvalidCurrentPassword
 }
 
 // TOTPCodeVerifier checks a current TOTP code for an enrolled account,
@@ -49,22 +75,23 @@ func verifyStepUpCode(ctx context.Context, verifier TOTPCodeVerifier, account mo
 // asking for a step-up.
 var ErrManagedStepUp = errors.New("managed_account_step_up")
 
-// verifyStepUp re-checks the session owner's password and returns the account
-// as read, whose PasswordHash the write must then hold to in its own
-// transaction. A wrong password returns the same ErrInvalidCurrentPassword as
-// every other step-up, after a full bcrypt compare; a managed account returns
-// ErrManagedStepUp.
+// verifyStepUp re-checks the session owner's password, or the proof of it for
+// purpose, and returns the account as read, whose PasswordHash the write must
+// then hold to in its own transaction. A wrong password returns the same
+// ErrInvalidCurrentPassword as every other step-up, after a full bcrypt
+// compare; a managed account returns ErrManagedStepUp.
 func verifyStepUp(
 	ctx context.Context,
 	store *db.Store,
 	accountID string,
-	currentPassword string,
+	purpose opaque.Purpose,
+	stepUp StepUp,
 ) (models.Account, error) {
 	account, err := findStepUpAccount(ctx, store, accountID)
 	if err != nil {
 		return models.Account{}, err
 	}
-	if err := checkStepUpPassword(account, currentPassword); err != nil {
+	if err := checkStepUp(account, purpose, stepUp); err != nil {
 		return models.Account{}, err
 	}
 	return account, nil
@@ -80,17 +107,26 @@ func findStepUpAccount(ctx context.Context, store *db.Store, accountID string) (
 	return account, err
 }
 
-func checkStepUpPassword(account models.Account, currentPassword string) error {
+func checkStepUp(account models.Account, purpose opaque.Purpose, stepUp StepUp) error {
 	if account.Mode == "managed" {
 		return ErrManagedStepUp
 	}
-	return compareCurrentPassword(account.PasswordHash, currentPassword)
+	return stepUp.check(purpose, account)
 }
 
 // ErrCurrentPasswordMissing: a step-up sent no current password. The API
 // answers it as 401 invalid_current_password, but nothing was guessed, so the
 // step-up slot is given back.
 var ErrCurrentPasswordMissing = errors.New("current_password_missing")
+
+// ErrPasswordProofRequired: the account has a registration record, so a
+// password sent for it cannot be checked. Nothing was compared.
+var ErrPasswordProofRequired = errors.New("password_proof_required")
+
+// ErrPasswordResetRequired: the account has no registration record that this
+// server can use, so it cannot prove its password until a reset with the
+// recovery code makes one.
+var ErrPasswordResetRequired = errors.New("password_reset_required")
 
 // compareCurrentPassword is every step-up's password check: an empty password
 // is refused before bcrypt (ErrCurrentPasswordMissing), a wrong one after a
@@ -105,14 +141,14 @@ func compareCurrentPassword(passwordHash string, currentPassword string) error {
 	return nil
 }
 
-// stepUpWriteError maps a step-up store write's refusal: a hash that moved, or
+// writeError maps a step-up store write's refusal: a hash that moved, or
 // a TOTP enrollment that flipped, during the compare is a stale verification
 // (as in ChangePassword); a vanished session or account is no longer an
 // authenticated caller.
-func stepUpWriteError(err error) error {
+func (u StepUp) writeError(err error) error {
 	switch {
 	case errors.Is(err, db.ErrConflict), errors.Is(err, db.ErrTOTPStateChanged):
-		return ErrInvalidCurrentPassword
+		return u.stale()
 	case errors.Is(err, db.ErrSessionRevoked), errors.Is(err, db.ErrNotFound):
 		return ErrUnauthorized
 	case errors.Is(err, db.ErrRegistryExists):

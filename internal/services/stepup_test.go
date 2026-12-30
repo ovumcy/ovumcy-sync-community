@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/db"
+	"github.com/ovumcy/ovumcy-sync-community/internal/models"
+	"github.com/ovumcy/ovumcy-sync-community/internal/opaque"
 	"github.com/ovumcy/ovumcy-sync-community/internal/security"
 )
 
@@ -20,6 +22,10 @@ func ownerStepUp(result AuthResult) StepUp {
 		SessionTokenHash: security.HashToken(result.SessionToken),
 		CurrentPassword:  stepUpTestPassword,
 	}
+}
+
+func verifyStepUpPassword(ctx context.Context, store *db.Store, accountID, password string) (models.Account, error) {
+	return verifyStepUp(ctx, store, accountID, opaque.DeleteAccount, StepUp{CurrentPassword: password})
 }
 
 func validRecoveryKeyPackageInput() PutRecoveryKeyPackageInput {
@@ -43,20 +49,20 @@ func TestVerifyStepUp(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 
-	account, err := verifyStepUp(ctx, store, registered.AccountID, stepUpTestPassword)
+	account, err := verifyStepUpPassword(ctx, store, registered.AccountID, stepUpTestPassword)
 	if err != nil {
 		t.Fatalf("expected the right password to confirm, got %v", err)
 	}
 	if account.ID != registered.AccountID || account.PasswordHash == "" {
 		t.Fatalf("expected the verified account returned, got %#v", account)
 	}
-	if _, err := verifyStepUp(ctx, store, registered.AccountID, "wrong password here"); err != ErrInvalidCurrentPassword {
+	if _, err := verifyStepUpPassword(ctx, store, registered.AccountID, "wrong password here"); err != ErrInvalidCurrentPassword {
 		t.Fatalf("expected ErrInvalidCurrentPassword for a wrong password, got %v", err)
 	}
-	if _, err := verifyStepUp(ctx, store, registered.AccountID, ""); err != ErrCurrentPasswordMissing {
+	if _, err := verifyStepUpPassword(ctx, store, registered.AccountID, ""); err != ErrCurrentPasswordMissing {
 		t.Fatalf("expected ErrCurrentPasswordMissing for an empty password, got %v", err)
 	}
-	if _, err := verifyStepUp(ctx, store, "missing-account", "any"); err != ErrUnauthorized {
+	if _, err := verifyStepUpPassword(ctx, store, "missing-account", "any"); err != ErrUnauthorized {
 		t.Fatalf("expected ErrUnauthorized for an unknown account, got %v", err)
 	}
 }
@@ -75,7 +81,7 @@ func TestVerifyStepUpRefusesManagedAccount(t *testing.T) {
 		t.Fatalf("create managed session: %v", err)
 	}
 	for _, password := range []string{"", "managed_service_only"} {
-		if _, err := verifyStepUp(ctx, store, session.AccountID, password); !errors.Is(err, ErrManagedStepUp) {
+		if _, err := verifyStepUpPassword(ctx, store, session.AccountID, password); !errors.Is(err, ErrManagedStepUp) {
 			t.Fatalf("password %q: expected ErrManagedStepUp, got %v", password, err)
 		}
 	}
@@ -95,7 +101,7 @@ func TestVerifyStepUpSurfacesStoreError(t *testing.T) {
 		t.Fatalf("close store: %v", err)
 	}
 
-	_, err := verifyStepUp(context.Background(), store, "any-account", "any")
+	_, err := verifyStepUpPassword(context.Background(), store, "any-account", "any")
 	if err == nil || errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrInvalidCurrentPassword) {
 		t.Fatalf("expected a store-failure error, got %v", err)
 	}
@@ -110,8 +116,14 @@ func TestStepUpWriteError(t *testing.T) {
 		{other, other},
 		{nil, nil},
 	} {
-		if got := stepUpWriteError(tc.in); got != tc.want {
-			t.Fatalf("stepUpWriteError(%v) = %v, want %v", tc.in, got, tc.want)
+		if got := (StepUp{}).writeError(tc.in); got != tc.want {
+			t.Fatalf("writeError(%v) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+	// A proof of a credential that changed has expired; the app starts again.
+	for _, in := range []error{db.ErrConflict, db.ErrTOTPStateChanged} {
+		if got := (StepUp{Proof: &opaque.ConfirmedProof{}}).writeError(in); got != ErrProofExpired {
+			t.Fatalf("with a proof: writeError(%v) = %v, want ErrProofExpired", in, got)
 		}
 	}
 }

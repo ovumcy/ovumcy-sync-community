@@ -171,11 +171,22 @@ func TestACredentialNeedsItsStoredKeySet(t *testing.T) {
 	if err := check(record); !errors.Is(err, ErrKeySetGone) {
 		t.Errorf("no key set: got %v, want ErrKeySetGone", err)
 	}
+	account := seedFaultInjectionAccount(t, store, "account-record")
+	session := seedLiveSession(t, store, account.ID)
+	change := func() error {
+		return store.ChangeAccountPassword(ctx, account.ID, account.PasswordHash, account.RecoveryCodeHash, record, "new-recovery", session)
+	}
+	if err := change(); !errors.Is(err, ErrKeySetGone) {
+		t.Errorf("password change without the key set: got %v, want ErrKeySetGone", err)
+	}
 	if err := putServerKeys(t, store, models.OpaqueServerKeys{KeyID: "0011223344556677", Keys: "keys"}); err != nil {
 		t.Fatalf("store a key set: %v", err)
 	}
 	if err := check(record); err != nil {
 		t.Errorf("with its key set: %v", err)
+	}
+	if err := change(); err != nil {
+		t.Errorf("password change with the key set: %v", err)
 	}
 	if _, err := store.db.ExecContext(ctx, `DROP TABLE opaque_server_keys`); err != nil {
 		t.Fatal(err)

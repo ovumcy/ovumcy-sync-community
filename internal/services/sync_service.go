@@ -11,6 +11,7 @@ import (
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/db"
 	"github.com/ovumcy/ovumcy-sync-community/internal/models"
+	"github.com/ovumcy/ovumcy-sync-community/internal/opaque"
 )
 
 var ErrInvalidDevice = errors.New("invalid_device")
@@ -261,7 +262,7 @@ func (s *SyncService) RemoveDevice(ctx context.Context, accountID string, stepUp
 		if stepUp.Unmetered {
 			return ErrInvalidCurrentPassword
 		}
-		if err := compareCurrentPassword(account.PasswordHash, stepUp.CurrentPassword); err != nil {
+		if err := stepUp.check(opaque.RemoveDevice, account); err != nil {
 			return err
 		}
 		if err := verifyStepUpCode(ctx, s.totpCodes, account, stepUp.TOTPCode); err != nil {
@@ -280,7 +281,7 @@ func (s *SyncService) RemoveDevice(ctx context.Context, accountID string, stepUp
 		if errors.Is(err, db.ErrNotFound) {
 			return ErrDeviceNotFound
 		}
-		return stepUpWriteError(err)
+		return stepUp.writeError(err)
 	}
 
 	return nil
@@ -326,7 +327,7 @@ func (s *SyncService) PutBlob(
 		if errors.Is(err, db.ErrGenerationOutOfRange) {
 			return models.EncryptedBlob{}, ErrInvalidBlob
 		}
-		return models.EncryptedBlob{}, stateWriteError(err)
+		return models.EncryptedBlob{}, StepUp{}.stateWriteError(err)
 	}
 	return stored, nil
 }
@@ -415,7 +416,7 @@ func (s *SyncService) PutRecoveryKeyPackage(
 	if account.Mode == "managed" {
 		return s.putFirstManagedRecoveryKeyPackage(ctx, account, recoveryKeyPackage, stepUp)
 	}
-	if err := checkStepUpPassword(account, stepUp.CurrentPassword); err != nil {
+	if err := checkStepUp(account, opaque.RecoveryKey, stepUp); err != nil {
 		return models.RecoveryKeyPackage{}, err
 	}
 
@@ -439,7 +440,7 @@ func (s *SyncService) PutRecoveryKeyPackage(
 		stepUp.SessionTokenHash,
 	)
 	if err != nil {
-		return models.RecoveryKeyPackage{}, stepUpWriteError(err)
+		return models.RecoveryKeyPackage{}, stepUp.writeError(err)
 	}
 	return stored, nil
 }
@@ -471,7 +472,7 @@ func (s *SyncService) putFirstManagedRecoveryKeyPackage(
 		return models.RecoveryKeyPackage{}, ErrRecoveryKeyConflict
 	}
 	if err != nil {
-		return models.RecoveryKeyPackage{}, stepUpWriteError(err)
+		return models.RecoveryKeyPackage{}, stepUp.writeError(err)
 	}
 	return stored, nil
 }

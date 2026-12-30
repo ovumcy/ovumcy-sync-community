@@ -13,8 +13,9 @@ import (
 )
 
 // opaqueRecordInColumn is what stands in accounts.password_hash for an account
-// that signs in with OPAQUE.
-var opaqueRecordInColumn = "opaque1$00112233445566aa$1$" + base64.StdEncoding.EncodeToString(make([]byte, 129))
+// that signs in with OPAQUE: a point of the curve, x = 5, and 96 bytes that a
+// record may hold as it likes.
+var opaqueRecordInColumn = "opaque1$00112233445566aa$1$" + base64.StdEncoding.EncodeToString(append([]byte{2, 32: 5}, make([]byte, 96)...))
 
 func storeOpaqueRecord(t *testing.T, auth *AuthService, accountID string) {
 	t.Helper()
@@ -107,8 +108,8 @@ func TestEveryStepUpRefusesAnOpaqueRecord(t *testing.T) {
 			for i, password := range passwordsAgainstARecord(totpWindowTestPassword) {
 				stepUp := f.stepUp(f.code())
 				stepUp.CurrentPassword = password
-				if err := action(stepUp); !errors.Is(err, ErrInvalidCurrentPassword) {
-					t.Fatalf("password %d: got %v, want ErrInvalidCurrentPassword", i, err)
+				if err := action(stepUp); !errors.Is(err, ErrPasswordProofRequired) {
+					t.Fatalf("password %d: got %v, want ErrPasswordProofRequired", i, err)
 				}
 			}
 			if err := action(StepUp{SessionTokenHash: f.sessionHash, TOTPCode: f.code()}); !errors.Is(err, ErrCurrentPasswordMissing) {
@@ -131,8 +132,8 @@ func TestEnrollmentAndCancelRefuseAnOpaqueRecord(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 	storeOpaqueRecord(t, auth, registered.AccountID)
-	if _, err := totp.StartEnrollment(ctx, registered.AccountID, ownerStepUp(registered)); !errors.Is(err, ErrInvalidCurrentPassword) {
-		t.Fatalf("enrollment: got %v, want ErrInvalidCurrentPassword", err)
+	if _, err := totp.StartEnrollment(ctx, registered.AccountID, ownerStepUp(registered)); !errors.Is(err, ErrPasswordProofRequired) {
+		t.Fatalf("enrollment: got %v, want ErrPasswordProofRequired", err)
 	}
 
 	// The record is stored before the reset is asked for, so the hold stands on
@@ -142,8 +143,8 @@ func TestEnrollmentAndCancelRefuseAnOpaqueRecord(t *testing.T) {
 	if _, err := e.auth.ResetPassword(ctx, e.resetToken(t), pendingResetNewPassword); err != nil {
 		t.Fatalf("ResetPassword: %v", err)
 	}
-	if _, err := e.auth.CancelPendingPasswordReset(ctx, e.accountID, e.cancelStepUp(pendingResetOldPassword), e.currentCode()); !errors.Is(err, ErrInvalidCurrentPassword) {
-		t.Fatalf("cancel: got %v, want ErrInvalidCurrentPassword", err)
+	if _, err := e.auth.CancelPendingPasswordReset(ctx, e.accountID, e.cancelStepUp(pendingResetOldPassword), e.currentCode()); !errors.Is(err, ErrPasswordProofRequired) {
+		t.Fatalf("cancel: got %v, want ErrPasswordProofRequired", err)
 	}
 	if _, found, err := e.auth.GetPendingPasswordReset(ctx, e.accountID); err != nil || !found {
 		t.Fatalf("the hold on a record did not stand: %v, %v", found, err)

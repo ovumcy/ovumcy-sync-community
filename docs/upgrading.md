@@ -276,7 +276,11 @@ database. From then on:
 sign-in tells the server which name the app connected to, and a server with the list refuses any other
 with `server_name_not_allowed`. IP addresses and `localhost` count here, although the `Host` check lets
 them pass. Someone who opens the server by its address or by a second name cannot sign in there until
-that entry is in the list. An IPv6 address may stand in it, in brackets when a port follows.
+that entry is in the list. An IPv6 address may stand in it, in brackets when a port follows. The same
+goes for a password change and every other action that asks for the password again.
+
+**`AUTH_RATE_LIMIT_COUNT=1` is too low for the new sign-in.** Its password change costs two attempts,
+so with `1` it always answers 429. Set `2` or more; the default is `5`.
 
 An older image refuses the migrated database, so rolling back means restoring the backup taken
 before `migrate`.

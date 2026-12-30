@@ -572,6 +572,53 @@ func (s *AuthService) ChangePassword(
 	newPassword string,
 	totpCode string,
 ) (string, error) {
+	stepUp := StepUp{SessionTokenHash: currentSessionTokenHash, CurrentPassword: currentPassword, TOTPCode: totpCode}
+	return s.changePassword(ctx, accountID, stepUp, func(account models.Account) (string, error) {
+		if err := stepUp.check(opaque.ChangePassword, account); err != nil {
+			return "", err
+		}
+
+		if currentPassword == newPassword {
+			return "", ErrNewPasswordMustDiffer
+		}
+
+		if err := security.ValidatePasswordForLogin(newPassword, account.Login); err != nil {
+			return "", ErrWeakNewPassword
+		}
+
+		newHash, err := s.hashPassword(newPassword)
+		if errors.Is(err, security.ErrWeakPassword) {
+			return "", ErrWeakNewPassword
+		}
+		return newHash, err
+	})
+}
+
+// ChangePasswordWithRecord is ChangePassword for an account that signs in with
+// OPAQUE: stepUp carries a proof, and record is the one the app made from the
+// answer that came with it. The rules for a password are the app's to check.
+func (s *AuthService) ChangePasswordWithRecord(ctx context.Context, accountID string, stepUp StepUp, record string) (string, error) {
+	return s.changePassword(ctx, accountID, stepUp, func(account models.Account) (string, error) {
+		if stepUp.Proof == nil {
+			return "", ErrProofMalformed
+		}
+		proof, err := proveFor(opaque.ChangePassword, stepUp.Proof, account)
+		if err != nil {
+			return "", err
+		}
+		return proof.NewStored(record)
+	})
+}
+
+// changePassword is the part of a password change that both credentials share.
+// newCredential checks the present password of the account, or the proof of it,
+// and returns what takes its place.
+func (s *AuthService) changePassword(
+	ctx context.Context,
+	accountID string,
+	stepUp StepUp,
+	newCredential func(account models.Account) (string, error),
+) (string, error) {
 	account, err := s.store.FindAccountByID(ctx, accountID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
@@ -580,24 +627,9 @@ func (s *AuthService) ChangePassword(
 		return "", err
 	}
 
-	if err := compareCurrentPassword(account.PasswordHash, currentPassword); err != nil {
-		return "", err
-	}
-
-	if currentPassword == newPassword {
-		return "", ErrNewPasswordMustDiffer
-	}
-
-	if err := security.ValidatePasswordForLogin(newPassword, account.Login); err != nil {
-		return "", ErrWeakNewPassword
-	}
-
-	newHash, err := s.hashPassword(newPassword)
+	newHash, err := newCredential(account)
 	if err != nil {
-		if errors.Is(err, security.ErrWeakPassword) {
-			return "", ErrWeakNewPassword
-		}
-		return "", err // codecov:ignore -- HashPassword fails only with ErrWeakPassword on input it validated (see its own codecov:ignore on the bcrypt error).
+		return "", err
 	}
 
 	// After the new password is validated, so a rejected password does not
@@ -606,7 +638,7 @@ func (s *AuthService) ChangePassword(
 		if s.totpChallenges == nil {
 			return "", ErrTOTPNotConfigured
 		}
-		if err := s.totpChallenges.VerifyAccountCode(ctx, account, totpCode); err != nil {
+		if err := s.totpChallenges.VerifyAccountCode(ctx, account, stepUp.TOTPCode); err != nil {
 			return "", err
 		}
 	}
@@ -620,8 +652,8 @@ func (s *AuthService) ChangePassword(
 	// are still the ones read above and the caller's session still exists, and
 	// the challenges, other sessions and reset tokens go with them or not at
 	// all. A reset, another change, a regeneration or a TOTP enable landing
-	// during bcrypt wins (ErrInvalidCurrentPassword: the verification is
-	// stale); a revoked session or deleted account answers ErrUnauthorized.
+	// during bcrypt wins (StepUp.stale: the verification is out of date); a
+	// revoked session or deleted account answers ErrUnauthorized.
 	change := func(verifiedHash string) error {
 		return s.store.ChangeAccountPassword(
 			ctx,
@@ -630,19 +662,19 @@ func (s *AuthService) ChangePassword(
 			account.RecoveryCodeHash,
 			newHash,
 			recoveryHash,
-			currentSessionTokenHash,
+			stepUp.SessionTokenHash,
 		)
 	}
 	err = change(account.PasswordHash)
-	if errors.Is(err, db.ErrConflict) {
+	if errors.Is(err, db.ErrConflict) && stepUp.Proof == nil {
 		// A sign-in's rehash moves the hash without changing the password, so
 		// a miss on a hash the password still matches is retried once. A moved
-		// recovery code misses again.
+		// recovery code misses again. Nothing rehashes a registration record.
 		current, findErr := s.store.FindAccountByID(ctx, accountID)
 		switch {
 		case findErr != nil:
 			err = findErr // codecov:ignore -- the transaction above just read the same row; a failure isolated to this read needs a delete in between or a fake driver (as in disableConflict).
-		case security.ComparePasswordHash(current.PasswordHash, currentPassword) == nil:
+		case security.ComparePasswordHash(current.PasswordHash, stepUp.CurrentPassword) == nil:
 			err = change(current.PasswordHash)
 		}
 	}
@@ -650,7 +682,7 @@ func (s *AuthService) ChangePassword(
 	case err == nil:
 		return plainRecovery, nil
 	case errors.Is(err, db.ErrConflict):
-		return "", ErrInvalidCurrentPassword
+		return "", stepUp.stale()
 	case errors.Is(err, db.ErrNotFound):
 		return "", ErrUnauthorized
 	}
@@ -879,7 +911,7 @@ func (s *AuthService) RegenerateRecoveryCode(
 		return "", err
 	}
 
-	if err := compareCurrentPassword(account.PasswordHash, stepUp.CurrentPassword); err != nil {
+	if err := stepUp.check(opaque.RecoveryCode, account); err != nil {
 		return "", err
 	}
 
@@ -898,9 +930,10 @@ func (s *AuthService) RegenerateRecoveryCode(
 	}
 
 	// ErrSessionRevoked: the caller's session was revoked while the body was
-	// in flight. ErrConflict: the session is live, but the code or the
-	// password hash changed since the read above — a concurrent regeneration,
-	// a sign-in's rehash, or a credential change by this same session.
+	// in flight. ErrConflict and ErrPasswordChanged: the session is live, but
+	// the code or the password hash changed since the read above — a
+	// concurrent regeneration, a sign-in's rehash, or a credential change by
+	// this same session.
 	err = s.store.UpdateAccountRecoveryCodeHash(
 		ctx, accountID, stepUp.SessionTokenHash, account.RecoveryCodeHash, account.PasswordHash, recoveryHash,
 	)
@@ -909,7 +942,9 @@ func (s *AuthService) RegenerateRecoveryCode(
 		return plainRecovery, nil
 	case errors.Is(err, db.ErrSessionRevoked):
 		return "", ErrUnauthorized
-	case errors.Is(err, db.ErrConflict):
+	case errors.Is(err, db.ErrPasswordChanged) && stepUp.Proof != nil:
+		return "", ErrProofExpired
+	case errors.Is(err, db.ErrConflict), errors.Is(err, db.ErrPasswordChanged):
 		return "", ErrRecoveryCodeChanged
 	// codecov:ignore:start -- the branches below need the account row or the
 	// accounts table to fail specifically for THIS write, after the
@@ -983,7 +1018,7 @@ func (s *AuthService) RevokeSession(ctx context.Context, sessionToken string) (R
 // erase it (ErrManagedAccountDeleteViaBridge); it is erased only through the
 // bridge purge, after ovumcy-managed's own re-authentication.
 func (s *AuthService) DeleteAccount(ctx context.Context, accountID string, stepUp StepUp) error {
-	account, err := verifyStepUp(ctx, s.store, accountID, stepUp.CurrentPassword)
+	account, err := verifyStepUp(ctx, s.store, accountID, opaque.DeleteAccount, stepUp)
 	if errors.Is(err, ErrManagedStepUp) {
 		return ErrManagedAccountDeleteViaBridge
 	}
@@ -998,7 +1033,7 @@ func (s *AuthService) DeleteAccount(ctx context.Context, accountID string, stepU
 	if errors.Is(err, ErrUnauthorized) || errors.Is(err, db.ErrNotFound) {
 		return nil
 	}
-	return stepUpWriteError(err)
+	return stepUp.writeError(err)
 }
 
 // createSessionForUnlapsedManagedAccount mints the managed-bridge session in

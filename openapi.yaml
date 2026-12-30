@@ -334,12 +334,16 @@ paths:
     post:
       tags: [auth]
       operationId: startPasswordProof
-      summary: Begin a sign-in with OPAQUE
+      summary: Begin a sign-in, or an action that asks for the password, with OPAQUE
       description: |
-        First of the two requests of a sign-in in which the server never sees
-        the password (OPAQUE-3DH, P256-SHA256, RFC 9807). The second is
-        `POST /auth/login` with the header `Ovumcy-Proof`, within two minutes and
-        at the same server process.
+        First of two requests in which the server never sees the password
+        (OPAQUE-3DH, P256-SHA256, RFC 9807). The second is the action itself with
+        the header `Ovumcy-Proof`, within two minutes and at the same server
+        process. Without a session the action is `POST /auth/login`; with one it
+        is an operation that otherwise takes `current_password`, named by
+        `purpose`.
+
+        **Without a session.** Send no `Authorization` header, and `login`.
 
         A login without an account, one that signs in with its password and one
         with a record are answered alike. A client learns from `ke2` whether the
@@ -350,10 +354,26 @@ paths:
         Past the login's budget the route answers only a `device_id` attached to
         the account, and 429 otherwise.
 
-        Send no `Authorization` header. A session that is not valid answers 401
-        and is never taken for a request without one; a valid one answers 400
-        `invalid_proof`, because a sign-in needs none.
-      security: []
+        **With a session.** The session names the account, so `login` and
+        `device_id` are refused, and so is the purpose `sign-in`. The proof is
+        good for the one purpose, the one device in the path of
+        `remove-device`, this account and its present password. A second factor
+        is asked for by the action as before. For `change-password` send the
+        `registration_request` for the new password too; the answer then holds
+        the server's half of the new record and `registration_mac`, which the
+        client checks before it sends the record.
+
+        Every such request counts as a wrong `current_password` in the account's
+        step-up budget, `change-password` as two, because its answer can test
+        two guesses; the action with a valid proof gives them back. A
+        `cancel-reset` is limited for each session alone.
+
+        An account without a registration record sends `current_password` as
+        before and gets 409 `password_reset_required` here. A session that is
+        not valid answers 401 and is never taken for a request without one.
+      security:
+        - {}
+        - sessionBearerAuth: []
       requestBody:
         required: true
         content:
@@ -364,10 +384,24 @@ paths:
                 login:
                   type: string
                   maxLength: 254
-                  description: Normalized (lowercased, trimmed) server-side.
+                  description: Normalized (lowercased, trimmed) server-side. Required without a session, refused with one.
                 purpose:
                   type: string
-                  enum: [sign-in]
+                  enum: [sign-in, change-password, recovery-code, totp-enroll, totp-disable, delete-account, cancel-reset, recovery-key, remove-device, state-write, rekey]
+                  description: |
+                    `sign-in` without a session. With one: `change-password` for
+                    `POST /auth/change-password`, `recovery-code` for
+                    `POST /auth/recovery-code/regenerate`, `totp-enroll` and
+                    `totp-disable` for `POST /auth/totp/enroll` and
+                    `POST /auth/totp/disable`, `delete-account` for
+                    `DELETE /account`, `cancel-reset` for
+                    `DELETE /account/pending-reset`, `recovery-key` for
+                    `PUT /sync/recovery-key`, `remove-device` for
+                    `DELETE /sync/devices/{device_id}`, `state-write` for
+                    `POST /sync/state`, `rekey` for `PUT /sync/rekey`.
+                registration_request:
+                  type: string
+                  description: Required for `change-password`, refused otherwise. For the new password; 33 bytes in standard base64 with padding.
                 ke1:
                   type: string
                   description: 98 bytes in standard base64 with padding.
@@ -383,8 +417,8 @@ paths:
                 device_id:
                   type: string
                   maxLength: 128
-                  description: An id of a device already attached to the account. Only consulted when the login's failed-attempt budget is spent.
-              required: [login, purpose, ke1, server_name]
+                  description: An id of a device already attached to the account. Only consulted when the login's failed-attempt budget is spent. Refused with a session.
+              required: [purpose, ke1, server_name]
               additionalProperties: false
       responses:
         "200":
@@ -403,9 +437,15 @@ paths:
                   ticket:
                     type: string
                     description: Opaque text, to be sent back unchanged.
+                  registration_response:
+                    type: string
+                    description: Only for `change-password`. 66 bytes in standard base64 with padding.
+                  registration_mac:
+                    type: string
+                    description: Only for `change-password`. HMAC-SHA-256 under the session key over `ovumcy/v2/opaque-new-record`, the byte 1, the request and the response; 32 bytes in standard base64 with padding.
                 required: [ke2, ksf_profile, ticket]
         "400":
-          description: No login, an unknown purpose, a malformed `ke1` or `server_name`, or a session beside them (`invalid_proof`), or `invalid_json`.
+          description: A purpose that is unknown or not one of this kind of request, a malformed `ke1`, `server_name` or `registration_request`, a missing `login` without a session, or a field that is refused here (`invalid_proof`), or `invalid_json`.
           content:
             application/json:
               schema:
@@ -416,7 +456,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
-          description: The server has `ALLOWED_HOSTS` set and `server_name` is not in it. An IP address and `localhost` have to be listed here too, unlike for the `Host` check. The request counts for the client's address, not for the login.
+          description: "`server_name_not_allowed`: the server has `ALLOWED_HOSTS` set and `server_name` is not in it. An IP address and `localhost` have to be listed here too, unlike for the `Host` check. The request counts for the client's address or the session, not for the login or the step-up budget. `managed_account_step_up`: the session belongs to a managed account, which has no password."
           content:
             application/json:
               schema:
@@ -424,6 +464,17 @@ paths:
               examples:
                 serverNameNotAllowed:
                   value: { error: server_name_not_allowed }
+                managedAccountStepUp:
+                  value: { error: managed_account_step_up }
+        "409":
+          description: With a session only. The account has no registration record that this server can use. Either it has none, and its password goes in `current_password` as before, or the server lost the keys of its record, and it needs a password reset with the recovery code.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                passwordResetRequired:
+                  value: { error: password_reset_required }
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
         "429":
@@ -533,8 +584,15 @@ paths:
         previous one stops working — every other session for the account is
         revoked (the caller's own session token stays valid), and pending
         TOTP login challenges and password-reset tokens are deleted.
+
+        An account with a registration record sends the header `Ovumcy-Proof`
+        and, in place of both passwords, the `registration_record` for the new
+        one, made from the answer of `POST /auth/opaque/start`. The server never
+        sees the new password, so its rules are the client's to check.
       security:
         - sessionBearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/StepUpProof"
       requestBody:
         required: true
         content:
@@ -548,8 +606,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PasswordChangedResponse"
+        "409":
+          $ref: "#/components/responses/StepUpProofRefused"
         "400":
-          description: New password fails the strength check, equals the current password, or the body is not acceptable JSON (`invalid_json`, see `InvalidJSON`).
+          description: New password fails the strength check, equals the current password, the proof or the record beside it is malformed or comes with a password, or a record comes without a proof (`invalid_proof`), or the body is not acceptable JSON (`invalid_json`, see `InvalidJSON`).
           content:
             application/json:
               schema:
@@ -557,6 +617,8 @@ paths:
               examples:
                 invalidJSON:
                   value: { error: invalid_json }
+                invalidProof:
+                  value: { error: invalid_proof }
                 mustDiffer:
                   value: { error: new_password_must_differ }
                 weak:
@@ -747,6 +809,8 @@ paths:
         account's shared step-up budget.
       security:
         - sessionBearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/StepUpProof"
       requestBody:
         required: true
         content:
@@ -770,7 +834,9 @@ paths:
                 required: [status, recovery_code]
                 additionalProperties: false
         "400":
-          $ref: "#/components/responses/InvalidJSON"
+          $ref: "#/components/responses/InvalidStepUpBody"
+        "409":
+          $ref: "#/components/responses/StepUpProofRefused"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "404":
@@ -800,6 +866,8 @@ paths:
         deleted; existing sessions are left untouched.
       security:
         - sessionBearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/StepUpProof"
       requestBody:
         required: true
         content:
@@ -814,7 +882,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/RecoveryCodeResponse"
         "400":
-          $ref: "#/components/responses/InvalidJSON"
+          $ref: "#/components/responses/InvalidStepUpBody"
         "401":
           description: Missing/invalid session, wrong current password, or a missing/wrong/replayed TOTP code on an enrolled account.
           content:
@@ -831,7 +899,7 @@ paths:
                 unauthorized:
                   value: { error: unauthorized }
         "409":
-          description: The recovery code or the password changed while this request was in flight and the session is still live. Nothing was written; a code issued by another request meanwhile is the valid one. Generating again is safe.
+          description: "`recovery_code_changed`: the recovery code or the password changed while this request was in flight and the session is still live. Nothing was written; a code issued by another request meanwhile is the valid one. Generating again is safe. With a proof a changed password answers `proof_expired`. The other codes are those of `StepUpProofRefused`."
           content:
             application/json:
               schema:
@@ -864,6 +932,8 @@ paths:
         409 `totp_already_enabled` if TOTP is already enabled.
       security:
         - sessionBearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/StepUpProof"
       requestBody:
         required: true
         content:
@@ -878,7 +948,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/TOTPEnrollmentStart"
         "400":
-          $ref: "#/components/responses/InvalidJSON"
+          $ref: "#/components/responses/InvalidStepUpBody"
         "401":
           description: Missing/invalid session, or wrong current password.
           content:
@@ -891,7 +961,7 @@ paths:
                 unauthorized:
                   value: { error: unauthorized }
         "409":
-          description: TOTP is already enabled on this account.
+          description: TOTP is already enabled on this account (`totp_already_enabled`), or one of the codes of `StepUpProofRefused`.
           content:
             application/json:
               schema:
@@ -1048,6 +1118,8 @@ paths:
         sign-in budget of `/auth/totp/challenge`.
       security:
         - sessionBearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/StepUpProof"
       requestBody:
         required: true
         content:
@@ -1065,7 +1137,7 @@ paths:
                 disabled:
                   value: { status: totp_disabled }
         "400":
-          $ref: "#/components/responses/InvalidJSON"
+          $ref: "#/components/responses/InvalidStepUpBody"
         "401":
           description: Missing/invalid session, wrong current password, wrong/expired code, or a replayed step.
           content:
@@ -1082,7 +1154,7 @@ paths:
                 unauthorized:
                   value: { error: unauthorized }
         "409":
-          description: TOTP is not enabled on this account, including when a concurrent disable already turned it off.
+          description: TOTP is not enabled on this account, including when a concurrent disable already turned it off (`totp_not_enabled`), or one of the codes of `StepUpProofRefused`.
           content:
             application/json:
               schema:
@@ -1266,6 +1338,8 @@ paths:
         should treat the account as gone.
       security:
         - sessionBearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/StepUpProof"
       requestBody:
         required: true
         content:
@@ -1283,7 +1357,7 @@ paths:
                 deleted:
                   value: { status: account_deleted }
         "400":
-          description: The body is not acceptable JSON — missing, malformed, an unknown field, trailing data or over 4 KiB (see `InvalidJSON`). Not reached by a managed session, which gets 403 first.
+          description: The body is not acceptable JSON — missing, malformed, an unknown field, trailing data or over 4 KiB (see `InvalidJSON`) — or the proof is malformed (`invalid_proof`, see `InvalidStepUpBody`). Not reached by a managed session, which gets 403 first.
           content:
             application/json:
               schema:
@@ -1291,6 +1365,10 @@ paths:
               examples:
                 invalidJSON:
                   value: { error: invalid_json }
+                invalidProof:
+                  value: { error: invalid_proof }
+        "409":
+          $ref: "#/components/responses/StepUpProofRefused"
         "401":
           description: Missing/invalid session, wrong current password, or a missing/wrong/replayed TOTP code on an enrolled account.
           content:
@@ -2102,6 +2180,7 @@ paths:
           description: The device_id to remove.
           schema:
             type: string
+        - $ref: "#/components/parameters/StepUpProof"
       requestBody:
         required: false
         content:
@@ -2119,7 +2198,7 @@ paths:
                 removed:
                   value: { status: removed }
         "400":
-          description: Empty device_id, or a body that is not acceptable JSON (`invalid_json`, see `InvalidJSON`; an empty body is accepted here and means no step-up fields).
+          description: Empty device_id, or a body that is not acceptable JSON (`invalid_json`, see `InvalidJSON`; an empty body is accepted here and means no step-up fields; beside a proof the body is JSON, `{}` at least), or a malformed proof (`invalid_proof`, see `InvalidStepUpBody`).
           content:
             application/json:
               schema:
@@ -2129,6 +2208,10 @@ paths:
                   value: { error: invalid_device }
                 invalidJSON:
                   value: { error: invalid_json }
+                invalidProof:
+                  value: { error: invalid_proof }
+        "409":
+          $ref: "#/components/responses/StepUpProofRefused"
         "401":
           description: Missing/invalid session, wrong current password, or a missing/wrong/replayed TOTP code on an enrolled account. `invalid_current_password` also answers a removal whose checks went stale while it was processed (the caller's own session enrolled TOTP or changed the password meanwhile), even when no password was sent; a retry asks for the step-up the account now needs.
           content:
@@ -2232,6 +2315,8 @@ paths:
         returns the stored package with 200.
       security:
         - sessionBearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/StepUpProof"
       requestBody:
         required: true
         content:
@@ -2246,7 +2331,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/RecoveryKeyPackageResponse"
         "400":
-          description: Package fails format validation (algorithm, KDF, mnemonic word count, or hex field length/format; `invalid_recovery_package`), or the body is not acceptable JSON (`invalid_json`, see `InvalidJSON`; the cap here is 8 KiB).
+          description: Package fails format validation (algorithm, KDF, mnemonic word count, or hex field length/format; `invalid_recovery_package`), or the body is not acceptable JSON (`invalid_json`, see `InvalidJSON`; the cap here is 8 KiB), or the proof is malformed (`invalid_proof`, see `InvalidStepUpBody`).
           content:
             application/json:
               schema:
@@ -2283,7 +2368,7 @@ paths:
                 managedRecoveryKeyOverwrite:
                   value: { error: managed_recovery_key_overwrite }
         "409":
-          description: "`recovery_key_conflict`: a managed session whose mint bound `expected_phrase_fingerprint_hex` sent a first package with another `phrase_fingerprint_hex` while none is stored. `protocol_2_required`: the account has a signed device registry; write with `POST /sync/state`. Nothing is written."
+          description: "`recovery_key_conflict`: a managed session whose mint bound `expected_phrase_fingerprint_hex` sent a first package with another `phrase_fingerprint_hex` while none is stored. `protocol_2_required`: the account has a signed device registry; write with `POST /sync/state`. The other codes are those of `StepUpProofRefused`. Nothing is written."
           content:
             application/json:
               schema:
@@ -2685,6 +2770,8 @@ paths:
         the account is refused with `403 managed_account_step_up`.
       security:
         - sessionBearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/StepUpProof"
       requestBody:
         required: true
         content:
@@ -2700,7 +2787,7 @@ paths:
                 $ref: "#/components/schemas/StateWriteResponse"
         "400":
           description: |
-            `invalid_state_write`: an unknown `operation`, no entry without a `package_replacement`, a `package_replacement` with an entry, a delivery, a blob or a `start_over`, without a `recovery_package`, without an `expected_registry_hash` or with a malformed `replaces`, more than 512 entries or 32 deliveries (whatever they hold: the lists are counted before an object is read), one of these lists sent twice, a malformed `expected_registry_hash`, an absent or negative `expected_generation`, a blob without `expected_checksum_sha256`, that field without a blob, malformed, null beside a positive `expected_generation` or a value beside `0`, or a new epoch without its blob, recovery package or a delivery per listed device. `invalid_registry_entry`: an entry breaks a rule of the registry (form, keys, signature, order, or a `start_over` that keeps the stored `scope_id`). `registry_entry_unsupported`: an entry has a `format` or `min_protocol` later than this server reads; keep everything stored on the device and ask for an update of the server, because the entry itself may be right. It is judged before any signature. `invalid_delivery`: a delivery is malformed, wrongly signed, for no listed device, or sent twice. `invalid_recovery_package`: the same for the recovery package, or the `sig` of a `package_replacement` is malformed or was not made by the package's sender for these packages and this newest entry. `invalid_blob`: the blob fails `PUT /sync/blob`'s validation, has a `schema_version` under 6, or its envelope is malformed, wrongly signed or counts another generation. `invalid_ciphertext`: ciphertext_base64 is not valid base64. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`).
+            `invalid_state_write`: an unknown `operation`, no entry without a `package_replacement`, a `package_replacement` with an entry, a delivery, a blob or a `start_over`, without a `recovery_package`, without an `expected_registry_hash` or with a malformed `replaces`, more than 512 entries or 32 deliveries (whatever they hold: the lists are counted before an object is read), one of these lists sent twice, a malformed `expected_registry_hash`, an absent or negative `expected_generation`, a blob without `expected_checksum_sha256`, that field without a blob, malformed, null beside a positive `expected_generation` or a value beside `0`, or a new epoch without its blob, recovery package or a delivery per listed device. `invalid_registry_entry`: an entry breaks a rule of the registry (form, keys, signature, order, or a `start_over` that keeps the stored `scope_id`). `registry_entry_unsupported`: an entry has a `format` or `min_protocol` later than this server reads; keep everything stored on the device and ask for an update of the server, because the entry itself may be right. It is judged before any signature. `invalid_delivery`: a delivery is malformed, wrongly signed, for no listed device, or sent twice. `invalid_recovery_package`: the same for the recovery package, or the `sig` of a `package_replacement` is malformed or was not made by the package's sender for these packages and this newest entry. `invalid_blob`: the blob fails `PUT /sync/blob`'s validation, has a `schema_version` under 6, or its envelope is malformed, wrongly signed or counts another generation. `invalid_ciphertext`: ciphertext_base64 is not valid base64. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`). `invalid_proof`: the proof is malformed (see `InvalidStepUpBody`).
           content:
             application/json:
               schema:
@@ -2719,7 +2806,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: "`registry_conflict`: `expected_registry_hash` is not the newest stored entry; read the registry again. `stale_generation`: `expected_generation` is not the stored one, `expected_checksum_sha256` is not the stored blob's (the generation can be equal and the backup another one), or the blob's generation does not advance it; read the blob again. `recovery_package_conflict`: `package_replacement` names another recovery package than the stored one, or none is stored; read `GET /sync/recovery-package` again. `start_over_required`: a first entry over a protocol 1 backup or package. `registry_last_places`: the registry has reached its last 64 places (`seq` 448 to 511), where an entry signed by a device must remove a device and add none; say that the list is almost full and offer a removal, an entry signed with the recovery phrase, or a `start_over`. `registry_full`: the registry holds 512 entries and only a `start_over` goes on. `blob_registry_mismatch`: the blob was made for another scope or epoch, by a device the newest entry does not list, or names a registry entry later than the newest one. `named_entry_missing`: the registry after an `append` would still lack the entry that the account's managed service remembers; send the whole registry, with `start_over` when the stored one has another `scope_id`. Nothing is written."
+          description: "`registry_conflict`: `expected_registry_hash` is not the newest stored entry; read the registry again. `stale_generation`: `expected_generation` is not the stored one, `expected_checksum_sha256` is not the stored blob's (the generation can be equal and the backup another one), or the blob's generation does not advance it; read the blob again. `recovery_package_conflict`: `package_replacement` names another recovery package than the stored one, or none is stored; read `GET /sync/recovery-package` again. `start_over_required`: a first entry over a protocol 1 backup or package. `registry_last_places`: the registry has reached its last 64 places (`seq` 448 to 511), where an entry signed by a device must remove a device and add none; say that the list is almost full and offer a removal, an entry signed with the recovery phrase, or a `start_over`. `registry_full`: the registry holds 512 entries and only a `start_over` goes on. `blob_registry_mismatch`: the blob was made for another scope or epoch, by a device the newest entry does not list, or names a registry entry later than the newest one. `named_entry_missing`: the registry after an `append` would still lack the entry that the account's managed service remembers; send the whole registry, with `start_over` when the stored one has another `scope_id`. The other codes are those of `StepUpProofRefused`. Nothing is written."
           content:
             application/json:
               schema:
@@ -2777,6 +2864,8 @@ paths:
         stored generation.
       security:
         - sessionBearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/StepUpProof"
       requestBody:
         required: true
         content:
@@ -2792,7 +2881,7 @@ paths:
                 $ref: "#/components/schemas/RekeyResponse"
         "400":
           description: |
-            `invalid_recovery_package`: the package fails `PUT /sync/recovery-key`'s validation. `invalid_blob`: the blob fails `PUT /sync/blob`'s validation, or `expected_generation` is absent or negative. `invalid_ciphertext`: ciphertext_base64 is not valid base64. `invalid_json`: the body is not acceptable JSON or is over base64(`MAX_BLOB_BYTES`) plus 16 KiB.
+            `invalid_recovery_package`: the package fails `PUT /sync/recovery-key`'s validation. `invalid_blob`: the blob fails `PUT /sync/blob`'s validation, or `expected_generation` is absent or negative. `invalid_ciphertext`: ciphertext_base64 is not valid base64. `invalid_json`: the body is not acceptable JSON or is over base64(`MAX_BLOB_BYTES`) plus 16 KiB. `invalid_proof`: the proof is malformed (see `InvalidStepUpBody`).
           content:
             application/json:
               schema:
@@ -2811,7 +2900,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: "`stale_generation`: `expected_generation` does not match the stored blob (or `0` while one is stored), or the generation does not advance. On a TOTP-enrolled account this is answered before the code is checked, so the code stays usable. `recovery_key_conflict`: the package sent as unchanged was replaced before the write, or a managed session whose mint bound `expected_phrase_fingerprint_hex` sent a first package with another fingerprint. `protocol_2_required`: the account has a signed device registry; write with `POST /sync/state`. Nothing is written."
+          description: "`stale_generation`: `expected_generation` does not match the stored blob (or `0` while one is stored), or the generation does not advance. On a TOTP-enrolled account this is answered before the code is checked, so the code stays usable. `recovery_key_conflict`: the package sent as unchanged was replaced before the write, or a managed session whose mint bound `expected_phrase_fingerprint_hex` sent a first package with another fingerprint. `protocol_2_required`: the account has a signed device registry; write with `POST /sync/state`. The other codes are those of `StepUpProofRefused`. Nothing is written."
           content:
             application/json:
               schema:
@@ -2885,8 +2974,53 @@ components:
         type: string
         format: password
         maxLength: 512
+    StepUpProof:
+      name: Ovumcy-Proof
+      in: header
+      required: false
+      description: |
+        Takes the place of `current_password` on an account with a registration
+        record. The form is that of `PasswordProof`; the ticket is from a
+        `POST /auth/opaque/start` with a session of the account and the
+        `purpose` of this operation. The proof is used up by the request, whatever its answer. It
+        does not replace the TOTP `code`. A request that needs no password needs
+        no proof; one that comes all the same is checked.
+      schema:
+        type: string
+        format: password
+        maxLength: 512
 
   responses:
+    InvalidStepUpBody:
+      description: The body is not acceptable JSON (`invalid_json`, see `InvalidJSON`), or the proof is malformed, sent twice, sent beside a password or with a `Content-Encoding` (`invalid_proof`).
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          examples:
+            invalidJSON:
+              value: { error: invalid_json }
+            invalidProof:
+              value: { error: invalid_proof }
+    StepUpProofRefused:
+      description: |
+        Nothing was done with this request. `password_proof_required`: the
+        account has a registration record, so its password is not taken; begin
+        with `POST /auth/opaque/start`. `proof_expired` and `proof_used`: see
+        `ProofSpent`; a proof for another operation, session's account or
+        password answers `proof_expired` too. A proof that does not fit the body
+        or the device answers 401 `invalid_current_password`.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          examples:
+            passwordProofRequired:
+              value: { error: password_proof_required }
+            proofExpired:
+              value: { error: proof_expired }
+            proofUsed:
+              value: { error: proof_used }
     ProofExpired:
       description: The ticket is no longer good. It expired, belongs to another login or another process of the server. Begin again with a new first request.
       content:
@@ -3126,10 +3260,13 @@ components:
           type: string
           format: password
           description: Must differ from current_password and satisfy the same length policy as registration.
+        registration_record:
+          type: string
+          description: Only with `Ovumcy-Proof`, in place of both passwords. 129 bytes in standard base64 with padding.
         code:
           type: string
           description: Current 6-digit TOTP code. Required when the account has TOTP enabled; ignored otherwise.
-      required: [current_password, new_password]
+      description: Either `current_password` and `new_password`, or the header `Ovumcy-Proof` and `registration_record`.
       additionalProperties: false
 
     PasswordChangedResponse:
@@ -3203,7 +3340,7 @@ components:
         code:
           type: string
           description: Current 6-digit TOTP code. Required when the account has TOTP enabled; ignored otherwise.
-      required: [current_password]
+      description: "`current_password` is required without the header `Ovumcy-Proof`, and refused beside it."
       additionalProperties: false
 
     RecoveryCodeResponse:
@@ -3221,7 +3358,7 @@ components:
         current_password:
           type: string
           format: password
-      required: [current_password]
+      description: "`current_password` is required without the header `Ovumcy-Proof`, and refused beside it."
       additionalProperties: false
 
     TOTPEnrollmentStart:
@@ -3266,7 +3403,8 @@ components:
         code:
           type: string
           description: Current 6-digit code from the enrolled authenticator app.
-      required: [current_password, code]
+      description: "`current_password` is required without the header `Ovumcy-Proof`, and refused beside it."
+      required: [code]
       additionalProperties: false
 
     TOTPChallengeRequest:

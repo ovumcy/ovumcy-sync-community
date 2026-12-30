@@ -115,7 +115,7 @@ go run ./cmd/ovumcy-sync-community serve
 | `REGISTRATION_ENABLED` | `true` | Whether `POST /auth/register` creates accounts; set `false` after creating your account, and registration answers `403 registration_disabled` |
 | `MAX_ACCOUNTS` | unset (`0`, no limit) | Most self-hosted accounts registration may create; past it `POST /auth/register` answers `403 account_limit_reached`. Existing accounts and the managed bridge are unaffected |
 | `MAX_BLOB_BYTES` | `16777216` | Ciphertext size cap (16 MiB) |
-| `AUTH_RATE_LIMIT_COUNT` | `5` | Requests per window, per route, on the credential routes: anonymous auth routes count per client IP, authenticated credential routes (password change, recovery-code regeneration, TOTP, account deletion, and the shared step-up bucket) per account, and `POST /auth/login` also per login identifier across all IPs |
+| `AUTH_RATE_LIMIT_COUNT` | `5` | Requests per window, per route, on the credential routes: anonymous auth routes count per client IP, authenticated credential routes (password change, recovery-code regeneration, TOTP, account deletion, and the shared step-up bucket) per account, and `POST /auth/login` also per login identifier across all IPs. With `1` an account that signs in with OPAQUE cannot change its password, which costs two |
 | `AUTH_RATE_LIMIT_WINDOW` | `15m` | Credential rate-limit window |
 | `MAX_SESSIONS_PER_ACCOUNT` | larger of `10` and 2 × `MAX_DEVICES` | Live sessions per account. A sign-in (login, TOTP challenge, managed-bridge session) past it revokes the account's oldest sessions beyond it, whose tokens then answer `401`. Must be at least `MAX_DEVICES` |
 | `SYNC_RATE_LIMIT_COUNT` | `10` | Requests per window, per route and account, on `/sync/devices`, `/sync/recovery-key`, `/sync/registry`, `/sync/registry/delivery`, `/sync/recovery-package`, `/sync/header-log`, `/sync/blob` and `/sync/rekey`. `GET /auth/session`, `GET /sync/capabilities`, and `GET /sync/devices` get 30× this, per account |
@@ -148,7 +148,7 @@ TOTP endpoints stay inactive (`503 totp_not_configured`) until `FIELD_ENCRYPTION
 
 - `GET /healthz` liveness · `GET /readyz` readiness · `GET /metrics` optional Prometheus endpoint
 - `POST /auth/register` · `POST /auth/login`
-- `POST /auth/opaque/register` · `POST /auth/opaque/start` first request of a registration and of a sign-in with OPAQUE (RFC 9807), in which the server never sees the password. The implementation is the project's own and has had no independent review
+- `POST /auth/opaque/register` · `POST /auth/opaque/start` first request of a registration and of a sign-in with OPAQUE (RFC 9807), in which the server never sees the password; with a session, the second one is also the first request of every action that asks for the password again. The implementation is the project's own and has had no independent review
 - `POST /auth/change-password` (auth) · `POST /auth/forgot-password` · `POST /auth/reset-password` · `POST /auth/recovery-code/regenerate` (auth)
 - `POST /auth/totp/enroll` (auth) · `POST /auth/totp/verify` (auth) · `POST /auth/totp/disable` (auth) · `POST /auth/totp/challenge`
 - `GET /auth/session` (auth) returns `account_id` / `login` / `totp_enabled` · `DELETE /auth/session`

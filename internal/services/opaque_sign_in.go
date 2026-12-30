@@ -147,16 +147,52 @@ func (s *AuthService) OpenProof(ctx context.Context, purpose opaque.Purpose, tex
 	})
 }
 
+// CanProvePassword reports whether a signed-in account can prove its password
+// here: ErrManagedStepUp for one without a password, ErrPasswordResetRequired
+// for one without a record that this server can use. It is the account's own
+// session that asks, so unlike at a sign-in the answer is no secret.
+func (s *AuthService) CanProvePassword(account models.Account) error {
+	switch {
+	case bridgeOnly(account):
+		return ErrManagedStepUp
+	case !s.opaque.Usable(opaqueAccount(account)):
+		return ErrPasswordResetRequired
+	}
+	return nil
+}
+
+// StartStepUp answers the first message of a proof for an action of the
+// signed-in account. As at a sign-in the app learns from the answer whether its
+// password was right, so the caller has charged the account's budget before,
+// twice for a password change: its answer evaluates the new password too, for
+// which registrationRequest comes with it and with no other purpose.
+func (s *AuthService) StartStepUp(purpose opaque.Purpose, serverName opaque.ServerName, account models.Account, ke1, registrationRequest string) (opaque.ProofStart, error) {
+	if purpose == opaque.SignIn {
+		return opaque.ProofStart{}, opaque.ErrPurpose
+	}
+	return s.opaque.StartProof(purpose, serverName, account.Login, opaqueAccount(account), ke1, registrationRequest)
+}
+
+// ProvesPassword checks a proof against account as it was read, so that the
+// caller can give back what the start had charged. The action checks the proof
+// again itself, against the row it reads.
+func (s *AuthService) ProvesPassword(purpose opaque.Purpose, confirmed *opaque.ConfirmedProof, account models.Account) error {
+	_, err := proveFor(purpose, confirmed, account)
+	return err
+}
+
 // proveFor checks that a proof made for the bytes that came is one of the
 // present password of account, for purpose and nothing else. The write it
 // allows still depends on the same credential.
-func proveFor(purpose opaque.Purpose, confirmed *opaque.ConfirmedProof, account models.Account) error {
+func proveFor(purpose opaque.Purpose, confirmed *opaque.ConfirmedProof, account models.Account) (*opaque.Proof, error) {
 	proof, err := confirmed.For(opaqueAccount(account))
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_, err = proof.Allows(purpose)
-	return err
+	if _, err := proof.Allows(purpose); err != nil {
+		return nil, err
+	}
+	return proof, nil
 }
 
 // LoginWithProof is Login for an account that signs in with OPAQUE. A held
@@ -171,7 +207,7 @@ func (s *AuthService) LoginWithProof(ctx context.Context, login string, confirme
 	if err != nil {
 		return AuthResult{}, err
 	}
-	if err := proveFor(opaque.SignIn, confirmed, account); err != nil {
+	if _, err := proveFor(opaque.SignIn, confirmed, account); err != nil {
 		return AuthResult{}, err
 	}
 	if s.sessionIssueBudgetFull(account.ID) {

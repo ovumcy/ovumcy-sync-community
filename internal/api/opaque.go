@@ -46,12 +46,23 @@ type opaqueStartRequest struct {
 	KE1        string `json:"ke1"`
 	ServerName string `json:"server_name"`
 	DeviceID   string `json:"device_id,omitempty"`
+	// RegistrationRequest is for the new password of a password change.
+	RegistrationRequest string `json:"registration_request,omitempty"`
 }
 
 type opaqueStartResponse struct {
-	KE2        string `json:"ke2"`
-	KSFProfile int    `json:"ksf_profile"`
-	Ticket     string `json:"ticket"`
+	KE2                  string `json:"ke2"`
+	KSFProfile           int    `json:"ksf_profile"`
+	Ticket               string `json:"ticket"`
+	RegistrationResponse string `json:"registration_response,omitempty"`
+	RegistrationMAC      string `json:"registration_mac,omitempty"`
+}
+
+func opaqueStartAnswer(start opaque.ProofStart) opaqueStartResponse {
+	return opaqueStartResponse{
+		KE2: start.KE2, KSFProfile: start.Profile, Ticket: start.Ticket,
+		RegistrationResponse: start.RegistrationResponse, RegistrationMAC: start.RegistrationMAC,
+	}
 }
 
 // handleOpaqueRegister answers a request for the record of a new account. The
@@ -126,7 +137,7 @@ func (s *Server) answersAs(name opaque.ServerName) bool {
 // is not valid is refused, never taken for a request without one.
 func (s *Server) handleOpaqueStart(writer http.ResponseWriter, request *http.Request) {
 	if len(request.Header.Values("Authorization")) > 0 {
-		s.withAuth(handleOpaqueStartWithSession)(writer, request)
+		s.withAuth(s.handleOpaqueStartWithSession)(writer, request)
 		return
 	}
 	ipSlot, ok := reserveUnderLimiter(s.authLimiter, writer, s.loginAddressKey(request))
@@ -138,7 +149,8 @@ func (s *Server) handleOpaqueStart(writer http.ResponseWriter, request *http.Req
 		return
 	}
 	serverName, err := opaque.ParseServerName(payload.ServerName)
-	if err != nil || payload.Purpose != string(opaque.SignIn) || security.NormalizeLogin(payload.Login) == "" {
+	if err != nil || payload.Purpose != string(opaque.SignIn) || payload.RegistrationRequest != "" ||
+		security.NormalizeLogin(payload.Login) == "" {
 		writeError(writer, http.StatusBadRequest, "invalid_proof")
 		return
 	}
@@ -171,13 +183,138 @@ func (s *Server) handleOpaqueStart(writer http.ResponseWriter, request *http.Req
 			refundDevice()
 		},
 	})
-	writeJSON(writer, http.StatusOK, opaqueStartResponse{KE2: start.KE2, KSFProfile: start.Profile, Ticket: start.Ticket})
+	writeJSON(writer, http.StatusOK, opaqueStartAnswer(start))
 }
 
-// handleOpaqueStartWithSession refuses the request: a sign-in needs no session,
-// and no action of a signed-in account takes a proof yet.
-func handleOpaqueStartWithSession(writer http.ResponseWriter, _ *http.Request, _ models.Account) {
-	writeError(writer, http.StatusBadRequest, "invalid_proof")
+// handleOpaqueStartWithSession answers the first message of a proof for an
+// action of the signed-in account. A sign-in is none: it needs no session.
+//
+// The session names the account, so the request names none and no device.
+func (s *Server) handleOpaqueStartWithSession(writer http.ResponseWriter, request *http.Request, account models.Account) {
+	// Per session, so that a stolen one cannot keep the owner from starting the
+	// cancel of a held reset. What limits the guesses is the step-up budget.
+	sessionKey := account.ID + ":" + stepUpFromRequest(request, "").SessionTokenHash
+	if !allowUnderLimiter(s.syncLimiter, writer, "opaque_start:"+sessionKey) {
+		return
+	}
+	var payload opaqueStartRequest
+	if !decodeJSON(writer, request, &payload, 4<<10) {
+		return
+	}
+	serverName, err := opaque.ParseServerName(payload.ServerName)
+	if err != nil || payload.Login != "" || payload.DeviceID != "" {
+		writeError(writer, http.StatusBadRequest, "invalid_proof")
+		return
+	}
+	if !s.answersAs(serverName) {
+		writeError(writer, http.StatusForbidden, "server_name_not_allowed")
+		return
+	}
+	if err := s.auth.CanProvePassword(account); err != nil {
+		mapTOTPError(writer, err)
+		return
+	}
+	purpose := opaque.Purpose(payload.Purpose)
+	refund, ok := s.reserveStepUpStart(writer, purpose, account.ID, sessionKey)
+	if !ok {
+		return
+	}
+	start, err := s.auth.StartStepUp(purpose, serverName, account, payload.KE1, payload.RegistrationRequest)
+	switch {
+	case errors.Is(err, services.ErrProofMalformed), errors.Is(err, opaque.ErrPurpose):
+		writeError(writer, http.StatusBadRequest, "invalid_proof")
+		return
+	case err != nil: // codecov:ignore:start -- nothing else can fail here: the account has the name it is given, and the server name was read above.
+		internalError(writer, err)
+		return
+	} // codecov:ignore:end
+	noteAuditOperation(writer, string(purpose)) // One of the fixed purposes: StartStepUp took it.
+	s.startCharges.keep(start.Ticket, startCharge{name: refund})
+	writeJSON(writer, http.StatusOK, opaqueStartAnswer(start))
+}
+
+// reserveStepUpStart charges a start to the budget that a wrong password on the
+// same action spends. The answer to a password change tests two guesses, one at
+// the present password and one through the new record, so it costs two. On false
+// the 429 is written.
+func (s *Server) reserveStepUpStart(writer http.ResponseWriter, purpose opaque.Purpose, accountID, sessionKey string) (refund func(), ok bool) {
+	keys := []string{stepUpFailureKey(accountID)}
+	switch purpose {
+	case opaque.ChangePassword:
+		keys = append(keys, keys[0])
+	case opaque.CancelReset:
+		keys[0] = stepUpFailureKey(sessionKey)
+	}
+	var slots []security.Reservation
+	refund = func() {
+		for _, slot := range slots {
+			s.authLimiter.Refund(slot)
+		}
+	}
+	for _, key := range keys {
+		slot, ok := reserveUnderLimiter(s.authLimiter, writer, key)
+		if !ok {
+			refund()
+			return nil, false
+		}
+		slots = append(slots, slot)
+	}
+	if purpose == opaque.CancelReset {
+		// The account's budget counts the attempt and does not gate the cancel
+		// (handleCancelPendingPasswordReset).
+		if slot, ok := s.authLimiter.Reserve(stepUpFailureKey(accountID)); ok {
+			slots = append(slots, slot)
+		}
+	}
+	return refund, true
+}
+
+// readStepUp reads the body of an action that asks for the password again. A
+// proof in the header stands in the place of the password: its ticket is marked
+// before the body is read, the body is the one it was made for, and it is of
+// the account of the session. The start has paid for the attempt, and gets it
+// back here. A proof that comes with a request which needs none is checked all
+// the same. On false the answer is written.
+func (s *Server) readStepUp(
+	writer http.ResponseWriter,
+	request *http.Request,
+	account models.Account,
+	purpose opaque.Purpose,
+	target string,
+	payload any,
+	password *string,
+	maxBytes int64,
+) (services.StepUp, bool) {
+	if len(request.Header.Values(proofHeader)) == 0 {
+		decode := decodeJSON
+		if purpose == opaque.RemoveDevice {
+			// Only an account with a second factor has anything to send.
+			decode = decodeOptionalJSON
+		}
+		if !decode(writer, request, payload, maxBytes) {
+			return services.StepUp{}, false
+		}
+		return stepUpFromRequest(request, *password), true
+	}
+	opened, ok := s.takeProof(writer, request, purpose, writeStepUpProofError)
+	if !ok {
+		return services.StepUp{}, false
+	}
+	confirmed, err := readProvenBody(writer, request, opened, target, payload, maxBytes)
+	if err == nil && *password != "" {
+		err = services.ErrProofMalformed
+	}
+	if err == nil {
+		err = s.auth.ProvesPassword(purpose, confirmed, account)
+	}
+	if err != nil {
+		writeStepUpProofError(writer, err)
+		return services.StepUp{}, false
+	}
+	s.startCharges.take(services.ProofTicket(request.Header.Get(proofHeader))).name()
+	stepUp := stepUpFromRequest(request, "")
+	stepUp.Proof = confirmed
+	return stepUp, true
 }
 
 // openProof opens the proof of a request that carries the header, and marks its
@@ -190,38 +327,56 @@ func (s *Server) openProof(request *http.Request, purpose opaque.Purpose) (*opaq
 	return s.auth.OpenProof(request.Context(), purpose, values[0])
 }
 
+// takeProof is openProof under a budget of the client address, which is charged
+// before the proof costs any work and given back when it opens: a used one must
+// not reach the database without a limit. The bucket is not the one of the
+// starts, so that spent starts do not refuse a good proof. On false the answer
+// is written, an error of the proof by refuse.
+func (s *Server) takeProof(writer http.ResponseWriter, request *http.Request, purpose opaque.Purpose, refuse func(http.ResponseWriter, error)) (*opaque.OpenedProof, bool) {
+	slot, ok := reserveUnderLimiter(s.authLimiter, writer, "proof:"+s.clientIPForRateLimit(request))
+	if !ok {
+		return nil, false
+	}
+	proof, err := s.openProof(request, purpose)
+	if err != nil {
+		refuse(writer, err)
+		return nil, false
+	}
+	s.authLimiter.Refund(slot)
+	return proof, true
+}
+
 // readProvenBody reads the body whole, checks the proof against its bytes, and
 // only then decodes it into payload.
 func readProvenBody(writer http.ResponseWriter, request *http.Request, proof *opaque.OpenedProof, target string, payload any, maxBytes int64) (*opaque.ConfirmedProof, error) {
-	raw, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, maxBytes))
+	var raw bytes.Buffer
+	if size := request.ContentLength; size > 0 && size <= maxBytes {
+		raw.Grow(int(size) + bytes.MinRead) // A state write is large, and growing to it would hold it twice.
+	}
+	_, err := raw.ReadFrom(http.MaxBytesReader(writer, request.Body, maxBytes))
 	_ = request.Body.Close()
 	if err != nil {
 		return nil, bodyReadError(err)
 	}
-	confirmed, err := proof.Confirm(target, raw)
+	confirmed, err := proof.Confirm(target, raw.Bytes())
 	if err != nil {
 		return nil, err
 	}
-	request.Body = io.NopCloser(bytes.NewReader(raw))
-	return confirmed, readJSONBody(writer, request, payload, maxBytes)
+	request.Body = io.NopCloser(&raw)
+	err = readJSONBody(writer, request, payload, maxBytes)
+	// The raw bytes go before the action begins, so a transfer stays within the
+	// memory that maxConcurrentBlobTransfers counts on.
+	request.Body = http.NoBody
+	return confirmed, err
 }
 
 // handleLoginWithProof is POST /auth/login with a proof in the place of the
 // password.
 func (s *Server) handleLoginWithProof(writer http.ResponseWriter, request *http.Request) {
-	// Reserved before the proof costs any work, and given back when it opens:
-	// a used one must not reach the database without a limit. The bucket is not
-	// the one of the starts, so that spent starts do not refuse a good proof.
-	proofSlot, ok := reserveUnderLimiter(s.authLimiter, writer, "proof:"+s.clientIPForRateLimit(request))
+	proof, ok := s.takeProof(writer, request, opaque.SignIn, writeLoginProofError)
 	if !ok {
 		return
 	}
-	proof, err := s.openProof(request, opaque.SignIn)
-	if err != nil {
-		writeLoginProofError(writer, err)
-		return
-	}
-	s.authLimiter.Refund(proofSlot)
 	var payload loginRequest
 	confirmed, err := readProvenBody(writer, request, proof, "", &payload, 4<<10)
 	if err != nil {
@@ -246,6 +401,27 @@ func (s *Server) handleLoginWithProof(writer http.ResponseWriter, request *http.
 }
 
 func writeLoginProofError(writer http.ResponseWriter, err error) {
+	switch {
+	case writeProofError(writer, err):
+	case errors.Is(err, services.ErrProofRefused):
+		writeError(writer, http.StatusUnauthorized, "invalid_credentials")
+	default:
+		writeLoginError(writer, err)
+	}
+}
+
+// writeStepUpProofError answers for a request that was refused before its
+// action began; what the action itself refuses goes through mapTOTPError, which
+// knows the same codes.
+func writeStepUpProofError(writer http.ResponseWriter, err error) {
+	if !writeProofError(writer, err) {
+		mapTOTPError(writer, err)
+	}
+}
+
+// writeProofError answers the refusals that every route with a proof has in
+// common, and reports whether err was one of them.
+func writeProofError(writer http.ResponseWriter, err error) bool {
 	var tooLarge *http.MaxBytesError
 	switch {
 	case errors.Is(err, services.ErrProofMalformed):
@@ -254,13 +430,12 @@ func writeLoginProofError(writer http.ResponseWriter, err error) {
 		writeError(writer, http.StatusConflict, "proof_expired")
 	case errors.Is(err, services.ErrProofUsed):
 		writeError(writer, http.StatusConflict, "proof_used")
-	case errors.Is(err, services.ErrProofRefused):
-		writeError(writer, http.StatusUnauthorized, "invalid_credentials")
 	case errors.Is(err, errInvalidJSONBody), errors.As(err, &tooLarge):
 		writeBodyError(writer, err)
 	default:
-		writeLoginError(writer, err)
+		return false
 	}
+	return true
 }
 
 // startCharge gives back what a start has spent. address and name are separate

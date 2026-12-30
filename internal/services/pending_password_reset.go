@@ -7,6 +7,7 @@ import (
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/db"
 	"github.com/ovumcy/ovumcy-sync-community/internal/models"
+	"github.com/ovumcy/ovumcy-sync-community/internal/opaque"
 	"github.com/ovumcy/ovumcy-sync-community/internal/security"
 )
 
@@ -90,7 +91,7 @@ func (s *AuthService) CancelPendingPasswordReset(ctx context.Context, accountID 
 		// codecov:ignore:end
 		return "", err
 	}
-	if err := compareCurrentPassword(account.PasswordHash, stepUp.CurrentPassword); err != nil {
+	if err := stepUp.check(opaque.CancelReset, account); err != nil {
 		return "", err
 	}
 	if account.TOTPEnabled {
@@ -106,10 +107,12 @@ func (s *AuthService) CancelPendingPasswordReset(ctx context.Context, accountID 
 	if err != nil {
 		return "", err // codecov:ignore -- crypto-primitive error that cannot occur in practice (see internal/security/password.go's own codecov:ignore annotation on NewRecoveryCode's internal rand.Read).
 	}
-	err = s.store.CancelPendingPasswordReset(ctx, accountID, sessionTokenHash, recoveryHash)
+	err = s.store.CancelPendingPasswordReset(ctx, accountID, sessionTokenHash, account.PasswordHash, recoveryHash)
 	switch {
 	case err == nil:
 		return plainRecovery, nil
+	case errors.Is(err, db.ErrConflict):
+		return "", stepUp.stale() // codecov:ignore -- needs the hash to move, and the hold with it, between the check above and this write within one synchronous call: a sign-in's rehash; the store branch is covered in internal/db.
 	case errors.Is(err, db.ErrNotFound):
 		return "", ErrNoPendingPasswordReset
 	case errors.Is(err, db.ErrSessionRevoked):

@@ -77,7 +77,7 @@ func TestCancelOfAVoidHoldRotatesNothing(t *testing.T) {
 		t.Fatalf("void: %v", err)
 	}
 
-	if err := store.CancelPendingPasswordReset(ctx, account.ID, "session-void-hash", "new-recovery-hash"); !errors.Is(err, ErrNotFound) {
+	if err := store.CancelPendingPasswordReset(ctx, account.ID, "session-void-hash", account.PasswordHash, "new-recovery-hash"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("cancel of a void hold: got %v, want ErrNotFound", err)
 	}
 	after, err := store.FindAccountByID(ctx, account.ID)

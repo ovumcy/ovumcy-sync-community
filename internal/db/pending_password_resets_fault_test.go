@@ -412,15 +412,31 @@ func TestCancelPendingPasswordResetSurfacesStoreFailures(t *testing.T) {
 		if err := store.Close(); err != nil {
 			t.Fatalf("close store: %v", err)
 		}
-		err := store.CancelPendingPasswordReset(ctx, "any", "any-session", "new")
+		err := store.CancelPendingPasswordReset(ctx, "any", "any-session", "any-hash", "new")
 		requireErrorContaining(t, err, "begin cancel pending password reset")
 	})
 
 	t.Run("a revoked session is refused", func(t *testing.T) {
 		store := openTestStore(t)
 		account := seedHeldReset(t, store, "account-revoked")
-		if err := store.CancelPendingPasswordReset(ctx, account.ID, "no-such-session", "new"); !errors.Is(err, ErrSessionRevoked) {
+		if err := store.CancelPendingPasswordReset(ctx, account.ID, "no-such-session", account.PasswordHash, "new"); !errors.Is(err, ErrSessionRevoked) {
 			t.Fatalf("got %v, want ErrSessionRevoked", err)
+		}
+	})
+
+	t.Run("a password hash that is not the verified one keeps the hold", func(t *testing.T) {
+		store := openTestStore(t)
+		account := seedHeldReset(t, store, "account-moved")
+		session := seedLiveSession(t, store, account.ID)
+		if err := store.CancelPendingPasswordReset(ctx, account.ID, session, "an earlier hash", "new"); !errors.Is(err, ErrConflict) {
+			t.Fatalf("got %v, want ErrConflict", err)
+		}
+		if _, err := store.FindPendingPasswordReset(ctx, account.ID); err != nil {
+			t.Fatalf("the hold is gone: %v", err)
+		}
+		after, err := store.FindAccountByID(ctx, account.ID)
+		if err != nil || after.RecoveryCodeHash != account.RecoveryCodeHash {
+			t.Fatalf("the recovery code changed: %v", err)
 		}
 	})
 
@@ -428,7 +444,7 @@ func TestCancelPendingPasswordResetSurfacesStoreFailures(t *testing.T) {
 		store := openTestStore(t)
 		account := seedFaultInjectionAccount(t, store, "account-nohold")
 		session := seedLiveSession(t, store, account.ID)
-		if err := store.CancelPendingPasswordReset(ctx, account.ID, session, "new"); !errors.Is(err, ErrNotFound) {
+		if err := store.CancelPendingPasswordReset(ctx, account.ID, session, account.PasswordHash, "new"); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("got %v, want ErrNotFound", err)
 		}
 	})
@@ -438,7 +454,7 @@ func TestCancelPendingPasswordResetSurfacesStoreFailures(t *testing.T) {
 		account := seedFaultInjectionAccount(t, store, "account-cancel-read")
 		session := seedLiveSession(t, store, account.ID)
 		dropTable(t, dbPath, "pending_password_resets")
-		err := store.CancelPendingPasswordReset(ctx, account.ID, session, "new")
+		err := store.CancelPendingPasswordReset(ctx, account.ID, session, account.PasswordHash, "new")
 		requireErrorContaining(t, err, "read pending password reset")
 	})
 
@@ -447,7 +463,7 @@ func TestCancelPendingPasswordResetSurfacesStoreFailures(t *testing.T) {
 		account := seedHeldReset(t, store, "account-cancel-posture")
 		session := seedLiveSession(t, store, account.ID)
 		dropAccountsSecretColumn(t, dbPath)
-		err := store.CancelPendingPasswordReset(ctx, account.ID, session, "new")
+		err := store.CancelPendingPasswordReset(ctx, account.ID, session, account.PasswordHash, "new")
 		requireErrorContaining(t, err, "read account posture")
 	})
 
@@ -456,7 +472,7 @@ func TestCancelPendingPasswordResetSurfacesStoreFailures(t *testing.T) {
 		account := seedHeldReset(t, store, "account-cancel-rotate")
 		session := seedLiveSession(t, store, account.ID)
 		failAccountsUpdates(t, dbPath)
-		err := store.CancelPendingPasswordReset(ctx, account.ID, session, "new")
+		err := store.CancelPendingPasswordReset(ctx, account.ID, session, account.PasswordHash, "new")
 		requireErrorContaining(t, err, "rotate recovery code on cancel")
 		if _, err := store.FindPendingPasswordReset(ctx, account.ID); err != nil {
 			t.Fatalf("a failed cancel must keep the hold: %v", err)
@@ -472,7 +488,7 @@ func TestCancelPendingPasswordResetSurfacesStoreFailures(t *testing.T) {
 			execRawSQL(t, dbPath, `INSERT INTO totp_challenges (challenge_id_hash, account_id, created_at, expires_at) VALUES ('c1', '`+account.ID+`','2030-01-01T00:00:00Z', '2030-01-02T00:00:00Z')`)
 			execRawSQL(t, dbPath, `INSERT INTO password_reset_tokens (account_id, token_hash, created_at, expires_at) VALUES ('`+account.ID+`', 'th', '2030-01-01T00:00:00Z', '2030-01-02T00:00:00Z')`)
 			failDeletesOn(t, dbPath, table)
-			err := store.CancelPendingPasswordReset(ctx, account.ID, session, "new")
+			err := store.CancelPendingPasswordReset(ctx, account.ID, session, account.PasswordHash, "new")
 			requireErrorContaining(t, err, "delete "+table+" on cancel")
 		})
 	}
@@ -482,7 +498,7 @@ func TestCancelPendingPasswordResetSurfacesStoreFailures(t *testing.T) {
 		account := seedHeldReset(t, store, "account-cancel-hold")
 		session := seedLiveSession(t, store, account.ID)
 		failDeletesOn(t, dbPath, "pending_password_resets")
-		err := store.CancelPendingPasswordReset(ctx, account.ID, session, "new")
+		err := store.CancelPendingPasswordReset(ctx, account.ID, session, account.PasswordHash, "new")
 		requireErrorContaining(t, err, "delete pending password reset")
 	})
 }
