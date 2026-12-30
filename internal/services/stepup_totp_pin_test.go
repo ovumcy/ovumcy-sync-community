@@ -54,7 +54,7 @@ func TestRemoveDeviceRefusesAStaleEnrolledStepUp(t *testing.T) {
 }
 
 func TestStepUpWriteErrorTreatsAFlippedTOTPStateAsStale(t *testing.T) {
-	if got := stepUpWriteError(db.ErrTOTPStateChanged); got != ErrInvalidCurrentPassword {
-		t.Fatalf("stepUpWriteError(ErrTOTPStateChanged) = %v, want ErrInvalidCurrentPassword", got)
+	if got := (StepUp{}).writeError(db.ErrTOTPStateChanged); got != ErrInvalidCurrentPassword {
+		t.Fatalf("writeError(ErrTOTPStateChanged) = %v, want ErrInvalidCurrentPassword", got)
 	}
 }

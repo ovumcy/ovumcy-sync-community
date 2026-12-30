@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/models"
+	"github.com/ovumcy/ovumcy-sync-community/internal/opaque"
 	"github.com/ovumcy/ovumcy-sync-community/internal/registry"
 	"github.com/ovumcy/ovumcy-sync-community/internal/security"
 	"github.com/ovumcy/ovumcy-sync-community/internal/services"
@@ -175,7 +176,8 @@ func (s *Server) handlePostState(
 	}
 
 	payload := newStateWriteRequest()
-	if !decodeJSON(writer, request, &payload, limit) {
+	stepUp, ok := s.readStepUp(writer, request, account, opaque.StateWrite, "", &payload, &payload.CurrentPassword, limit)
+	if !ok {
 		return
 	}
 	if payload.Entries.tooMany || payload.Deliveries.tooMany {
@@ -189,13 +191,11 @@ func (s *Server) handlePostState(
 	}
 	noteAuditOperation(writer, stateOperationWord(input))
 
-	stepUp := stepUpFromRequest(request, payload.CurrentPassword)
 	stepUp.TOTPCode = payload.Code
 	checksPassword := input.NeedsStepUp() && account.Mode != "managed"
 	var stepUpSlot security.Reservation
 	if checksPassword {
-		var ok bool
-		if stepUpSlot, ok = s.allowStepUpAttempt(writer, account.ID); !ok {
+		if stepUpSlot, ok = s.allowStepUpAttempt(writer, account.ID, stepUp); !ok {
 			return
 		}
 	}

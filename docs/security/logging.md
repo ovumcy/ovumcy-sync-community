@@ -26,7 +26,7 @@ Every authentication outcome and every refused gate writes one entry with `msg` 
 | `error_class` | On a 500 only: the Go type of the innermost error (or `panic:<type>`), never its text |
 | `pending_reset` | `applied` when a sign-in or forgot-password applied the account's held reset (TOTP removed, every session revoked), whatever that request's own result; `account_id` then names the account |
 | `session_state` | Only on a client logout that ended a session already past `SESSION_TTL` (`expired`) or `SESSION_IDLE_TTL` (`idle`): the token signed nobody in at that moment. Absent for a live session |
-| `operation` | Only on `POST /sync/state`: `append`, `package_replacement`, `phrase_change` or `start_over`. Absent when the request named no known operation or was refused before its body was read |
+| `operation` | On `POST /sync/state`: `append`, `package_replacement`, `phrase_change` or `start_over`. Absent when the request named no known operation or was refused before its body was read. On a `sign_in_start` with a session that was answered: the `purpose`, for example `change-password` or `delete-account` |
 | `reason` | Only on `sessions_ended`: `device_dropped` (a new device took the place of the one unused for longest), `device_removed` (`DELETE /sync/devices/{device_id}`) or `session_cap` (a sign-in past `MAX_SESSIONS_PER_ACCOUNT`) |
 | `sessions` | Only on `sessions_ended`: how many sessions ended. The device and the sessions are never named; this entry has no `status` |
 
@@ -57,8 +57,14 @@ registered routes.
 
 With OPAQUE the app learns first that a password was wrong and sends no second request. A wrong
 password is then a `sign_in_start` that no `login` follows, and it names no account, because the
-server cannot tell. Many of them in a short time are what `login` failures are for a password. The
-`Ovumcy-Proof` header and the messages in the bodies are never logged.
+server cannot tell. Many of them in a short time are what `login` failures are for a password.
+
+An action that asks a signed-in account for its password again begins with a `sign_in_start` too. That
+entry has the `account_id` and the `operation`. A wrong password there leaves no `step_up_failure`, only
+a `sign_in_start` that the action does not follow; several of them for one account are what several
+`step_up_failure` entries are for a password.
+
+The `Ovumcy-Proof` header and the messages in the bodies are never logged.
 
 The login string is never logged, with or without `LOG_CLIENT_IP`. The client address is off by
 default: it is personal data, and the account id and limiter class already say who and what. Turn it

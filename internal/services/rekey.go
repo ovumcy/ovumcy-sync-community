@@ -6,6 +6,7 @@ import (
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/db"
 	"github.com/ovumcy/ovumcy-sync-community/internal/models"
+	"github.com/ovumcy/ovumcy-sync-community/internal/opaque"
 )
 
 // ErrRecoveryKeyChanged: a re-key whose package equals the stored one found
@@ -49,7 +50,7 @@ func (s *SyncService) Rekey(
 		}
 		guard.Mode = db.RekeyFirstManaged
 		if account.Mode != "managed" {
-			if err := checkStepUpPassword(account, stepUp.CurrentPassword); err != nil {
+			if err := checkStepUp(account, opaque.Rekey, stepUp); err != nil {
 				return models.RecoveryKeyPackage{}, models.EncryptedBlob{}, err
 			}
 			guard.Mode = db.RekeyStepUp
@@ -74,14 +75,14 @@ func (s *SyncService) Rekey(
 		if err := verifyStepUpCode(ctx, s.totpCodes, account, stepUp.TOTPCode); err != nil {
 			return models.RecoveryKeyPackage{}, models.EncryptedBlob{}, err
 		}
-		return s.writeRekey(ctx, recoveryKeyPackage, blob, guard, ceiling, *input.ExpectedGeneration)
+		return s.writeRekey(ctx, stepUp, recoveryKeyPackage, blob, guard, ceiling, *input.ExpectedGeneration)
 	}
 
 	blob, ceiling, err := s.validatedBlob(accountID, input.Blob, input.ExpectedGeneration)
 	if err != nil {
 		return models.RecoveryKeyPackage{}, models.EncryptedBlob{}, err
 	}
-	return s.writeRekey(ctx, recoveryKeyPackage, blob, guard, ceiling, *input.ExpectedGeneration)
+	return s.writeRekey(ctx, stepUp, recoveryKeyPackage, blob, guard, ceiling, *input.ExpectedGeneration)
 }
 
 // precheckRekeyGeneration answers ErrStaleGeneration ahead of the TOTP code
@@ -104,6 +105,7 @@ func (s *SyncService) precheckRekeyGeneration(ctx context.Context, accountID str
 
 func (s *SyncService) writeRekey(
 	ctx context.Context,
+	stepUp StepUp,
 	recoveryKeyPackage models.RecoveryKeyPackage,
 	blob models.EncryptedBlob,
 	guard db.RekeyGuard,
@@ -125,7 +127,7 @@ func (s *SyncService) writeRekey(
 		case guard.Mode == db.RekeyFirstManaged && errors.Is(err, db.ErrRecoveryKeyConflict):
 			err = ErrRecoveryKeyConflict
 		default:
-			err = stepUpWriteError(err)
+			err = stepUp.writeError(err)
 		}
 		return models.RecoveryKeyPackage{}, models.EncryptedBlob{}, err
 	}

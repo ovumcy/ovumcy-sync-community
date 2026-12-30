@@ -439,8 +439,9 @@ func (s *Store) resetAccountCredentials(
 // read the account before a concurrent TOTP enable (or reset, or another
 // regeneration) rotated the code, or before a password change, must not land
 // a code issued on stale credentials. It also needs the caller's session
-// (requireLiveSession). ErrConflict when either hash moved, ErrSessionRevoked
-// when the session is gone, ErrNotFound when the account is.
+// (requireLiveSession). ErrPasswordChanged when the password hash moved,
+// ErrConflict when only the recovery hash did, ErrSessionRevoked when the
+// session is gone, ErrNotFound when the account is.
 func (s *Store) UpdateAccountRecoveryCodeHash(
 	ctx context.Context,
 	accountID string,
@@ -479,12 +480,15 @@ func (s *Store) UpdateAccountRecoveryCodeHash(
 		return fmt.Errorf("update account recovery code rows: %w", err) // codecov:ignore -- modernc sqlite's Result.RowsAffected cannot fail once Exec succeeded (value captured at exec time); needs a fake driver, the same deviation documented for UpsertEncryptedBlob's RowsAffected branch in fault_injection_test.go.
 	}
 	if affected == 0 {
-		var one int
-		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM accounts WHERE id = ?`, accountID).Scan(&one); err != nil {
+		var passwordHash string
+		if err := tx.QueryRowContext(ctx, `SELECT password_hash FROM accounts WHERE id = ?`, accountID).Scan(&passwordHash); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrNotFound
 			}
 			return fmt.Errorf("update account recovery code lookup: %w", err) // codecov:ignore -- the UPDATE above on the same table inside this transaction already succeeded, so a failure isolated to this SELECT needs a fake driver (same same-table-multi-step limitation as the RowsAffected/COMMIT deviations in fault_injection_test.go).
+		}
+		if passwordHash != expectedPasswordHash {
+			return ErrPasswordChanged
 		}
 		return ErrConflict
 	}
@@ -514,7 +518,8 @@ func (s *Store) UpdateAccountRecoveryCodeHash(
 // must not set a password and then delete the owner's sessions. ErrNotFound
 // when the account or the caller's session is gone (or expired at the store
 // clock); ErrConflict when either
-// hash moved on (a reset, another change, a regeneration, a TOTP enable).
+// hash moved on (a reset, another change, a regeneration, a TOTP enable);
+// ErrKeySetGone when newHash is a registration record without its key set.
 //
 // A pending enrollment secret (TOTP still off) is cleared too: enrollment
 // completion needs only a session, so a secret started under the old password
@@ -538,6 +543,9 @@ func (s *Store) ChangeAccountPassword(
 	}()
 	window := s.liveWindow()
 
+	if err := requireStoredKeySet(ctx, tx, newHash); err != nil {
+		return err
+	}
 	result, err := tx.ExecContext(
 		ctx,
 		`UPDATE accounts SET password_hash = ?, recovery_code_hash = ?,

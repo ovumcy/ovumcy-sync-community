@@ -728,24 +728,36 @@ func (s *Server) handleChangePassword(
 	}
 
 	var payload changePasswordRequest
-	if !decodeJSON(writer, request, &payload, 4<<10) {
-		return
-	}
-
-	currentSessionTokenHash := security.HashToken(bearerTokenFromRequest(request))
-
-	stepUpSlot, ok := s.allowStepUpAttempt(writer, account.ID)
+	stepUp, ok := s.readStepUp(writer, request, account, opaque.ChangePassword, "", &payload, &payload.CurrentPassword, 4<<10)
 	if !ok {
 		return
 	}
-	recoveryCode, err := s.auth.ChangePassword(
-		request.Context(),
-		account.ID,
-		currentSessionTokenHash,
-		payload.CurrentPassword,
-		payload.NewPassword,
-		payload.Code,
-	)
+	stepUp.TOTPCode = payload.Code
+	// A record comes with a proof and takes the place of the new password.
+	withRecord := stepUp.Proof != nil
+	if withRecord != (payload.RegistrationRecord != "") || (withRecord && payload.NewPassword != "") {
+		writeError(writer, http.StatusBadRequest, "invalid_proof")
+		return
+	}
+
+	stepUpSlot, ok := s.allowStepUpAttempt(writer, account.ID, stepUp)
+	if !ok {
+		return
+	}
+	var recoveryCode string
+	var err error
+	if withRecord {
+		recoveryCode, err = s.auth.ChangePasswordWithRecord(request.Context(), account.ID, stepUp, payload.RegistrationRecord)
+	} else {
+		recoveryCode, err = s.auth.ChangePassword(
+			request.Context(),
+			account.ID,
+			stepUp.SessionTokenHash,
+			stepUp.CurrentPassword,
+			payload.NewPassword,
+			stepUp.TOTPCode,
+		)
+	}
 	s.settleStepUpAttempt(stepUpSlot, err)
 	if err != nil {
 		switch {
@@ -877,22 +889,21 @@ func (s *Server) handleCancelPendingPasswordReset(
 	// spends only its own budget and cannot keep the owner's cancel at 429
 	// until the hold applies. A wrong password still draws on the account's
 	// shared step-up bucket, without that bucket gating the cancel.
-	stepUp := stepUpFromRequest(request, "")
-	sessionKey := account.ID + ":" + stepUp.SessionTokenHash
+	sessionKey := account.ID + ":" + stepUpFromRequest(request, "").SessionTokenHash
 	if !allowUnderLimiter(s.authLimiter, writer, request.URL.Path+":"+sessionKey) {
 		return
 	}
 	// The cancel returns a fresh recovery code, so it is a step-up route:
 	// the same body as recovery-code regeneration.
 	var payload regenerateRecoveryCodeRequest
-	if !decodeJSON(writer, request, &payload, 4<<10) {
+	stepUp, ok := s.readStepUp(writer, request, account, opaque.CancelReset, "", &payload, &payload.CurrentPassword, 4<<10)
+	if !ok {
 		return
 	}
-	stepUpSlot, ok := reserveUnderLimiter(s.authLimiter, writer, stepUpFailureKey(sessionKey))
+	stepUpSlot, ok := s.allowStepUpAttempt(writer, sessionKey, stepUp)
 	if !ok {
-		return // codecov:ignore -- the per-session route bucket above draws first, on the same limiter, never refunded, so this bucket cannot fill before it; kept as the step-up gate's own guard.
+		return
 	}
-	stepUp.CurrentPassword = payload.CurrentPassword
 	recoveryCode, err := s.auth.CancelPendingPasswordReset(
 		request.Context(),
 		account.ID,
@@ -927,18 +938,19 @@ func (s *Server) handleRegenerateRecoveryCode(
 	}
 
 	var payload regenerateRecoveryCodeRequest
-	if !decodeJSON(writer, request, &payload, 4<<10) {
+	stepUp, ok := s.readStepUp(writer, request, account, opaque.RecoveryCode, "", &payload, &payload.CurrentPassword, 4<<10)
+	if !ok {
 		return
 	}
 
-	stepUpSlot, ok := s.allowStepUpAttempt(writer, account.ID)
+	stepUpSlot, ok := s.allowStepUpAttempt(writer, account.ID, stepUp)
 	if !ok {
 		return
 	}
 	recoveryCode, err := s.auth.RegenerateRecoveryCode(
 		request.Context(),
 		account.ID,
-		stepUpFromRequest(request, payload.CurrentPassword),
+		stepUp,
 		payload.Code,
 	)
 	s.settleStepUpAttempt(stepUpSlot, err)
@@ -964,15 +976,16 @@ func (s *Server) handleTOTPEnroll(
 	}
 
 	var payload totpEnrollRequest
-	if !decodeJSON(writer, request, &payload, 4<<10) {
-		return
-	}
-
-	stepUpSlot, ok := s.allowStepUpAttempt(writer, account.ID)
+	stepUp, ok := s.readStepUp(writer, request, account, opaque.TOTPEnroll, "", &payload, &payload.CurrentPassword, 4<<10)
 	if !ok {
 		return
 	}
-	result, err := s.totp.StartEnrollment(request.Context(), account.ID, stepUpFromRequest(request, payload.CurrentPassword))
+
+	stepUpSlot, ok := s.allowStepUpAttempt(writer, account.ID, stepUp)
+	if !ok {
+		return
+	}
+	result, err := s.totp.StartEnrollment(request.Context(), account.ID, stepUp)
 	s.settleStepUpAttempt(stepUpSlot, err)
 	if err != nil {
 		mapTOTPError(writer, err)
@@ -1033,15 +1046,15 @@ func (s *Server) handleTOTPDisable(
 	}
 
 	var payload totpDisableRequest
-	if !decodeJSON(writer, request, &payload, 4<<10) {
-		return
-	}
-
-	stepUpSlot, ok := s.allowStepUpAttempt(writer, account.ID)
+	stepUp, ok := s.readStepUp(writer, request, account, opaque.TOTPDisable, "", &payload, &payload.CurrentPassword, 4<<10)
 	if !ok {
 		return
 	}
-	stepUp := stepUpFromRequest(request, payload.CurrentPassword)
+
+	stepUpSlot, ok := s.allowStepUpAttempt(writer, account.ID, stepUp)
+	if !ok {
+		return
+	}
 	stepUp.TOTPCode = payload.Code
 	err := s.totp.Disable(request.Context(), account.ID, stepUp)
 	s.settleStepUpAttempt(stepUpSlot, err)
@@ -1107,8 +1120,17 @@ func mapTOTPError(writer http.ResponseWriter, err error) {
 	case errors.Is(err, services.ErrRecoveryCodeChanged):
 		writeError(writer, http.StatusConflict, "recovery_code_changed")
 	case errors.Is(err, services.ErrInvalidCurrentPassword),
-		errors.Is(err, services.ErrCurrentPasswordMissing):
+		errors.Is(err, services.ErrCurrentPasswordMissing),
+		errors.Is(err, services.ErrProofRefused):
 		writeError(writer, http.StatusUnauthorized, "invalid_current_password")
+	case errors.Is(err, services.ErrProofMalformed):
+		writeError(writer, http.StatusBadRequest, "invalid_proof")
+	case errors.Is(err, services.ErrProofExpired):
+		writeError(writer, http.StatusConflict, "proof_expired")
+	case errors.Is(err, services.ErrPasswordProofRequired):
+		writeError(writer, http.StatusConflict, "password_proof_required")
+	case errors.Is(err, services.ErrPasswordResetRequired):
+		writeError(writer, http.StatusConflict, "password_reset_required")
 	case errors.Is(err, services.ErrTOTPInvalidCode):
 		writeError(writer, http.StatusUnauthorized, "totp_invalid_code")
 	case errors.Is(err, services.ErrTOTPReplayed):
@@ -1204,14 +1226,14 @@ func (s *Server) handleDeleteAccount(
 	}
 
 	var payload accountDeleteRequest
-	if !decodeJSON(writer, request, &payload, 4<<10) {
-		return
-	}
-	stepUpSlot, ok := s.allowStepUpAttempt(writer, account.ID)
+	stepUp, ok := s.readStepUp(writer, request, account, opaque.DeleteAccount, "", &payload, &payload.CurrentPassword, 4<<10)
 	if !ok {
 		return
 	}
-	stepUp := stepUpFromRequest(request, payload.CurrentPassword)
+	stepUpSlot, ok := s.allowStepUpAttempt(writer, account.ID, stepUp)
+	if !ok {
+		return
+	}
 	stepUp.TOTPCode = payload.Code
 	err := s.auth.DeleteAccount(request.Context(), account.ID, stepUp)
 	s.settleStepUpAttempt(stepUpSlot, err)
@@ -1244,8 +1266,12 @@ func stepUpFailureKey(accountID string) string {
 // ErrInvalidCurrentPassword — a wrong password, or the rare verification gone
 // stale under a change by the caller's own session — so correct passwords,
 // an empty one (ErrCurrentPasswordMissing) and unrelated refusals never
-// exhaust it.
-func (s *Server) allowStepUpAttempt(writer http.ResponseWriter, accountID string) (security.Reservation, bool) {
+// exhaust it. A proof was charged at its start, so it takes no slot here, and
+// the empty reservation gives none back.
+func (s *Server) allowStepUpAttempt(writer http.ResponseWriter, accountID string, stepUp services.StepUp) (security.Reservation, bool) {
+	if stepUp.Proof != nil {
+		return security.Reservation{}, true
+	}
 	return reserveUnderLimiter(s.authLimiter, writer, stepUpFailureKey(accountID))
 }
 
@@ -1559,7 +1585,8 @@ func (s *Server) handleRemoveDevice(
 	// The body is optional: only a TOTP-enrolled account needs one, to carry
 	// the password and the code.
 	var payload deviceRemoveRequest
-	if !decodeOptionalJSON(writer, request, &payload, 4<<10) {
+	stepUp, ok := s.readStepUp(writer, request, account, opaque.RemoveDevice, request.PathValue("device_id"), &payload, &payload.CurrentPassword, 4<<10)
+	if !ok {
 		return
 	}
 
@@ -1571,14 +1598,12 @@ func (s *Server) handleRemoveDevice(
 	checksPassword := account.TOTPEnabled
 	var stepUpSlot security.Reservation
 	if checksPassword {
-		var ok bool
-		if stepUpSlot, ok = s.allowStepUpAttempt(writer, account.ID); !ok {
+		if stepUpSlot, ok = s.allowStepUpAttempt(writer, account.ID, stepUp); !ok {
 			return
 		}
 	}
-	stepUp := stepUpFromRequest(request, payload.CurrentPassword)
 	stepUp.TOTPCode = payload.Code
-	stepUp.Unmetered = !checksPassword
+	stepUp.Unmetered = !checksPassword && stepUp.Proof == nil
 	// device_id comes from the path; the delete is scoped to the authenticated
 	// account in the query, so a caller can only remove its own devices.
 	err := s.sync.RemoveDevice(request.Context(), account.ID, stepUp, request.PathValue("device_id"))
@@ -1652,7 +1677,8 @@ func (s *Server) handlePutRecoveryKey(
 	account models.Account,
 ) {
 	var payload recoveryKeyPackageRequest
-	if !decodeJSON(writer, request, &payload, 8<<10) {
+	stepUp, ok := s.readStepUp(writer, request, account, opaque.RecoveryKey, "", &payload, &payload.CurrentPassword, 8<<10)
+	if !ok {
 		return
 	}
 	input := services.PutRecoveryKeyPackageInput{
@@ -1679,12 +1705,10 @@ func (s *Server) handlePutRecoveryKey(
 	checksPassword := account.Mode != "managed"
 	var stepUpSlot security.Reservation
 	if checksPassword {
-		var ok bool
-		if stepUpSlot, ok = s.allowStepUpAttempt(writer, account.ID); !ok {
+		if stepUpSlot, ok = s.allowStepUpAttempt(writer, account.ID, stepUp); !ok {
 			return
 		}
 	}
-	stepUp := stepUpFromRequest(request, payload.CurrentPassword)
 	stepUp.TOTPCode = payload.Code
 	recoveryKeyPackage, err := s.sync.PutRecoveryKeyPackage(request.Context(), account.ID, stepUp, input)
 	if checksPassword {
@@ -1723,7 +1747,8 @@ func (s *Server) handlePutRekey(
 	defer s.releaseBlobSlot(account.ID)
 
 	var payload rekeyRequest
-	if !decodeJSON(writer, request, &payload, s.maxBlobRequestBytes+8<<10) {
+	stepUp, ok := s.readStepUp(writer, request, account, opaque.Rekey, "", &payload, &payload.CurrentPassword, s.maxBlobRequestBytes+8<<10)
+	if !ok {
 		return
 	}
 	ciphertext, err := base64.StdEncoding.DecodeString(payload.Blob.CiphertextBase64)
@@ -1758,12 +1783,10 @@ func (s *Server) handlePutRekey(
 	checksPassword := !isUnchanged && account.Mode != "managed"
 	var stepUpSlot security.Reservation
 	if checksPassword {
-		var ok bool
-		if stepUpSlot, ok = s.allowStepUpAttempt(writer, account.ID); !ok {
+		if stepUpSlot, ok = s.allowStepUpAttempt(writer, account.ID, stepUp); !ok {
 			return
 		}
 	}
-	stepUp := stepUpFromRequest(request, payload.CurrentPassword)
 	stepUp.TOTPCode = payload.Code
 	recoveryKeyPackage, blob, err := s.sync.Rekey(request.Context(), account.ID, stepUp, input)
 	if checksPassword {
@@ -2519,7 +2542,9 @@ type loginRequest struct {
 type changePasswordRequest struct {
 	CurrentPassword string `json:"current_password"`
 	NewPassword     string `json:"new_password"`
-	Code            string `json:"code"`
+	// RegistrationRecord takes the place of both passwords beside a proof.
+	RegistrationRecord string `json:"registration_record"`
+	Code               string `json:"code"`
 }
 
 type forgotPasswordRequest struct {

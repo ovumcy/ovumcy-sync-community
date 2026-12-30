@@ -7,6 +7,7 @@ import (
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/db"
 	"github.com/ovumcy/ovumcy-sync-community/internal/models"
+	"github.com/ovumcy/ovumcy-sync-community/internal/opaque"
 	"github.com/ovumcy/ovumcy-sync-community/internal/registry"
 	"github.com/ovumcy/ovumcy-sync-community/internal/security"
 )
@@ -201,7 +202,7 @@ func (s *SyncService) WriteState(
 	}
 	if guard.StepUp {
 		var err error
-		if account, err = verifyStepUp(ctx, s.store, account.ID, stepUp.CurrentPassword); err != nil {
+		if account, err = verifyStepUp(ctx, s.store, account.ID, opaque.StateWrite, stepUp); err != nil {
 			return models.RegistryHead{}, 0, err
 		}
 		guard.VerifiedHash = account.PasswordHash
@@ -209,7 +210,7 @@ func (s *SyncService) WriteState(
 	}
 	write, err := s.judgeStateWrite(ctx, account.ID, input)
 	if err != nil {
-		return models.RegistryHead{}, 0, stateWriteError(err)
+		return models.RegistryHead{}, 0, stepUp.stateWriteError(err)
 	}
 	if guard.StepUp {
 		if err := verifyStepUpCode(ctx, s.totpCodes, account, stepUp.TOTPCode); err != nil {
@@ -217,7 +218,7 @@ func (s *SyncService) WriteState(
 		}
 	}
 	if err := s.store.WriteState(ctx, write, guard); err != nil {
-		return models.RegistryHead{}, 0, stateWriteError(err)
+		return models.RegistryHead{}, 0, stepUp.stateWriteError(err)
 	}
 
 	generation := write.ExpectedGeneration
@@ -445,7 +446,7 @@ func entryError(err error) error {
 }
 
 // stateWriteError maps the store's refusals; a service error passes through.
-func stateWriteError(err error) error {
+func (u StepUp) stateWriteError(err error) error {
 	switch {
 	case errors.Is(err, db.ErrRegistryConflict):
 		return ErrRegistryConflict
@@ -462,7 +463,7 @@ func stateWriteError(err error) error {
 	case errors.Is(err, db.ErrStateWritesClosed):
 		return ErrManagedStepUp
 	}
-	return stepUpWriteError(err)
+	return u.writeError(err)
 }
 
 // WithSessionsEndedObserver returns ctx carrying observe, which a write that

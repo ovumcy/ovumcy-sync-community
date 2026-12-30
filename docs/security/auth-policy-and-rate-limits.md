@@ -42,6 +42,7 @@ authenticated account id; **login** is the lowercased, trimmed login from the re
 | `POST /auth/login` | none | auth, IP, and a second auth bucket on login; a login that issues a session refunds both | 5/15min each; both must pass | 4 KiB |
 | `POST /auth/opaque/register` | none; 403 when registration is closed | auth, IP, and the login's bucket of `POST /auth/login`, given back when the record is stored | 5/15min each; both must pass | 4 KiB |
 | `POST /auth/opaque/start` | none; 403 for a `server_name` outside `ALLOWED_HOSTS`, charged to the IP only | the two buckets of `POST /auth/login`, for a login without an account too; a sign-in with a valid proof gives both back, one that stops at a TOTP challenge gives back only the IP's. Past the login's budget it answers only a device attached to the account | as `POST /auth/login` | 4 KiB |
+| `POST /auth/opaque/start` with a session | session; 403 for a `server_name` outside `ALLOWED_HOSTS` and for a managed account, 409 for an account without a registration record, all three before the step-up bucket | sync, session (`opaque_start:<account>:<session>`), and one slot of the step-up bucket `stepup:<account>`, two for `change-password`; a valid proof gives them back. `cancel-reset` is gated by a step-up bucket of the session alone and only counted in the account's | 10/min; 5/15min | 4 KiB |
 | `POST /auth/login` with `Ovumcy-Proof` | a password proof in the header | auth, IP, in a bucket of its own (`proof:<ip>`) that is charged before the proof is opened and given back when it opens; the start has charged the buckets of `POST /auth/login` | 5/15min | 4 KiB; header 512 bytes |
 | `POST /auth/forgot-password` | none | auth, IP | 5/15min | 4 KiB |
 | `POST /auth/reset-password` | reset token in body | auth, IP | 5/15min | 4 KiB |
@@ -125,6 +126,14 @@ Notes on the table:
   like any other request by the route's per-account bucket.
 - The body is decoded strictly: unknown fields and trailing data are `400 invalid_json`, as is any body over
   the cap.
+- Every session route that asks for the current password takes `Ovumcy-Proof` in its place, and an
+  account with a registration record has no other way. The proof draws on `proof:<ip>` like the one of
+  a sign-in, the route's own limiter applies as before, and the step-up bucket has been charged by the
+  start. A password sent for such an account is refused (`409 password_proof_required`) without a
+  compare and without a charge.
+- With `AUTH_RATE_LIMIT_COUNT=1` an account with a registration record cannot change its password: the
+  start costs two attempts (its answer tests one guess at the present password and one through the new
+  record), and the bucket holds one. Use `2` or more.
 - Raising `AUTH_RATE_LIMIT_*` moves every credential bucket (the step-up bucket included); raising `SYNC_RATE_LIMIT_*` moves the sync buckets and the read budget, which has no
   separate setting.
 

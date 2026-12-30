@@ -195,7 +195,13 @@ func ke1Of(t *testing.T, password string) (*judge.Client, string) {
 // ke1For is ke1Of for an app that connected to name.
 func ke1For(t *testing.T, name, password string) (*judge.Client, string) {
 	t.Helper()
-	client := newClient(t, "ovumcy/v2/opaque-context/sync/1/sign-in/"+name)
+	return ke1To(t, "sign-in", name, password)
+}
+
+// ke1To is ke1For for a proof with another purpose.
+func ke1To(t *testing.T, purpose, name, password string) (*judge.Client, string) {
+	t.Helper()
+	client := newClient(t, "ovumcy/v2/opaque-context/sync/1/"+purpose+"/"+name)
 	ke1, err := client.GenerateKE1([]byte(password))
 	must(t, err)
 	return client, b64(ke1.Serialize())
@@ -224,13 +230,20 @@ func (r *routes) startWith(client *judge.Client, ke1, name, login, device string
 // proof is the header for body, or an error when the password is wrong.
 func (b begun) proof(t *testing.T, body []byte) (string, error) {
 	t.Helper()
+	proof, _, err := b.proofTo(t, "sign-in", "", body)
+	return proof, err
+}
+
+// proofTo is proof for another purpose and target; it gives the session key too.
+func (b begun) proofTo(t *testing.T, purpose, target string, body []byte) (string, []byte, error) {
+	t.Helper()
 	ke2, err := b.client.Deserialize.KE2(unb64(t, b.ke2))
 	must(t, err)
 	ke3, sessionKey, _, err := b.client.GenerateKE3(ke2, nil, nil)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return b.ticket + "." + b64(ke3.Serialize()) + "." + confirmation(sessionKey, "sign-in", "", body), nil
+	return b.ticket + "." + b64(ke3.Serialize()) + "." + confirmation(sessionKey, purpose, target, body), sessionKey, nil
 }
 
 func (r *routes) proven(login string, body []byte) string {

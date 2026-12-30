@@ -107,8 +107,8 @@ func TestAccountFieldUpdatesHappyPathAndNotFound(t *testing.T) {
 	}
 	// The password was rotated above: a regeneration verified against the
 	// old one must not land.
-	if err := store.UpdateAccountRecoveryCodeHash(ctx, target.ID, "target-session", target.RecoveryCodeHash, target.PasswordHash, "rotated-recovery-hash-2"); !errors.Is(err, ErrConflict) {
-		t.Fatalf("expected ErrConflict when the stored password hash moved, got %v", err)
+	if err := store.UpdateAccountRecoveryCodeHash(ctx, target.ID, "target-session", target.RecoveryCodeHash, target.PasswordHash, "rotated-recovery-hash-2"); !errors.Is(err, ErrPasswordChanged) {
+		t.Fatalf("expected ErrPasswordChanged when the stored password hash moved, got %v", err)
 	}
 	if err := store.UpdateAccountRecoveryCodeHash(ctx, target.ID, "target-session", target.RecoveryCodeHash, "rotated-hash", "rotated-recovery-hash-2"); err != nil {
 		t.Fatalf("update account recovery code hash: %v", err)
