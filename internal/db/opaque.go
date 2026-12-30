@@ -81,6 +81,20 @@ func listOpaqueServerKeys(ctx context.Context, tx *sql.Tx) ([]models.OpaqueServe
 	return stored, nil
 }
 
+// HasOpaqueRecords reports whether an account, or a held reset, has an OPAQUE
+// registration record in the place of its bcrypt hash.
+func (s *Store) HasOpaqueRecords(ctx context.Context) (bool, error) {
+	var found bool
+	err := s.db.QueryRowContext(ctx, `
+		SELECT EXISTS(SELECT 1 FROM accounts WHERE substr(password_hash, 1, 8) = 'opaque1$')
+		    OR EXISTS(SELECT 1 FROM pending_password_resets WHERE substr(new_password_hash, 1, 8) = 'opaque1$')`,
+	).Scan(&found)
+	if err != nil {
+		return false, fmt.Errorf("look for opaque records: %w", err)
+	}
+	return found, nil
+}
+
 // usedTicketTime is what a used ticket's row says of its expiry: a full hour,
 // at least one hour after it. The hour names no moment at which somebody proved
 // a password, and a clock set back a little still finds the row.

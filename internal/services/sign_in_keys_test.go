@@ -224,6 +224,46 @@ func TestOneLostKeySetStopsTheStart(t *testing.T) {
 	refusesToOpen(t, store, ErrSignInKeysLocked, signInFieldKey(3), signInFieldKey(2))
 }
 
+// Records without any key set are no first start: the keys were lost, and new
+// ones made silently would shut out every account with a record. The operator's
+// command makes them on purpose, and the next start goes on.
+func TestRecordsWithoutKeysStopTheStart(t *testing.T) {
+	for name, storeRecord := range map[string]func(t *testing.T, e enrolledForReset){
+		"an account's record": func(t *testing.T, e enrolledForReset) { storeOpaqueRecord(t, e.auth, e.accountID) },
+		"a held reset's record": func(t *testing.T, e enrolledForReset) {
+			now := e.auth.now()
+			if err := e.auth.store.HoldPasswordReset(context.Background(), security.HashToken(e.resetToken(t)), now, e.accountID,
+				opaqueRecordInColumn, "new-recovery", now.Add(DefaultPasswordResetTOTPDelay)); err != nil {
+				t.Fatalf("hold: %v", err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := enrollForReset(t)
+			store := e.auth.store
+			openKeys(t, store, signInFieldKey(1))
+			writeKeyRows(t, store)
+			storeRecord(t, e)
+			refusesToOpen(t, store, ErrSignInKeysMissing, signInFieldKey(1))
+
+			if _, err := ReplaceSignInKeys(context.Background(), store, signInFieldKey(1), nil, true, false); err != nil {
+				t.Fatalf("new keys on purpose: %v", err)
+			}
+			openKeys(t, store, signInFieldKey(1))
+		})
+	}
+}
+
+func TestAFailedLookForRecordsStopsTheStart(t *testing.T) {
+	store := openTestStore(t)
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenSignInKeys(context.Background(), store, nil, nil); err == nil || !strings.Contains(err.Error(), "look for opaque records") {
+		t.Fatalf("got %v, want the failed read", err)
+	}
+}
+
 // The database and the field key are one backup: a copy opens on another server
 // with the same key and not without it.
 func TestRestoredKeysOpenWithTheSameFieldKeyOnly(t *testing.T) {

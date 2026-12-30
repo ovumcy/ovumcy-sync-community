@@ -121,6 +121,23 @@ changed it. If it was not you, find out who can write to the file.
 
 **Fix.** Restore the database from a backup. If there is none, make new keys as described above.
 
+## Startup fails: `sign_in_keys_missing`
+
+**Cause.** Accounts sign in with OPAQUE, but the database holds no sign-in keys at all. The server never
+deletes its last keys, so the file is damaged, was put together from parts, or somebody changed it. If it
+was not you, find out who can write to the file. The start changed nothing: with new keys made silently,
+nobody could sign in with their password, and nothing would say why.
+
+**Fix.** Restore the database from a backup. If there is none, stop the server and make new keys on
+purpose:
+
+```bash
+docker compose run --rm ovumcy-sync-community replace-sign-in-keys -confirm
+```
+
+Every account that signs in with OPAQUE then has to reset its password with the recovery code; its synced
+data stays.
+
 ## An account with 2FA fails to log in after a key change
 
 **Cause.** Login for an account that has enrolled in 2FA returns `503 totp_not_configured`

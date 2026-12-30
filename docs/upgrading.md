@@ -260,6 +260,8 @@ database. From then on:
   [self-hosting.md](self-hosting.md) ("Operational Notes").
 - **If the key is lost**, `ovumcy-sync-community replace-sign-in-keys` makes new sign-in keys. See
   [troubleshooting.md](troubleshooting.md).
+- **If the sign-in keys are gone from the database** while accounts already sign in with OPAQUE, `serve`
+  exits with `sign_in_keys_missing` and makes no new ones by itself.
 
 An older image refuses the migrated database, so rolling back means restoring the backup taken
 before `migrate`.
