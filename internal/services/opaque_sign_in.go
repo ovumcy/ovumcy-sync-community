@@ -137,7 +137,7 @@ func (s *AuthService) StartSignIn(ctx context.Context, serverName opaque.ServerN
 		}
 	}
 	// A name without an account costs the same query.
-	due, err := s.store.DueHeldPasswordHash(ctx, account, s.now().UTC())
+	due, err := s.store.DueHeldCredential(ctx, account, s.now().UTC())
 	if err != nil {
 		return opaque.ProofStart{}, refund, err
 	}

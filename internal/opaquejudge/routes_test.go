@@ -693,11 +693,13 @@ func TestMalformedRegistrationsWithARecord(t *testing.T) {
 	}
 }
 
+// The body says whether the request is for a reset, so the address pays for it.
 func TestAClosedRegistrationAnswersNoRequestForARecord(t *testing.T) {
-	r := newRoutes(t, routeOptions{limit: 1, registrationOff: true})
+	r := newRoutes(t, routeOptions{limit: 2, registrationOff: true})
 	for range 2 {
 		wants(t, r.post("/auth/opaque/register", map[string]string{"login": owner}), http.StatusForbidden, "registration_disabled")
 	}
+	wants(t, r.post("/auth/opaque/register", map[string]string{"login": owner}), http.StatusTooManyRequests, "rate_limited")
 }
 
 func TestTheRegistrationRequestHasABudgetPerAddress(t *testing.T) {

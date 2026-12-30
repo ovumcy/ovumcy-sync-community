@@ -278,18 +278,18 @@ func (s *Store) FindPendingPasswordReset(ctx context.Context, accountID string) 
 	return pending, nil
 }
 
-// DueHeldPasswordHash returns the password hash that
-// ApplyDuePendingPasswordReset would give account now, or "" when no held reset
-// is due or it stands no more. It writes nothing. An account without an id has
-// none, at the price of the same query.
-func (s *Store) DueHeldPasswordHash(ctx context.Context, account models.Account, now time.Time) (string, error) {
-	var passwordHash, digest string
+// DueHeldCredential returns the stored credential, a hash or a registration
+// record, that ApplyDuePendingPasswordReset would give account now, or "" when no
+// held reset is due or it stands no more. It writes nothing. An account without
+// an id has none, at the price of the same query.
+func (s *Store) DueHeldCredential(ctx context.Context, account models.Account, now time.Time) (string, error) {
+	var credential, digest string
 	err := s.db.QueryRowContext(
 		ctx,
 		`SELECT new_password_hash, posture_digest FROM pending_password_resets
 		 WHERE account_id = ? AND julianday(effective_at) <= julianday(?)`,
 		account.ID, now.UTC().Format(time.RFC3339Nano),
-	).Scan(&passwordHash, &digest)
+	).Scan(&credential, &digest)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return "", nil
@@ -299,7 +299,7 @@ func (s *Store) DueHeldPasswordHash(ctx context.Context, account models.Account,
 		digest != postureDigest(account.PasswordHash, account.RecoveryCodeHash, account.TOTPSecretEncrypted, true):
 		return "", nil
 	}
-	return passwordHash, nil
+	return credential, nil
 }
 
 // ApplyDuePendingPasswordReset completes the account's held reset once its
