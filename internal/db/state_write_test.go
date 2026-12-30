@@ -386,6 +386,64 @@ func TestAStartOverWithoutABlobStillNamesTheBackup(t *testing.T) {
 	}
 }
 
+// packageReplacementOf replaces the recovery package seedFullState stores and
+// brings no entry.
+func packageReplacementOf(replaced string) StateWrite {
+	return StateWrite{
+		AccountID:               stateAccount,
+		ExpectedRegistryHashHex: registryHash(0),
+		ExpectedGeneration:      10,
+		Epoch:                   1,
+		ReplacedPackageBody:     []byte(replaced),
+		RecoveryPackage:         &models.RecoveryPackageV2{RecoveryKeyID: strings.Repeat("e", 32), Epoch: 1, Body: []byte("sealed again"), SigHex: "sig"},
+	}
+}
+
+// The judgement of the request may be old: the transaction itself holds a
+// write without an entry to the package that is stored.
+func TestAPackageReplacementIsHeldToTheStoredPackage(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		prepare string
+		write   StateWrite
+	}{
+		"another package was stored meanwhile": {`UPDATE recovery_packages_v2 SET body = 'later'`, packageReplacementOf("package")},
+		"none is stored":                       {`DELETE FROM recovery_packages_v2`, packageReplacementOf("package")},
+		"none is stored and none is named":     {`DELETE FROM recovery_packages_v2`, packageReplacementOf("")},
+		"none is named":                        {`SELECT 1`, packageReplacementOf("")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := seedFullState(t)
+			if _, err := store.db.Exec(tc.prepare); err != nil {
+				t.Fatalf("prepare: %v", err)
+			}
+			before := dumpState(t, store)
+			if err := store.WriteState(ctx, tc.write, liveCaller); !errors.Is(err, ErrRecoveryPackageConflict) {
+				t.Fatalf("got %v, want ErrRecoveryPackageConflict", err)
+			}
+			if after := dumpState(t, store); after != before {
+				t.Fatal("a refused write changed the state")
+			}
+		})
+	}
+
+	store := seedFullState(t)
+	entries, deliveries := countStateRows(t, store, "device_registry_entries"), countStateRows(t, store, "epoch_key_deliveries")
+	if err := store.WriteState(ctx, packageReplacementOf("package"), liveCaller); err != nil {
+		t.Fatalf("replace the stored package: %v", err)
+	}
+	stored, err := store.GetRecoveryPackageV2(ctx, stateAccount)
+	if err != nil || string(stored.Body) != "sealed again" {
+		t.Fatalf("recovery package %q, %v", stored.Body, err)
+	}
+	if countStateRows(t, store, "device_registry_entries") != entries || countStateRows(t, store, "epoch_key_deliveries") != deliveries {
+		t.Fatal("the write changed more than the package")
+	}
+	if err := store.WriteState(ctx, packageReplacementOf("package"), liveCaller); !errors.Is(err, ErrRecoveryPackageConflict) {
+		t.Fatalf("the same write again: got %v, want ErrRecoveryPackageConflict", err)
+	}
+}
+
 func TestABlobWriteSurfacesAFailedChecksumLookup(t *testing.T) {
 	store := seedFullState(t)
 	if _, err := store.db.Exec(`DROP TABLE encrypted_blobs`); err != nil {

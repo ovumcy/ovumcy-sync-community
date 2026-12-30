@@ -80,13 +80,13 @@ func TestVectorFileHoldsTheKindsReadHere(t *testing.T) {
 	vectors, negative := loadVectors(t)
 	if got, want := countKinds(vectors), (map[string]int{
 		"recovery_keys": 2, "device_keys": 2, "epoch_keys": 1, "device_label": 3, "registry_entry": 4,
-		"registry_late_entry": 4, "epoch_delivery": 3, "backup_envelope": 2,
+		"registry_late_entry": 4, "epoch_delivery": 4, "package_replacement": 1, "backup_envelope": 2,
 	}); !maps.Equal(got, want) {
 		t.Errorf("vectors: got %v, want %v", got, want)
 	}
 	if got, want := countKinds(negative), (map[string]int{
 		"epoch_delivery_open": 15, "epoch_delivery_key": 2, "signature": 7, "sealing_key": 5, "device_label_open": 5,
-		"registry_chain": 47, "signed_body": 59, "signed_object": 5, "backup_envelope": 38,
+		"registry_chain": 47, "signed_body": 59, "signed_object": 5, "backup_envelope": 38, "package_replacement_signature": 7,
 	}); !maps.Equal(got, want) {
 		t.Errorf("negative cases: got %v, want %v", got, want)
 	}
@@ -324,11 +324,53 @@ func TestVectorsRefuseEveryBadSignature(t *testing.T) {
 		if n.text("kind") != "signature" {
 			continue
 		}
-		// The message is label and digest together; the split point is the label's length.
-		message := n.bytes(t, "messageHex")
-		label, digest := message[:len(message)-sha256.Size], message[len(message)-sha256.Size:]
-		if verifySignature(n.text("publicKeyHex"), string(label), [sha256.Size]byte(digest), n.text("signatureHex")) {
+		// The message in the file starts with its label.
+		if verifySignature(n.text("publicKeyHex"), "", n.bytes(t, "messageHex"), n.text("signatureHex")) {
 			t.Errorf("%s is accepted", n.text("id"))
+		}
+	}
+}
+
+func TestVectorPackageReplacementFitsOnlyWhatItWasSignedFor(t *testing.T) {
+	vectors, negative := loadVectors(t)
+	newest, index := vectorKeyEntry(t, vectors), byID(vectors)
+	v := index["package-replacement"]
+	next := index[v.text("newPackage")].signed()
+	delivery, err := VerifyDelivery(newest, next)
+	if err != nil || delivery.RecipientID != Recovery {
+		t.Fatalf("the new package: %v", err)
+	}
+	replaces := PackageHashHex([]byte(index[v.text("storedPackage")].text("bodyUtf8")))
+	if replaces != v.text("replacesHex") || newest.HashHex() != v.text("entryHashHex") {
+		t.Fatal("another stored package or entry")
+	}
+	verify := func(senderID, replaces, sig string) error {
+		return VerifyPackageReplacement(newest, senderID, replaces, next.Body, sig)
+	}
+	sig := v.text("signatureHex")
+	if err := verify(delivery.SenderID, replaces, sig); err != nil {
+		t.Fatalf("the replacement is refused: %v", err)
+	}
+
+	refused := 0
+	for _, n := range negative {
+		if n.text("kind") != "package_replacement_signature" || n.text("against") != v.text("id") {
+			continue
+		}
+		refused++
+		if err := verify(delivery.SenderID, replaces, n.text("signatureHex")); !errors.Is(err, ErrSignature) {
+			t.Errorf("%s: got %v, want %v", n.text("id"), err, ErrSignature)
+		}
+	}
+	if refused != 7 {
+		t.Errorf("the file holds %d refused signatures, want 7", refused)
+	}
+	if err := verify(strings.Repeat("0", 2*idBytes), replaces, sig); !errors.Is(err, ErrSigner) {
+		t.Errorf("a sender that is not listed: %v", err)
+	}
+	for _, malformed := range []string{"", replaces[2:], replaces + "00", "zz" + replaces[2:]} {
+		if err := verify(delivery.SenderID, malformed, sig); !errors.Is(err, ErrMalformed) {
+			t.Errorf("replaces %q: %v", malformed, err)
 		}
 	}
 }

@@ -61,7 +61,8 @@ func VerifyEnvelope(newest Entry, envelope []byte, generation int64) ([]byte, er
 		return nil, ErrEnvelopeState
 	}
 	record := headerRecord(envelope)
-	if !verifySignature(author.SigPK, "ovumcy/v2/blob-sig", recordHead(record), hex.EncodeToString(record[headInputBytes:])) {
+	head := recordHead(record)
+	if !verifySignature(author.SigPK, "ovumcy/v2/blob-sig", head[:], hex.EncodeToString(record[headInputBytes:])) {
 		return nil, ErrEnvelope
 	}
 	return record, nil

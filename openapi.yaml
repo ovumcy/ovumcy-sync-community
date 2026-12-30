@@ -2643,6 +2643,15 @@ paths:
         from 1. A first entry over a protocol 1 backup or package needs
         `start_over` (`409 start_over_required`).
 
+        An `append` with `package_replacement` stores a new recovery package
+        and nothing else: `entries` is empty, `deliveries` is empty or absent,
+        and there is no `blob`. A listed device signs it, over the newest
+        entry, the package it replaces and the new package. It needs no
+        password, code or permission. When another package is stored, or none,
+        the answer is `409 recovery_package_conflict`; so is the answer to the
+        same request sent again after it was stored. After a lost answer read
+        `GET /sync/recovery-package` and compare.
+
         When the newest entry opens a new epoch (a first entry does), the
         request must carry the blob, the recovery package and one delivery for
         each listed device. Otherwise each of them is optional. The blob needs
@@ -2691,7 +2700,7 @@ paths:
                 $ref: "#/components/schemas/StateWriteResponse"
         "400":
           description: |
-            `invalid_state_write`: an unknown `operation`, no entry, more than 512 entries or 32 deliveries (whatever they hold: the lists are counted before an object is read), one of these lists sent twice, a malformed `expected_registry_hash`, an absent or negative `expected_generation`, a blob without `expected_checksum_sha256`, that field without a blob, malformed, null beside a positive `expected_generation` or a value beside `0`, or a new epoch without its blob, recovery package or a delivery per listed device. `invalid_registry_entry`: an entry breaks a rule of the registry (form, keys, signature, order, or a `start_over` that keeps the stored `scope_id`). `registry_entry_unsupported`: an entry has a `format` or `min_protocol` later than this server reads; keep everything stored on the device and ask for an update of the server, because the entry itself may be right. It is judged before any signature. `invalid_delivery`: a delivery is malformed, wrongly signed, for no listed device, or sent twice. `invalid_recovery_package`: the same for the recovery package. `invalid_blob`: the blob fails `PUT /sync/blob`'s validation, has a `schema_version` under 6, or its envelope is malformed, wrongly signed or counts another generation. `invalid_ciphertext`: ciphertext_base64 is not valid base64. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`).
+            `invalid_state_write`: an unknown `operation`, no entry without a `package_replacement`, a `package_replacement` with an entry, a delivery, a blob or a `start_over`, without a `recovery_package`, without an `expected_registry_hash` or with a malformed `replaces`, more than 512 entries or 32 deliveries (whatever they hold: the lists are counted before an object is read), one of these lists sent twice, a malformed `expected_registry_hash`, an absent or negative `expected_generation`, a blob without `expected_checksum_sha256`, that field without a blob, malformed, null beside a positive `expected_generation` or a value beside `0`, or a new epoch without its blob, recovery package or a delivery per listed device. `invalid_registry_entry`: an entry breaks a rule of the registry (form, keys, signature, order, or a `start_over` that keeps the stored `scope_id`). `registry_entry_unsupported`: an entry has a `format` or `min_protocol` later than this server reads; keep everything stored on the device and ask for an update of the server, because the entry itself may be right. It is judged before any signature. `invalid_delivery`: a delivery is malformed, wrongly signed, for no listed device, or sent twice. `invalid_recovery_package`: the same for the recovery package, or the `sig` of a `package_replacement` is malformed or was not made by the package's sender for these packages and this newest entry. `invalid_blob`: the blob fails `PUT /sync/blob`'s validation, has a `schema_version` under 6, or its envelope is malformed, wrongly signed or counts another generation. `invalid_ciphertext`: ciphertext_base64 is not valid base64. `invalid_json`: the body is not acceptable JSON (see `InvalidJSON`).
           content:
             application/json:
               schema:
@@ -2710,7 +2719,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: "`registry_conflict`: `expected_registry_hash` is not the newest stored entry; read the registry again. `stale_generation`: `expected_generation` is not the stored one, `expected_checksum_sha256` is not the stored blob's (the generation can be equal and the backup another one), or the blob's generation does not advance it; read the blob again. `start_over_required`: a first entry over a protocol 1 backup or package. `registry_last_places`: the registry has reached its last 64 places (`seq` 448 to 511), where an entry signed by a device must remove a device and add none; say that the list is almost full and offer a removal, an entry signed with the recovery phrase, or a `start_over`. `registry_full`: the registry holds 512 entries and only a `start_over` goes on. `blob_registry_mismatch`: the blob was made for another scope or epoch, by a device the newest entry does not list, or names a registry entry later than the newest one. `named_entry_missing`: the registry after an `append` would still lack the entry that the account's managed service remembers; send the whole registry, with `start_over` when the stored one has another `scope_id`. Nothing is written."
+          description: "`registry_conflict`: `expected_registry_hash` is not the newest stored entry; read the registry again. `stale_generation`: `expected_generation` is not the stored one, `expected_checksum_sha256` is not the stored blob's (the generation can be equal and the backup another one), or the blob's generation does not advance it; read the blob again. `recovery_package_conflict`: `package_replacement` names another recovery package than the stored one, or none is stored; read `GET /sync/recovery-package` again. `start_over_required`: a first entry over a protocol 1 backup or package. `registry_last_places`: the registry has reached its last 64 places (`seq` 448 to 511), where an entry signed by a device must remove a device and add none; say that the list is almost full and offer a removal, an entry signed with the recovery phrase, or a `start_over`. `registry_full`: the registry holds 512 entries and only a `start_over` goes on. `blob_registry_mismatch`: the blob was made for another scope or epoch, by a device the newest entry does not list, or names a registry entry later than the newest one. `named_entry_missing`: the registry after an `append` would still lack the entry that the account's managed service remembers; send the whole registry, with `start_over` when the stored one has another `scope_id`. Nothing is written."
           content:
             application/json:
               schema:
@@ -3844,9 +3853,8 @@ components:
           enum: [append, start_over]
         entries:
           type: array
-          minItems: 1
           maxItems: 512
-          description: The new registry entries, oldest first; for `start_over` a whole chain from its first entry. A registry holds 512 entries at most.
+          description: The new registry entries, oldest first; for `start_over` a whole chain from its first entry. A registry holds 512 entries at most. Empty with `package_replacement`, and only then.
           items:
             $ref: "#/components/schemas/SignedObject"
         deliveries:
@@ -3859,6 +3867,11 @@ components:
           description: The epoch key sealed to the recovery key.
           oneOf:
             - $ref: "#/components/schemas/SignedObject"
+            - type: "null"
+        package_replacement:
+          description: Only on an `append` without entries. Names the stored recovery package that `recovery_package` replaces.
+          oneOf:
+            - $ref: "#/components/schemas/PackageReplacement"
             - type: "null"
         blob:
           description: Fields and validation as in `BlobPutRequest`, with a `schema_version` of at least 6.
@@ -3887,6 +3900,20 @@ components:
           type: string
           description: Managed accounts only, in place of `current_password` and `code`. The token from `POST /managed/accounts/{account_id}/state-permission`.
       required: [operation, entries, expected_generation]
+      additionalProperties: false
+
+    PackageReplacement:
+      type: object
+      properties:
+        replaces:
+          type: string
+          description: SHA-256 of the decoded `body` of the stored recovery package, 64 lowercase hex characters.
+          pattern: "^[a-f0-9]{64}$"
+        sig:
+          type: string
+          description: Ed25519 signature, 128 lowercase hex characters, by the device that `recovery_package` names as its `sender_id`. The signed bytes are the label `ovumcy/v2/package-replace-sig`, the `scope_id`, the hash of the newest entry, `replaces` and the SHA-256 of the new package's `body`, each as raw bytes, one after another.
+          pattern: "^[a-f0-9]{128}$"
+      required: [replaces, sig]
       additionalProperties: false
 
     StateWriteResponse:

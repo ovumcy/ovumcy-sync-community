@@ -84,6 +84,7 @@ type stateWriteRequest struct {
 	Entries              signedList                `json:"entries"`
 	Deliveries           signedList                `json:"deliveries"`
 	RecoveryPackage      *services.SignedObject    `json:"recovery_package"`
+	PackageReplacement   *packageReplacement       `json:"package_replacement"`
 	Blob                 *rekeyBlobRequest         `json:"blob"`
 	ExpectedRegistryHash *string                   `json:"expected_registry_hash"`
 	ExpectedGeneration   *int64                    `json:"expected_generation"`
@@ -91,6 +92,13 @@ type stateWriteRequest struct {
 	CurrentPassword      string                    `json:"current_password"`
 	Code                 string                    `json:"code"`
 	Permission           string                    `json:"permission"`
+}
+
+// packageReplacement is the one form without an entry: it replaces the recovery
+// package whose body has the SHA-256 Replaces.
+type packageReplacement struct {
+	Replaces string `json:"replaces"`
+	Sig      string `json:"sig"`
 }
 
 // newStateWriteRequest returns a request to decode into, with its limits set.
@@ -111,6 +119,12 @@ func (r stateWriteRequest) input() (services.StateWriteInput, error) {
 		ExpectedGeneration:      r.ExpectedGeneration,
 		ExpectedChecksum:        r.ExpectedChecksum,
 		Permission:              r.Permission,
+	}
+	if r.PackageReplacement != nil {
+		input.PackageReplacement = &services.PackageReplacement{
+			ReplacesHex: r.PackageReplacement.Replaces,
+			SigHex:      r.PackageReplacement.Sig,
+		}
 	}
 	if r.Blob != nil {
 		ciphertext, err := base64.StdEncoding.DecodeString(r.Blob.CiphertextBase64)
@@ -209,6 +223,8 @@ func stateOperationWord(input services.StateWriteInput) string {
 		return ""
 	case input.ChangesPhrase():
 		return "phrase_change"
+	case input.PackageReplacement != nil:
+		return "package_replacement"
 	}
 	return "append"
 }
@@ -231,6 +247,8 @@ func writeStateError(writer http.ResponseWriter, err error) {
 		writeError(writer, http.StatusBadRequest, "invalid_delivery")
 	case errors.Is(err, services.ErrInvalidRecoveryPackage):
 		writeError(writer, http.StatusBadRequest, "invalid_recovery_package")
+	case errors.Is(err, services.ErrRecoveryPackageConflict):
+		writeError(writer, http.StatusConflict, "recovery_package_conflict")
 	case errors.Is(err, services.ErrStartOverRequired):
 		writeError(writer, http.StatusConflict, "start_over_required")
 	case errors.Is(err, services.ErrStatePermissionRequired):

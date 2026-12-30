@@ -3,6 +3,7 @@ package registry
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"slices"
 	"strings"
@@ -121,6 +122,36 @@ func VerifyDelivery(newest Entry, signed Signed) (DeliveryBody, error) {
 		return DeliveryBody{}, ErrSignature
 	}
 	return delivery, nil
+}
+
+// PackageHashHex names a stored recovery package in the replacement of it.
+func PackageHashHex(body []byte) string {
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
+}
+
+// VerifyPackageReplacement checks the signature that lets a recovery package
+// replace a stored one without a new entry. next is the body of a package that
+// VerifyDelivery accepted for newest, senderID its sender, and replacesHex the
+// PackageHashHex of the package it is to replace. Whether that one is stored is
+// for the caller to compare.
+func VerifyPackageReplacement(newest Entry, senderID, replacesHex string, next []byte, sigHex string) error {
+	sender, listed := findDevice(newest.Devices, senderID)
+	if !listed {
+		return ErrSigner
+	}
+	scope, scopeErr := hex.DecodeString(newest.ScopeID)
+	replaces, replacesErr := hex.DecodeString(replacesHex)
+	// The message carries no lengths, so every part has to have its own.
+	if scopeErr != nil || replacesErr != nil || len(scope) != idBytes || len(replaces) != hashBytes {
+		return ErrMalformed
+	}
+	nextHash := sha256.Sum256(next)
+	message := slices.Concat(scope, newest.Hash[:], replaces, nextHash[:])
+	if !verifySignature(sender.SigPK, "ovumcy/v2/package-replace-sig", message, sigHex) {
+		return ErrSignature
+	}
+	return nil
 }
 
 func (c *Chain) nextSeq() int64 {

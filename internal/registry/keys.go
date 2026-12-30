@@ -56,18 +56,19 @@ func usableSealingKey(key []byte) bool {
 }
 
 func verifyEntrySignature(keyHex string, hash [sha256.Size]byte, sigHex string) bool {
-	return verifySignature(keyHex, "ovumcy/v2/registry-sig", hash, sigHex)
+	return verifySignature(keyHex, "ovumcy/v2/registry-sig", hash[:], sigHex)
 }
 
 func verifyDeliverySignature(keyHex string, body []byte, sigHex string) bool {
-	return verifySignature(keyHex, "ovumcy/v2/epoch-delivery-sig", sha256.Sum256(body), sigHex)
+	digest := sha256.Sum256(body)
+	return verifySignature(keyHex, "ovumcy/v2/epoch-delivery-sig", digest[:], sigHex)
 }
 
-func verifySignature(keyHex, label string, digest [sha256.Size]byte, sigHex string) bool {
+func verifySignature(keyHex, label string, message []byte, sigHex string) bool {
 	if !isHex(sigHex, signatureBytes) || !usableSigningKey(keyHex) {
 		return false
 	}
 	key, keyErr := hex.DecodeString(keyHex)
 	sig, sigErr := hex.DecodeString(sigHex)
-	return keyErr == nil && sigErr == nil && ed25519.Verify(key, append([]byte(label), digest[:]...), sig)
+	return keyErr == nil && sigErr == nil && ed25519.Verify(key, append([]byte(label), message...), sig)
 }

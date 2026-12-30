@@ -192,6 +192,10 @@ Until then every route answers as before. From then on the account takes protoco
 older app version on another phone stops syncing (its writes answer `409 protocol_2_required`) until
 that phone is updated.
 
+An app may also replace the recovery package alone, with `package_replacement` in `POST /sync/state`.
+This needs no migration and no setting. In the security log such a write has the `operation`
+`package_replacement`; a log filter that lists the known words needs this one too.
+
 An older image refuses the migrated database at startup, so rolling back means restoring the backup
 taken before `migrate`. Everything stored since that backup is lost with it, device registries
 included. A phone that still holds its own copy sends its registry and backup again to the server.
