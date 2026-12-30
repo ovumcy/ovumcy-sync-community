@@ -1201,11 +1201,12 @@ func ParseAllowedHostEntry(value string) (string, error) {
 // in brackets and what follows it.
 func cutIPv6Host(entry string) (host, rest string, err error) {
 	address := entry
+	closed := true
 	if inner, ok := strings.CutPrefix(entry, "["); ok {
-		address, rest, _ = strings.Cut(inner, "]")
+		address, rest, closed = strings.Cut(inner, "]")
 	}
 	ip, err := netip.ParseAddr(address)
-	if err != nil || !ip.Is6() || ip.Zone() != "" {
+	if err != nil || !closed || !ip.Is6() || ip.Zone() != "" {
 		return "", "", fmt.Errorf("must be an IPv6 address")
 	}
 	return "[" + ip.String() + "]", rest, nil
