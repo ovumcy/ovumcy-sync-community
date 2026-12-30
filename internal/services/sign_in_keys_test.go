@@ -241,9 +241,10 @@ func TestRecordsWithoutKeysStopTheStart(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := enrollForReset(t)
 			store := e.auth.store
-			openKeys(t, store, signInFieldKey(1))
-			writeKeyRows(t, store)
+			// A record is stored only beside its key set.
+			writeKeyRows(t, store, models.OpaqueServerKeys{KeyID: "00112233445566aa", Keys: "lost later"})
 			storeRecord(t, e)
+			writeKeyRows(t, store)
 			refusesToOpen(t, store, ErrSignInKeysMissing, signInFieldKey(1))
 
 			if _, err := ReplaceSignInKeys(context.Background(), store, signInFieldKey(1), nil, true, false); err != nil {
