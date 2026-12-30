@@ -26,7 +26,7 @@ Every authentication outcome and every refused gate writes one entry with `msg` 
 | `error_class` | On a 500 only: the Go type of the innermost error (or `panic:<type>`), never its text |
 | `pending_reset` | `applied` when a sign-in or forgot-password applied the account's held reset (TOTP removed, every session revoked), whatever that request's own result; `account_id` then names the account |
 | `session_state` | Only on a client logout that ended a session already past `SESSION_TTL` (`expired`) or `SESSION_IDLE_TTL` (`idle`): the token signed nobody in at that moment. Absent for a live session |
-| `operation` | On `POST /sync/state`: `append`, `package_replacement`, `phrase_change` or `start_over`. Absent when the request named no known operation or was refused before its body was read. On a `sign_in_start` with a session that was answered: the `purpose`, for example `change-password` or `delete-account` |
+| `operation` | On `POST /sync/state`: `append`, `package_replacement`, `phrase_change` or `start_over`. Absent when the request named no known operation or was refused before its body was read. On a `sign_in_start` with a session that was answered: the `purpose`, for example `change-password` or `delete-account`. On a `register_start` with a good reset token: `reset`; `account_id` then names the account |
 | `reason` | Only on `sessions_ended`: `device_dropped` (a new device took the place of the one unused for longest), `device_removed` (`DELETE /sync/devices/{device_id}`) or `session_cap` (a sign-in past `MAX_SESSIONS_PER_ACCOUNT`) |
 | `sessions` | Only on `sessions_ended`: how many sessions ended. The device and the sessions are never named; this entry has no `status` |
 

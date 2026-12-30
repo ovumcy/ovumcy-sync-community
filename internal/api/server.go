@@ -813,15 +813,22 @@ func (s *Server) handleResetPassword(writer http.ResponseWriter, request *http.R
 		return
 	}
 
-	result, err := s.auth.ResetPasswordWithTOTP(
-		request.Context(),
-		payload.ResetToken,
-		payload.NewPassword,
-		payload.Code,
-	)
+	var result services.PasswordResetResult
+	var err error
+	withRecord := payload.Ticket != "" || payload.RegistrationRecord != ""
+	switch {
+	case withRecord && payload.NewPassword != "":
+		err = services.ErrInvalidRegistrationInput
+	case withRecord:
+		result, err = s.auth.ResetPasswordWithRecord(request.Context(), payload.ResetToken, payload.Ticket, payload.RegistrationRecord, payload.Code)
+	default:
+		result, err = s.auth.ResetPasswordWithTOTP(request.Context(), payload.ResetToken, payload.NewPassword, payload.Code)
+	}
 	if err != nil {
 		noteAuditAccount(writer, result.AccountID)
 		switch {
+		case errors.Is(err, services.ErrInvalidRegistrationInput), errors.Is(err, services.ErrProofMalformed):
+			writeError(writer, http.StatusBadRequest, "invalid_registration_input")
 		case errors.Is(err, services.ErrInvalidResetToken):
 			writeError(writer, http.StatusUnauthorized, "invalid_reset_token")
 		case errors.Is(err, services.ErrWeakNewPassword):
@@ -833,6 +840,9 @@ func (s *Server) handleResetPassword(writer http.ResponseWriter, request *http.R
 			mapTOTPError(writer, err)
 		}
 		return
+	}
+	if withRecord {
+		s.startCharges.take(payload.Ticket).name()
 	}
 	noteAuditAccount(writer, result.AccountID)
 	if result.ResetState == services.PasswordResetStatePending {
@@ -2555,6 +2565,9 @@ type forgotPasswordRequest struct {
 type resetPasswordRequest struct {
 	ResetToken  string `json:"reset_token"`
 	NewPassword string `json:"new_password"`
+	// Ticket and RegistrationRecord take the place of the new password.
+	Ticket             string `json:"ticket"`
+	RegistrationRecord string `json:"registration_record"`
 	// Code is a current TOTP code, optional: with it a TOTP-enrolled account
 	// resets at once and keeps TOTP; without it the reset is held.
 	Code string `json:"code"`

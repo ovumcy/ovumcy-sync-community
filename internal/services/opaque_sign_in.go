@@ -73,6 +73,14 @@ func (s *AuthService) RegisterWithRecord(ctx context.Context, login string, tick
 	})
 }
 
+// StartResetRecord answers a request for the new record of a reset. account is
+// that of resetToken (ResetTokenAccount), and only a reset with the same token
+// takes the record. The answer tests a guess at the present password too, so the
+// caller has charged the sign-in budget of the account's name.
+func (s *AuthService) StartResetRecord(account models.Account, resetToken string, registrationRequest string) (opaque.RecordStart, error) {
+	return s.opaque.StartRecord(opaque.Reset, account.Login, resetToken, registrationRequest)
+}
+
 // signInAccount is the account that can sign in under login, or the zero value,
 // which stands for a name without one. An account that only the managed bridge
 // signs in is answered like such a name.
@@ -99,6 +107,10 @@ func bridgeOnly(account models.Account) bool {
 // answer to an invented device id would be one more guess at the password. The
 // refund is never nil and gives the device budget back.
 //
+// A held reset that is due takes effect at the sign-in (LoginWithProof). The
+// start answers for its password already, and applies nothing: whoever asks has
+// proved nothing yet.
+//
 // serverName is the name the app connected to; whether it is one of this
 // server's is the caller's check.
 func (s *AuthService) StartSignIn(ctx context.Context, serverName opaque.ServerName, login string, ke1 string, requiredDeviceID string) (opaque.ProofStart, func(), error) {
@@ -123,6 +135,14 @@ func (s *AuthService) StartSignIn(ctx context.Context, serverName opaque.ServerN
 				refund = giveBack
 			}
 		}
+	}
+	// A name without an account costs the same query.
+	due, err := s.store.DueHeldPasswordHash(ctx, account, s.now().UTC())
+	if err != nil {
+		return opaque.ProofStart{}, refund, err
+	}
+	if due != "" {
+		account.PasswordHash = due
 	}
 	start, err := s.opaque.StartProof(opaque.SignIn, serverName, security.NormalizeLogin(login), opaqueAccount(account), ke1, "")
 	return start, refund, err

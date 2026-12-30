@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/ovumcy/ovumcy-sync-community/internal/models"
 )
 
 // PendingPasswordReset is a held recovery-code reset as a signed-in session of
@@ -159,7 +161,8 @@ func (s *Store) ResetTokenAccountID(ctx context.Context, tokenHash string, now t
 //
 // ErrNotFound when the token is dead; ErrConflict, with nothing committed,
 // when the token belongs to another account than expectedAccountID or the
-// account no longer has TOTP enabled.
+// account no longer has TOTP enabled; ErrKeySetGone when newPasswordHash is a
+// registration record without its key set.
 func (s *Store) HoldPasswordReset(
 	ctx context.Context,
 	tokenHash string,
@@ -201,6 +204,9 @@ func (s *Store) HoldPasswordReset(
 	}
 	if !enabled {
 		return ErrConflict
+	}
+	if err := requireStoredKeySet(ctx, tx, newPasswordHash); err != nil {
+		return err
 	}
 
 	if _, err := tx.ExecContext(
@@ -272,6 +278,30 @@ func (s *Store) FindPendingPasswordReset(ctx context.Context, accountID string) 
 	return pending, nil
 }
 
+// DueHeldPasswordHash returns the password hash that
+// ApplyDuePendingPasswordReset would give account now, or "" when no held reset
+// is due or it stands no more. It writes nothing. An account without an id has
+// none, at the price of the same query.
+func (s *Store) DueHeldPasswordHash(ctx context.Context, account models.Account, now time.Time) (string, error) {
+	var passwordHash, digest string
+	err := s.db.QueryRowContext(
+		ctx,
+		`SELECT new_password_hash, posture_digest FROM pending_password_resets
+		 WHERE account_id = ? AND julianday(effective_at) <= julianday(?)`,
+		account.ID, now.UTC().Format(time.RFC3339Nano),
+	).Scan(&passwordHash, &digest)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("read due password reset: %w", err)
+	case !account.TOTPEnabled,
+		digest != postureDigest(account.PasswordHash, account.RecoveryCodeHash, account.TOTPSecretEncrypted, true):
+		return "", nil
+	}
+	return passwordHash, nil
+}
+
 // ApplyDuePendingPasswordReset completes the account's held reset once its
 // effective time has passed, in one transaction: while the account's posture
 // digest still equals the stored one and TOTP is still enabled, it replaces
@@ -280,6 +310,11 @@ func (s *Store) FindPendingPasswordReset(ctx context.Context, accountID string) 
 // reset token. Otherwise a credential change came first, and the row is
 // deleted with nothing applied. Either way the row is gone afterwards; a
 // failure in any step rolls everything back.
+//
+// A held registration record whose key set was replaced meanwhile is applied
+// too. Nobody can sign in with it, but the recovery code handed out at the hold
+// comes into force with it and opens the next reset. Without that code the
+// account could be lost to its owner.
 func (s *Store) ApplyDuePendingPasswordReset(
 	ctx context.Context,
 	accountID string,
