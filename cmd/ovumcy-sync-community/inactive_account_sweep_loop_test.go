@@ -120,7 +120,9 @@ func TestInactiveAccountSweepLoopLogsACreditedGapAndNothingElse(t *testing.T) {
 func TestInactiveAccountSweepLoopLogsIdsAndErrorsThenStops(t *testing.T) {
 	logs := captureSweepLog(t)
 	sweeper := &recordingInactiveSweeper{
-		result:   services.InactiveAccountSweepResult{Examined: 2, Deleted: 1, DeletedAccountIDs: []string{"acct-1"}},
+		result: services.InactiveAccountSweepResult{
+			Examined: 2, Deleted: 1, DeletedAccountIDs: []string{"acct-1"}, SkippedAccountIDs: []string{"acct-2"},
+		},
 		err:      errors.New("delete inactive account: disk full"),
 		observed: make(chan struct{}, 4),
 	}
@@ -142,7 +144,7 @@ func TestInactiveAccountSweepLoopLogsIdsAndErrorsThenStops(t *testing.T) {
 		t.Fatal("loop did not stop on cancel")
 	}
 	out := logs.String()
-	for _, want := range []string{"examined 2 accounts, deleted 1", "deleted account_id=acct-1", "inactive-account sweep: delete inactive account: disk full"} {
+	for _, want := range []string{"examined 2 accounts, deleted 1", "deleted account_id=acct-1", "could not erase an account; skipped until the next run account_id=acct-2", "inactive-account sweep: delete inactive account: disk full"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("log %q lacks %q", out, want)
 		}

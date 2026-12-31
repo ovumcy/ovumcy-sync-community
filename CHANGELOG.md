@@ -78,6 +78,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **The upgrade, rollback and restore steps now change the image that runs.** The stock `docker-compose.yml` builds from the checkout, so the documented `docker compose pull` and `up -d` went on with the old build. The new `docker-compose.release.yml` runs a published image named in `SYNC_IMAGE`; `docs/upgrading.md` has the commands for it and for a build from the source, a rollback procedure, and how to see which image runs. The backup step makes no copy while writes are still in the `-wal` file, and the rollback ends the sessions that the backup brings back (it needs `sqlite3` on the host). CI runs the written commands from the last release to the new build and back. If you upgraded by the old steps, check with `docker compose ps` and `docker compose images` that the server is the version you expect.
+- **One account that cannot be erased no longer stops the inactive-account clean-up.** With `INACTIVE_ACCOUNT_RETENTION` set, the sweep skips it, logs a warning with its id and tries it again the next day; before, every account after it stayed too. Which accounts are due does not change, but a server that was stuck on such an account erases the ones waiting behind it at its next run. Five erases in a row that fail for a cause in the database itself still end the run, as in the lapsed-account sweep.
 
 ### Changed
 

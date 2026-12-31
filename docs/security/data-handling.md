@@ -85,7 +85,9 @@ accounts have no automatic retention limit unless the operator sets `INACTIVE_AC
 (off by default, at least `720h` when set): a self-hosted account then is erased, with every row
 it owns, once it has gone that long without a sign-in, an authenticated request, or a device,
 blob or recovery-key write. The server checks once a day, and re-checks each account inside its
-erase transaction, so an account used in the meantime is kept. The count only runs while the
+erase transaction, so an account used in the meantime is kept. An account it cannot erase is
+skipped, named in the log by its id and tried again the next day; the others are still erased,
+unless five erases in a row fail for a cause in the database itself. The count only runs while the
 sweep runs: when more than 72 hours passed since its previous run (the server was off, its clock
 jumped forward, a backup was restored, or the setting was just enabled), that run restarts every
 self-hosted account's count from itself and erases nothing, so enabling the setting never erases
