@@ -1,0 +1,12 @@
+# Runs a published image instead of building the checkout. Name the image in
+# SYNC_IMAGE, by digest, and put this file after docker-compose.yml. In `.env`:
+#
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.release.yml
+#   SYNC_IMAGE=ghcr.io/ovumcy/ovumcy-sync-community@sha256:<digest>
+#
+# Upgrade and rollback steps: docs/upgrading.md. `!reset` needs Docker Compose
+# 2.24.4 or newer.
+services:
+  ovumcy-sync-community:
+    build: !reset null
+    image: "${SYNC_IMAGE:?set SYNC_IMAGE to ghcr.io/ovumcy/ovumcy-sync-community@sha256:<digest>, see docs/upgrading.md}"

@@ -212,7 +212,9 @@ The operator cannot read from this server alone:
 
 ## Upgrading And Rolling Back
 
-Upgrading is the ordinary path: pull the new image, run `migrate`, start `serve`. A database behind the binary is just a pending-migration state, and `migrate` resolves it.
+The commands for both, and how to tell which image your server runs, are in [upgrading.md](upgrading.md).
+
+Upgrading is the ordinary path: name the new image (`SYNC_IMAGE` with `docker-compose.release.yml`), pull it, run `migrate`, start `serve`. The stock `docker-compose.yml` alone builds from the checkout, so there an upgrade is a new checkout and `docker compose build` instead of a pull. A database behind the binary is just a pending-migration state, and `migrate` resolves it.
 
 **Rolling the binary back is not symmetric.** Migrations only move forward — there is no down-migration in this service — so once a newer build has migrated the database, an older build cannot interpret the schema on disk.
 
@@ -234,7 +236,7 @@ So a rollback is a *pair*: the older image **and** the database backup taken bef
 
 1. Stop the service.
 2. Restore the pre-upgrade database backup (see [backup-restore.md](backup-restore.md)).
-3. Start the older image against that restored database.
+3. Name the older image in `SYNC_IMAGE` and pull it (or check out the older tag and build it), then start it against that restored database. `docker compose up -d` without this starts the newer build again.
 
 Any data written after the upgrade is not in that backup. If losing it is unacceptable, the way forward is to fix the problem on the newer build rather than to roll back — restoring the older schema necessarily discards writes that only the newer schema can hold.
 

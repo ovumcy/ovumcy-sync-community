@@ -75,6 +75,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`MAX_ACCOUNTS` caps the self-hosted accounts registration may create.** Unset or `0` keeps registration unlimited, as before. Past the cap `POST /auth/register` answers `403 account_limit_reached` and stores nothing, whether or not the login is taken. Existing accounts keep signing in and the managed bridge is neither counted nor gated. The stock compose file passes `MAX_ACCOUNTS` through empty.
 
+### Fixed
+
+- **The upgrade, rollback and restore steps now change the image that runs.** The stock `docker-compose.yml` builds from the checkout, so the documented `docker compose pull` and `up -d` went on with the old build. The new `docker-compose.release.yml` runs a published image named in `SYNC_IMAGE`; `docs/upgrading.md` has the commands for it and for a build from the source, a rollback procedure, and how to see which image runs. CI runs the written commands from the last release to the new build and back. If you upgraded by the old steps, check with `docker compose ps` and `docker compose images` that the server is the version you expect.
+
 ### Changed
 
 - **A full device table no longer refuses a new device on an account with a signed device registry.** The device unused for longest makes room and its sessions end, so a phone that recovers with the phrase can attach. An account without a registry still answers `409 too_many_devices` at `MAX_DEVICES`.

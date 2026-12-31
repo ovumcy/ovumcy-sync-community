@@ -1,8 +1,34 @@
 # Upgrading
 
-The ordinary path is: pull the new image, run `migrate`, start `serve`. Rolling back is not
+The ordinary path is: name the new image, pull it, run `migrate`, start `serve`. Rolling back is not
 symmetric — read "Rollback limits" before you start. Background:
 [self-hosting.md](self-hosting.md) ("Upgrading And Rolling Back").
+
+## Which image your server runs
+
+`docker-compose.yml` alone builds the server from the checkout it stands in. With it,
+`docker compose pull` fetches no server, and `docker compose up -d` goes on with the build made
+before. `docker compose ps` shows what runs, under `IMAGE`:
+
+- **A published image** (`ghcr.io/ovumcy/ovumcy-sync-community@sha256:…`): an upgrade changes its
+  name. This is the way the steps below are written for.
+- **Your own build** (`…-ovumcy-sync-community`, without a digest): see "If you build from the
+  source" below, or change to the published image. The data stays where it is.
+
+To run a published image, take `docker-compose.release.yml` from this repository, put it beside
+`docker-compose.yml`, and set both in the `.env` file next to them (Docker Compose 2.24.4 or newer):
+
+```
+COMPOSE_FILE=docker-compose.yml:docker-compose.release.yml
+SYNC_IMAGE=ghcr.io/ovumcy/ovumcy-sync-community@sha256:<digest>
+```
+
+- `COMPOSE_FILE` replaces the list of files Compose would find by itself. Add every other file you
+  use, after these two: `docker-compose.override.yml`, `docker-compose.caddy.yml`. On Windows the
+  separator is `;`.
+- `-f` options on the command line replace `COMPOSE_FILE`. If you type them, add
+  `-f docker-compose.release.yml` after `-f docker-compose.yml` in every command.
+- Without `SYNC_IMAGE` every command stops and names the variable.
 
 ## Compatibility
 
@@ -22,9 +48,9 @@ symmetric — read "Rollback limits" before you start. Background:
 
 ## Pre-upgrade checklist
 
-1. **Back up the database.** Stop writes or snapshot the volume, then copy the `/data` volume
-   (the SQLite file). Do this before `migrate`, not after: it is the only thing that makes a
-   rollback possible. Procedure and restore drill: [backup-restore.md](backup-restore.md).
+1. **Plan the backup of the database.** It is made in step 3 of the procedure, with the server
+   stopped and before `migrate`, not after: it is the only thing that makes a rollback possible.
+   Other ways to make one, and the restore drill: [backup-restore.md](backup-restore.md).
 2. **Confirm `FIELD_ENCRYPTION_KEY`** (if set) is kept in a separate secret store, never in the
    database backup. It cannot be recovered from the database; losing it, or running with a
    different key, leaves 2FA-enrolled accounts unable to log in until they re-enroll
@@ -35,8 +61,9 @@ symmetric — read "Rollback limits" before you start. Background:
    do it as its own change, not within an upgrade.
 3. **Read the release notes** for the target version for new or changed environment variables.
 4. **Pin the image by digest.** Resolve the tag you intend to run to its `sha256:` digest and
-   reference `ghcr.io/ovumcy/ovumcy-sync-community@sha256:<digest>` in your compose file, so what
-   you verified is what runs. Release tags are `X.Y.Z`, `vX.Y.Z`, `X.Y` and `latest`. From the
+   use `ghcr.io/ovumcy/ovumcy-sync-community@sha256:<digest>` as `SYNC_IMAGE`, so what you verified
+   is what runs. `docker buildx imagetools inspect ghcr.io/ovumcy/ovumcy-sync-community:vX.Y.Z`
+   prints the digest. Release tags are `X.Y.Z`, `vX.Y.Z`, `X.Y` and `latest`. From the
    first release after v0.3.0 on, `latest` and `X.Y` move only when a release is tagged; v0.3.0
    itself predates that rule and was published without `0.3.0` or `0.3` tags, and until the next
    release `latest` names an unreleased build of main. Use `vX.Y.Z` (or its digest), not
@@ -45,37 +72,128 @@ symmetric — read "Rollback limits" before you start. Background:
 5. **Verify the signature and provenance** of that image as described in "Verifying Release
    Integrity" in [self-hosting.md](self-hosting.md) (cosign v3 or newer; `gh attestation verify`
    for provenance and SBOMs). Do not copy the commands here; that section is the reference.
-6. Note the currently running image digest so you can name it in a rollback.
+6. **Note the image that runs now**, the present value of `SYNC_IMAGE`: a rollback names it again. If
+   you build from the source, note the tag or commit you built.
 
 ## Procedure
 
-1. Pull the new image (by digest).
-2. Stop the running `serve` container, so an old process does not hold the volume while the new
-   one migrates.
-3. Run migrations once against the volume:
+Run the commands in the directory of your compose files. CI runs them as they stand here, from the
+last release to the new build and back.
 
+1. Set `SYNC_IMAGE` in `.env` to the new image, then pull it. The old server still runs:
+
+   <!-- steps: upgrade -->
+   ```bash
+   docker compose pull
+   ```
+
+2. Stop the server, so an old process does not hold the volume while the new one migrates:
+
+   <!-- steps: upgrade -->
+   ```bash
+   docker compose stop ovumcy-sync-community
+   ```
+
+3. Back up the database. A clean stop leaves everything in the one file; if the last log lines say
+   `wal checkpoint blocked`, it did not: see [backup-restore.md](backup-restore.md). Note the name
+   that the last command prints:
+
+   <!-- steps: upgrade -->
+   ```bash
+   backup=./backup/before-upgrade-$(date +%Y%m%d-%H%M%S).sqlite
+   sudo mkdir -p ./backup
+   sudo cp ./data/ovumcy-sync-community.sqlite "$backup"
+   echo "$backup"
+   ```
+
+4. Run migrations once against the volume:
+
+   <!-- steps: upgrade -->
    ```bash
    docker compose run --rm ovumcy-sync-community migrate
    ```
 
-   Use the same `-f` files you normally run with. `migrate` logs `applied database migrations`
-   on success. If it refuses with `database schema is ahead of this binary`, you are starting an
-   older image than the one that last touched the database. `migrate` has no time limit, since
+   `migrate` logs `applied database migrations` on success. If it refuses with
+   `database schema is ahead of this binary`, you are starting an older image than the one that
+   last touched the database. `migrate` has no time limit, since
    building an index over a large table can take minutes; stop it with Ctrl-C or SIGTERM, which
    rolls back only the migration in progress. Run one `migrate` at a time. A second run that
    waits more than 5 s for the first one's lock exits with `database is locked`, leaving no
    migration half-applied; run it again once the first has finished.
-4. Start `serve`: `docker compose up -d`.
-5. Check readiness. `GET /readyz` must answer `200` (it also compares the applied migrations with
-   what the binary embeds), and `docker compose ps` should show `healthy` once the 20 s start
-   period passes:
+5. Start `serve`:
+
+   <!-- steps: upgrade -->
+   ```bash
+   docker compose up -d
+   ```
+
+6. Check that the new image runs and is ready. `docker compose ps` must show the new digest under
+   `IMAGE`, and `healthy` once the 20 s start period passes. `GET /readyz` must answer `200` (it
+   also compares the applied migrations with what the binary embeds):
 
    ```bash
    curl -fsS https://<your-host>/readyz
    ```
 
    `GET /healthz` is a constant liveness answer and does not prove the database is usable.
-6. Smoke-test from the Ovumcy app: sign in and run one sync.
+7. Smoke-test from the Ovumcy app: sign in and run one sync.
+
+### If you build from the source
+
+There is no image to pull. In place of step 1, check out the release and build it; the old server
+goes on running meanwhile:
+
+```bash
+git fetch --tags
+git checkout vX.Y.Z
+docker compose build
+```
+
+Then go on with step 2. Without `docker compose build`, `migrate` and `up -d` use the build made
+before. `docker compose ps` cannot tell two builds apart, so check the commit with `git describe`.
+
+## Rollback procedure
+
+Read "Rollback limits" below first: this brings back the database of before the upgrade, and
+everything written since is lost.
+
+1. Set `SYNC_IMAGE` in `.env` to the image that ran before the upgrade, then pull it and stop the
+   server. Keep the compose files of the newer version; an older image ignores settings it does not
+   know. If you build from the source, check out the old tag and run `docker compose build` in place
+   of `docker compose pull`:
+
+   <!-- steps: rollback -->
+   ```bash
+   docker compose pull
+   docker compose stop ovumcy-sync-community
+   ```
+
+2. Put the backup back, under the name that step 3 of the upgrade printed. A `-wal` or `-shm` file of
+   the replaced database must not stay beside it:
+
+   <!-- steps: rollback -->
+   ```bash
+   sudo cp ./backup/before-upgrade-<time>.sqlite ./data/ovumcy-sync-community.sqlite
+   sudo rm -f ./data/ovumcy-sync-community.sqlite-wal ./data/ovumcy-sync-community.sqlite-shm
+   ```
+
+3. Run `migrate` with the old image. It changes nothing on the right backup, and refuses with
+   `database schema is ahead of this binary` on a database that the newer build has migrated (v0.3.0
+   and earlier do not refuse):
+
+   <!-- steps: rollback -->
+   ```bash
+   docker compose run --rm ovumcy-sync-community migrate
+   ```
+
+4. End the sessions and drop the waiting password resets that the backup brought back, with the
+   commands under "Rollback limits".
+5. Start the server, then check it as in step 6 of the upgrade; `IMAGE` must show the old digest:
+
+   <!-- steps: rollback -->
+   ```bash
+   docker compose up -d
+   ```
 
 ## Upgrading from v0.3.0
 
@@ -328,9 +446,11 @@ in; `migrate` and the other commands end nothing.
   restored file, end every session and drop every waiting reset:
 
   ```sh
-  sqlite3 ./data/ovumcy-sync-community.sqlite "DELETE FROM sessions; DELETE FROM password_reset_tokens;"
-  sqlite3 ./data/ovumcy-sync-community.sqlite "DELETE FROM pending_password_resets;"
+  sudo sqlite3 ./data/ovumcy-sync-community.sqlite "DELETE FROM sessions; DELETE FROM password_reset_tokens;"
+  sudo sqlite3 ./data/ovumcy-sync-community.sqlite "DELETE FROM pending_password_resets;"
   ```
+
+  `sudo` because `./data` belongs to the container's user (uid 65532) with mode 0700.
 
   A build without held resets has no such table, so the second command then reports
   `no such table` and there is nothing to drop. Tell account owners to repeat any password,

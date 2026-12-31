@@ -421,3 +421,6 @@ jobs:
 
       - name: Runtime smoke
         run: IMAGE=ovumcy-sync-community-ci:${{ github.sha }} bash ./scripts/runtime-smoke.sh
+
+      - name: Upgrade and rollback steps of docs/upgrading.md
+        run: IMAGE=ovumcy-sync-community-ci:${{ github.sha }} bash ./scripts/upgrade-steps-smoke.sh
