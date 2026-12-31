@@ -10,6 +10,7 @@ import (
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/config"
 	"github.com/ovumcy/ovumcy-sync-community/internal/db"
+	"github.com/ovumcy/ovumcy-sync-community/internal/logging"
 	"github.com/ovumcy/ovumcy-sync-community/internal/opaque"
 	"github.com/ovumcy/ovumcy-sync-community/internal/services"
 )
@@ -35,7 +36,7 @@ func openSignInKeys(ctx context.Context, store *db.Store, cfg config.Config) (*o
 		return nil, err // codecov:ignore -- OpenSignInKeys has read every set with the lengths and the key that NewServer asks for; only a record for unknown names that was changed under the right field key gets here.
 	}
 	if !keys.Encrypted {
-		log.Print("WARNING: FIELD_ENCRYPTION_KEY is not set, so the server's sign-in keys are stored unencrypted and a copy of the database is enough to guess passwords; set it to the output of `openssl rand -hex 32`, keep it apart from the database backup, and restart")
+		logging.Warnf("WARNING:FIELD_ENCRYPTION_KEY is not set, so the server's sign-in keys are stored unencrypted and a copy of the database is enough to guess passwords; set it to the output of `openssl rand -hex 32`, keep it apart from the database backup, and restart")
 	}
 	if keys.WereReadable {
 		log.Print("the server's sign-in keys were stored unencrypted and are encrypted under FIELD_ENCRYPTION_KEY now; destroy older copies of the database")

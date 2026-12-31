@@ -39,8 +39,11 @@ func newHTTPServer(cfg config.Config, handler http.Handler) *http.Server {
 		// A non-nil empty map keeps the TLS listener on HTTP/1.1: the body
 		// limit and blob-slot handling are only exercised there.
 		TLSNextProto: map[string]func(*http.Server, *tls.Conn, http.Handler){},
-		// No flags: the JSON entry carries its own UTC time field.
-		ErrorLog: log.New(peerAddressStripper{log.Writer()}, "", 0),
+		// No flags: the JSON entry carries its own UTC time field. WARN, not
+		// ERROR: any client can cause these lines, a failed handshake first.
+		ErrorLog: log.New(peerAddressStripper{
+			slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn).Writer(),
+		}, "", 0),
 	}
 }
 
@@ -65,8 +68,21 @@ func main() {
 	// process, the standard-library log package's included.
 	slog.SetDefault(logging.NewJSONLogger(os.Stderr))
 	if err := run(os.Args[1:]); err != nil {
-		log.Fatalf("%v", err)
+		// codecov:ignore:start -- ends the process; TestMainLogsAFatalErrorAtErrorLevel runs it in a child process, which the coverage profile does not see.
+		logging.Errorf("%v", err)
+		os.Exit(1)
+		// codecov:ignore:end
 	}
+}
+
+// logSweepError logs a failed sweep pass. A pass that the shutdown cut short is
+// not a failure an alert should fire on.
+func logSweepError(ctx context.Context, sweep string, err error) {
+	if ctx.Err() != nil {
+		logging.Warnf("%s: %v", sweep, err)
+		return
+	}
+	logging.Errorf("%s: %v", sweep, err)
 }
 
 func shutdownSignal() <-chan os.Signal {
@@ -88,10 +104,10 @@ func run(args []string) error {
 	switch command {
 	case "serve":
 		if warning := cfg.DevPlaceholderSecretsWarning(); warning != "" {
-			log.Printf("WARNING: %s", warning)
+			logging.Warnf("WARNING: %s", warning)
 		}
 		if warning := config.ExposedSecretFilesWarning(); warning != "" {
-			log.Printf("WARNING: %s", warning) // codecov:ignore -- the warning's text is covered in internal/config; this line only prints it.
+			logging.Warnf("WARNING: %s", warning) // codecov:ignore -- the warning's text is covered in internal/config; this line only prints it.
 		}
 		return runServe(cfg)
 	case "migrate":
@@ -118,7 +134,7 @@ func runMigrate(cfg config.Config) error {
 	}
 	defer func() {
 		if closeErr := store.Close(); closeErr != nil {
-			log.Printf("close database: %v", closeErr)
+			logging.Errorf("close database: %v", closeErr)
 		}
 	}()
 
@@ -158,7 +174,7 @@ func warnReservedNamespaceAccounts(ctx context.Context, store *db.Store) {
 	if err != nil || count == 0 {
 		return
 	}
-	log.Printf("warning: %d self-hosted account(s) hold a login in the reserved managed: namespace; they cannot sign in by password (sessions issued earlier stay valid until they expire) and block the managed bridge for those ids", count)
+	logging.Warnf("warning: %d self-hosted account(s) hold a login in the reserved managed: namespace; they cannot sign in by password (sessions issued earlier stay valid until they expire) and block the managed bridge for those ids", count)
 }
 
 // endManagedSessions runs on every start, since the server cannot tell a
@@ -186,7 +202,7 @@ func runServe(cfg config.Config) error {
 	}
 	defer func() {
 		if closeErr := store.Close(); closeErr != nil {
-			log.Printf("close database: %v", closeErr)
+			logging.Errorf("close database: %v", closeErr)
 		}
 	}()
 
@@ -288,7 +304,7 @@ func runServe(cfg config.Config) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := server.Shutdown(ctx); err != nil {
-			log.Printf("shutdown: in-flight requests not drained: %v", err)
+			logging.Warnf("shutdown: in-flight requests not drained: %v", err)
 		}
 		background.Wait()
 		close(drained)
@@ -416,13 +432,13 @@ func runLapsedAccountSweepLoop(
 				}
 			}
 			if result.Capped {
-				log.Printf(
+				logging.Warnf(
 					"lapsed-account sweep stopped at the per-run delete cap (%d deleted); the rest waits for the next run",
 					result.Deleted,
 				)
 			}
 			if err != nil {
-				log.Printf("lapsed-account sweep: %v", err)
+				logSweepError(ctx, "lapsed-account sweep", err)
 			}
 			next.Reset(interval)
 		}
@@ -514,7 +530,7 @@ func runInactiveAccountSweepLoop(ctx context.Context, sweeper inactiveAccountSwe
 				slog.Warn("inactive-account sweep could not erase an account; skipped until the next run", "account_id", accountID)
 			}
 			if err != nil {
-				log.Printf("inactive-account sweep: %v", err)
+				logSweepError(ctx, "inactive-account sweep", err)
 			}
 			next.Reset(interval)
 		}
@@ -577,7 +593,7 @@ func runExpiredRowsSweepLoop(
 				)
 			}
 			if err != nil {
-				log.Printf("expired-rows sweep: %v", err)
+				logSweepError(ctx, "expired-rows sweep", err)
 			}
 			next.Reset(interval)
 		}

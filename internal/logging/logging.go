@@ -25,6 +25,18 @@ func NewJSONLogger(w io.Writer) *slog.Logger {
 	}))
 }
 
+// Errorf logs a failure at ERROR through the process logger. The standard log
+// package's calls are written at INFO, where an alert by level misses them; use
+// them for notices only.
+func Errorf(format string, args ...any) {
+	slog.Error(fmt.Sprintf(format, args...))
+}
+
+// Warnf logs at WARN what works but needs the operator's attention.
+func Warnf(format string, args ...any) {
+	slog.Warn(fmt.Sprintf(format, args...))
+}
+
 // ErrorClass names an error by the dynamic type of the innermost error in its
 // chain, never by its text: a store or driver error can carry SQL or row data
 // in its message, a type name cannot.

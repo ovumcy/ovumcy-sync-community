@@ -5,11 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
 	"math"
 	"strings"
 	"time"
 
+	"github.com/ovumcy/ovumcy-sync-community/internal/logging"
 	"github.com/ovumcy/ovumcy-sync-community/internal/models"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
@@ -635,9 +635,9 @@ func (s *Store) CheckpointAfterErase(ctx context.Context) {
 	var busy, walPages, checkpointedPages int
 	err := s.db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE);`).Scan(&busy, &walPages, &checkpointedPages)
 	if err != nil {
-		log.Printf("wal checkpoint after erase failed: %T", err)
+		logging.Errorf("wal checkpoint after erase failed: %T", err)
 	} else if busy != 0 {
-		log.Printf("wal checkpoint after erase blocked by a concurrent connection")
+		logging.Warnf("wal checkpoint after erase blocked by a concurrent connection")
 	}
 }
 

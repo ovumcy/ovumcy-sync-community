@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +27,28 @@ func TestNewJSONLoggerWritesOneUTCEntryPerLine(t *testing.T) {
 	parsed, err := time.Parse(time.RFC3339Nano, stamp)
 	if err != nil || !strings.HasSuffix(stamp, "Z") || parsed.Location() != time.UTC {
 		t.Fatalf("expected a UTC timestamp with an explicit zone, got %q", stamp)
+	}
+}
+
+func TestErrorfAndWarnfSetTheLevelAndKeepTheText(t *testing.T) {
+	// SetDefault points the log package at the new logger too.
+	previous, previousWriter, previousFlags := slog.Default(), log.Writer(), log.Flags()
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		log.SetOutput(previousWriter)
+		log.SetFlags(previousFlags)
+	})
+	for level, write := range map[string]func(string, ...any){"ERROR": Errorf, "WARN": Warnf} {
+		var sink bytes.Buffer
+		slog.SetDefault(NewJSONLogger(&sink))
+		write("close database: %v", errors.New("disk I/O error"))
+		var entry map[string]any
+		if err := json.Unmarshal(sink.Bytes(), &entry); err != nil {
+			t.Fatalf("not JSON: %v", err)
+		}
+		if entry["level"] != level || entry["msg"] != "close database: disk I/O error" {
+			t.Fatalf("entry = %v, want level %s and the formatted text", entry, level)
+		}
 	}
 }
 

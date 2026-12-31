@@ -1,12 +1,19 @@
 package db
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log"
+	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/ovumcy/ovumcy-sync-community/internal/logging"
 )
 
 func TestCheckReadyReusesItsAnswerWithinTheTTL(t *testing.T) {
@@ -159,6 +166,7 @@ func TestCheckReadyWaiterKeepsItsOwnDeadline(t *testing.T) {
 }
 
 func TestCheckReadyTurnsAPanickingCheckIntoNotReady(t *testing.T) {
+	logged := captureJSONLog(t)
 	store, _ := newFileBackedTestStore(t)
 	store.ready.mu.Lock()
 	store.ready.check = func(context.Context) error { panic("driver bug") }
@@ -167,4 +175,100 @@ func TestCheckReadyTurnsAPanickingCheckIntoNotReady(t *testing.T) {
 	if err := store.CheckReady(context.Background()); err == nil {
 		t.Fatal("expected a panicking check to answer not ready")
 	}
+	entries := logged()
+	if len(entries) != 1 || entries[0]["reason"] != "readiness check panicked: string" {
+		t.Fatalf("log = %v, want one entry with the panic's type and not its value", entries)
+	}
+}
+
+// captureJSONLog installs the process logger over a buffer; the returned
+// function reads the entries written so far. A check logs before its caller
+// gets the answer, so a read after CheckReady does not race.
+func captureJSONLog(t *testing.T) func() []map[string]any {
+	t.Helper()
+	var sink bytes.Buffer
+	// SetDefault points the log package at the new logger too.
+	previous, previousWriter, previousFlags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(logging.NewJSONLogger(&sink))
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		log.SetOutput(previousWriter)
+		log.SetFlags(previousFlags)
+	})
+	return func() []map[string]any {
+		t.Helper()
+		var entries []map[string]any
+		decoder := json.NewDecoder(bytes.NewReader(sink.Bytes()))
+		for decoder.More() {
+			var entry map[string]any
+			if err := decoder.Decode(&entry); err != nil {
+				t.Fatalf("log entry is not JSON: %v", err)
+			}
+			entries = append(entries, entry)
+		}
+		return entries
+	}
+}
+
+func TestCheckReadyLogsWhyItIsNotReady(t *testing.T) {
+	logged := captureJSONLog(t)
+	store, dbPath := newFileBackedTestStore(t)
+	if err := store.CheckReady(context.Background()); err != nil {
+		t.Fatalf("a migrated database is ready, got %v", err)
+	}
+	if entries := logged(); len(entries) != 0 {
+		t.Fatalf("a ready answer logged %v", entries)
+	}
+
+	recordAppliedMigration(t, dbPath, futureMigrationVersion)
+	store.forgetReadiness()
+	if err := store.CheckReady(context.Background()); err == nil {
+		t.Fatal("a database ahead of the build is not ready")
+	}
+	entries := logged()
+	if len(entries) != 1 {
+		t.Fatalf("log = %v, want one entry", entries)
+	}
+	reason, _ := entries[0]["reason"].(string)
+	if entries[0]["level"] != "ERROR" || entries[0]["msg"] != "not ready" || !strings.Contains(reason, futureMigrationVersion) {
+		t.Fatalf("entry = %v, want an ERROR that names the unknown migration", entries[0])
+	}
+}
+
+func TestCheckReadyLogsAReasonOnceUntilItChangesOrTimePasses(t *testing.T) {
+	logged := captureJSONLog(t)
+	store, _ := newFileBackedTestStore(t)
+	var answer error
+	store.ready.mu.Lock()
+	store.ready.ttl = time.Nanosecond
+	store.ready.check = func(context.Context) error { return answer }
+	store.ready.mu.Unlock()
+
+	check := func(err error, wantEntries int, wantMessage string) {
+		t.Helper()
+		answer = err
+		store.forgetReadiness()
+		_ = store.CheckReady(context.Background())
+		entries := logged()
+		if len(entries) != wantEntries {
+			t.Fatalf("log = %v, want %d entries", entries, wantEntries)
+		}
+		if last := entries[len(entries)-1]; last["msg"] != wantMessage {
+			t.Fatalf("last entry = %v, want %q", last, wantMessage)
+		}
+	}
+
+	locked, full := errors.New("database is locked"), errors.New("disk is full")
+	check(locked, 1, "not ready")
+	check(locked, 1, "not ready")
+	check(full, 2, "not ready")
+
+	store.ready.mu.Lock()
+	store.ready.loggedAt = time.Now().Add(-readinessLogInterval)
+	store.ready.mu.Unlock()
+	check(full, 3, "not ready")
+
+	check(nil, 4, "ready again")
+	check(nil, 4, "ready again")
+	check(full, 5, "not ready")
 }
