@@ -94,7 +94,11 @@ Note which image tag was running when the backup was taken. A backup and the bui
 
 ## Simple Restore Flow
 
-1. Stop the running service.
+1. Put the right build in place. It must be the one that made the backup, or a newer one. If you run a
+   published image, set `SYNC_IMAGE` in `.env` to it and run `docker compose pull`; if you build from
+   the source, check out its tag and run `docker compose build` (see
+   [upgrading.md](upgrading.md#which-image-your-server-runs)). Without this the commands below use the
+   build that ran last. Then stop the service: `docker compose stop ovumcy-sync-community`.
 2. Restore the SQLite file into `./data/ovumcy-sync-community.sqlite` or your chosen `/data` location. Restore a volume snapshot's `-wal` and `-shm` sidecars together with it; for a single-file backup (service stopped or `VACUUM INTO`), delete any stale `ovumcy-sync-community.sqlite-wal` and `-shm` left in that directory: a leftover sidecar from the replaced database would be replayed against the restored file. The compose `init-data-perms` step hands the restored files back to uid 65532 on the next `docker compose run` or `up`.
 3. Run the explicit migration step for the restored database:
 
@@ -128,10 +132,11 @@ docker compose run --rm ovumcy-sync-community migrate
 6. Start the service again:
 
 ```bash
-docker compose up --build
+docker compose up -d
 ```
 
 7. Verify:
+   - `docker compose ps` shows the image you put in place in step 1
    - `GET /readyz` returns `200`
    - account login still works
    - `GET /sync/blob` and `GET /sync/recovery-key` still work for a known test account

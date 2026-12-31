@@ -13,4 +13,5 @@
 /docker-compose.yml @terraincognita07
 /docker-compose.browser.yml @terraincognita07
 /docker-compose.caddy.yml @terraincognita07
+/docker-compose.release.yml @terraincognita07
 /docs/ @terraincognita07

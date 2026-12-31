@@ -81,7 +81,7 @@ docker compose run --rm ovumcy-sync-community migrate
 docker compose up --build
 ```
 
-The baseline publishes on `127.0.0.1:8080` (loopback only) and persists SQLite under `./data`. Every [configuration](#configuration) variable except the dev-only `ALLOW_DEV_PLACEHOLDER_SECRETS` is passed through from your shell or a `.env` file next to `docker-compose.yml`; leave one unset to keep the server default. For remote or LAN access, put a reverse proxy in front of the loopback port — see [Self-hosting in production](#self-hosting-in-production).
+The baseline publishes on `127.0.0.1:8080` (loopback only) and persists SQLite under `./data`. Every [configuration](#configuration) variable except the dev-only `ALLOW_DEV_PLACEHOLDER_SECRETS` is passed through from your shell or a `.env` file next to `docker-compose.yml`; leave one unset to keep the server default. This builds the image from your checkout; to run a published, signed image instead, add `docker-compose.release.yml` and name the image in `SYNC_IMAGE` — see [Upgrading](docs/upgrading.md#which-image-your-server-runs). For remote or LAN access, put a reverse proxy in front of the loopback port — see [Self-hosting in production](#self-hosting-in-production).
 
 **Docker (without Compose):**
 
