@@ -73,7 +73,8 @@ SYNC_IMAGE=ghcr.io/ovumcy/ovumcy-sync-community@sha256:<digest>
    Integrity" in [self-hosting.md](self-hosting.md) (cosign v3 or newer; `gh attestation verify`
    for provenance and SBOMs). Do not copy the commands here; that section is the reference.
 6. **Note the image that runs now**, the present value of `SYNC_IMAGE`: a rollback names it again. If
-   you build from the source, note the tag or commit you built.
+   your own build runs now, note the tag or commit it was built from, also when this upgrade moves
+   you to the published image.
 
 ## Procedure
 
@@ -140,17 +141,19 @@ last release to the new build and back.
 
 ### If you build from the source
 
-There is no image to pull. In place of step 1, check out the release and build it; the old server
-goes on running meanwhile:
+There is no image to pull. In place of step 1, note the `IMAGE ID` of the running build, check out
+the release and build it; the old server goes on running meanwhile:
 
 ```bash
+docker compose images
 git fetch --tags
 git checkout vX.Y.Z
 docker compose build
 ```
 
 Then go on with step 2. Without `docker compose build`, `migrate` and `up -d` use the build made
-before. `docker compose ps` cannot tell two builds apart, so check the commit with `git describe`.
+before. Two builds have the same name, so in step 6 run `docker compose images` again: the
+`IMAGE ID` must be another one.
 
 ## Rollback procedure
 
@@ -159,8 +162,9 @@ everything written since is lost.
 
 1. Set `SYNC_IMAGE` in `.env` to the image that ran before the upgrade, then pull it and stop the
    server. Keep the compose files of the newer version; an older image ignores settings it does not
-   know. If you build from the source, check out the old tag and run `docker compose build` in place
-   of `docker compose pull`:
+   know. If your own build ran before the upgrade, take `docker-compose.release.yml` out of
+   `COMPOSE_FILE` (or drop its `-f`) if you had added it, check out the old tag and run
+   `docker compose build` in place of `docker compose pull`:
 
    <!-- steps: rollback -->
    ```bash
