@@ -510,6 +510,9 @@ func runInactiveAccountSweepLoop(ctx context.Context, sweeper inactiveAccountSwe
 					log.Printf("inactive-account sweep deleted account_id=%s", accountID)
 				}
 			}
+			for _, accountID := range result.SkippedAccountIDs {
+				slog.Warn("inactive-account sweep could not erase an account; skipped until the next run", "account_id", accountID)
+			}
 			if err != nil {
 				log.Printf("inactive-account sweep: %v", err)
 			}

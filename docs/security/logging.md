@@ -95,6 +95,7 @@ or route event with `error_class` `panic:<type>`.
 | Database close failure | The close error | `main.go` |
 | Fatal startup error | The configuration or startup error | `main.go` |
 | Lapsed-account sweep | Counts examined and deleted; one `account_id=<id>` line per deleted account; the sweep error, if any; a notice when the in-process sweep is disabled | `main.go` |
+| Inactive-account sweep | Counts examined and deleted; one `account_id=<id>` line per deleted account; one WARN entry with `account_id` per account it could not erase and skipped until the next run; the sweep error, if any; a notice when it restarted every account's count or is off | `main.go` |
 | Expired-rows sweep | Counts of deleted sessions, password reset tokens, TOTP challenges, managed revoke tombstones and used sign-in tickets; the sweep error, if any; a notice when disabled | `main.go` |
 | Shutdown | A notice when in-flight requests were not drained in time, with the error | `main.go` |
 | WAL checkpoint after account erase | The error's type, or a notice that a concurrent connection blocked the checkpoint | `Store.CheckpointAfterErase`, `internal/db/repositories.go` |

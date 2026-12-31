@@ -10,7 +10,8 @@ import (
 )
 
 // InactiveAccountSweepResult reports one InactiveAccountSweepService run.
-// DeletedAccountIDs carries account ids only, never any other field.
+// DeletedAccountIDs and SkippedAccountIDs carry account ids only, never any
+// other field; SkippedAccountIDs names the accounts whose erase failed.
 // DormancyCredited is true when the run found a gap since the previous sweep
 // (none ever, or more than db.InactiveSweepMaxGap) and restarted every
 // self-hosted account's count instead of erasing anything.
@@ -18,8 +19,15 @@ type InactiveAccountSweepResult struct {
 	Examined          int
 	Deleted           int
 	DeletedAccountIDs []string
+	SkippedAccountIDs []string
 	DormancyCredited  bool
 }
+
+const maxConsecutiveInactiveDeleteFailures = maxConsecutiveLapsedDeleteFailures
+
+// ErrInactiveSweepAborted is joined into the error Run returns when it stopped
+// after maxConsecutiveInactiveDeleteFailures consecutive delete failures.
+var ErrInactiveSweepAborted = errors.New("inactive account sweep aborted after repeated delete failures")
 
 type inactiveSweepStore interface {
 	CreditInactiveSweepGap(ctx context.Context, now time.Time) (bool, error)
@@ -49,9 +57,14 @@ func NewInactiveAccountSweepService(store *db.Store, retention time.Duration) *I
 
 // Run drains every inactive self-hosted account in pages of limit (a
 // non-positive limit uses the store's default), against one cutoff fixed at
-// the start so the run ends. A delete error other than "no longer eligible"
-// stops the run; the next run retries. The WAL is checkpointed once per page
-// that erased anything.
+// the start so the run ends. The WAL is checkpointed once per page that erased
+// anything.
+//
+// An account whose delete fails is skipped, listed in SkippedAccountIDs and
+// joined into the returned error; it stays eligible, so the next run retries
+// it. The brake is the lapsed-account sweep's: maxConsecutiveInactiveDeleteFailures
+// failures in a row that are not row-specific (db.IsRowSpecificFailure) point at
+// the store, not at the accounts, and end the run with ErrInactiveSweepAborted.
 //
 // The retention clock counts only while the sweep is running: the run first
 // asks the store to credit a gap (no previous run, or one more than
@@ -78,39 +91,62 @@ func (s *InactiveAccountSweepService) Run(ctx context.Context, limit int) (Inact
 	}
 	cutoff := now.Add(-s.retention)
 
+	erased := false
+	checkpoint := func() {
+		if erased {
+			s.store.CheckpointAfterErase(context.WithoutCancel(ctx))
+			erased = false
+		}
+	}
+	defer checkpoint()
+
+	var deleteErrs []error
+	consecutiveFailures := 0
 	after := ""
 	for {
 		if err := ctx.Err(); err != nil {
-			return result, err
+			return result, errors.Join(append(deleteErrs, err)...)
 		}
 		page, err := s.store.ListInactiveSelfHostedAccountIDs(ctx, cutoff, after, limit)
 		if err != nil {
-			return result, fmt.Errorf("list inactive account candidates: %w", err)
+			return result, errors.Join(append(deleteErrs, fmt.Errorf("list inactive account candidates: %w", err))...)
 		}
 
-		erased := false
 		for _, accountID := range page {
+			if err := ctx.Err(); err != nil {
+				return result, errors.Join(append(deleteErrs, err)...)
+			}
 			result.Examined++
 			err := s.store.DeleteInactiveSelfHostedAccount(ctx, accountID, cutoff)
 			if errors.Is(err, db.ErrNotFound) {
+				consecutiveFailures = 0
 				continue
 			}
 			if err != nil {
-				if erased {
-					s.store.CheckpointAfterErase(context.WithoutCancel(ctx))
+				deleteErrs = append(deleteErrs, fmt.Errorf("delete inactive account: %w", err))
+				if ctx.Err() != nil {
+					// Cut short by the shutdown: nothing is wrong with the account.
+					return result, errors.Join(deleteErrs...)
 				}
-				return result, fmt.Errorf("delete inactive account: %w", err)
+				result.SkippedAccountIDs = append(result.SkippedAccountIDs, accountID)
+				if db.IsRowSpecificFailure(err) {
+					continue
+				}
+				consecutiveFailures++
+				if consecutiveFailures >= maxConsecutiveInactiveDeleteFailures {
+					return result, errors.Join(append(deleteErrs, ErrInactiveSweepAborted)...)
+				}
+				continue
 			}
+			consecutiveFailures = 0
 			erased = true
 			result.Deleted++
 			result.DeletedAccountIDs = append(result.DeletedAccountIDs, accountID)
 		}
-		if erased {
-			s.store.CheckpointAfterErase(context.WithoutCancel(ctx))
-		}
+		checkpoint()
 
 		if len(page) < limit {
-			return result, nil
+			return result, errors.Join(deleteErrs...)
 		}
 		after = page[len(page)-1]
 	}

@@ -91,18 +91,102 @@ func TestInactiveSweepIsANoOpWithoutRetention(t *testing.T) {
 	}
 }
 
-func TestInactiveSweepStopsOnADeleteErrorAfterCheckpointing(t *testing.T) {
-	boom := errors.New("disk full")
-	store := &fakeInactiveStore{ids: []string{"a", "b", "c"}, deleteErrs: map[string]error{"b": boom}}
-	result, err := newFakeInactiveSweep(store, 90*24*time.Hour, time.Now()).Run(context.Background(), 0)
-	if !errors.Is(err, boom) {
-		t.Fatalf("run error = %v, want the delete error", err)
+func TestInactiveSweepSkipsAnAccountItCannotErase(t *testing.T) {
+	boom := errors.New("damaged page")
+	store := &fakeInactiveStore{ids: []string{"a", "b", "c", "d"}, deleteErrs: map[string]error{"b": boom}}
+	result, err := newFakeInactiveSweep(store, 90*24*time.Hour, time.Now()).Run(context.Background(), 2)
+	if !errors.Is(err, boom) || errors.Is(err, ErrInactiveSweepAborted) {
+		t.Fatalf("run error = %v, want the delete error and no abort", err)
 	}
-	if !slices.Equal(store.deleted, []string{"a"}) || result.Deleted != 1 {
-		t.Fatalf("deleted %v (result %+v), want only a before the failure", store.deleted, result)
+	if !slices.Equal(store.deleted, []string{"a", "c", "d"}) || result.Deleted != 3 || result.Examined != 4 {
+		t.Fatalf("deleted %v (result %+v), want every account but b", store.deleted, result)
+	}
+	if !slices.Equal(result.SkippedAccountIDs, []string{"b"}) {
+		t.Fatalf("skipped = %v, want b", result.SkippedAccountIDs)
+	}
+	if store.checkpoints != 2 {
+		t.Fatalf("checkpoints = %d, want one per page that erased (2)", store.checkpoints)
+	}
+}
+
+func TestInactiveSweepAbortsWhenTheStoreKeepsFailing(t *testing.T) {
+	full := errors.New("disk full")
+	rowFault := errors.New("constraint failed")
+	store := &fakeInactiveStore{
+		ids: []string{"a", "b", "c", "d", "e", "f", "g", "h"},
+		deleteErrs: map[string]error{
+			"b": full, "c": full, "d": rowFault, "e": full, "f": full, "g": full,
+		},
+	}
+	result, err := newFakeInactiveSweep(store, 90*24*time.Hour, time.Now()).Run(context.Background(), 0)
+	if !errors.Is(err, ErrInactiveSweepAborted) || !errors.Is(err, full) {
+		t.Fatalf("run error = %v, want an abort that names the store fault", err)
+	}
+	if !slices.Equal(store.deleted, []string{"a"}) || result.Examined != 7 {
+		t.Fatalf("deleted %v (result %+v), want the run to end at g", store.deleted, result)
 	}
 	if store.checkpoints != 1 {
-		t.Fatalf("checkpoints = %d, want 1 for the erase before the failure", store.checkpoints)
+		t.Fatalf("checkpoints = %d, want 1 for the erase before the failures", store.checkpoints)
+	}
+}
+
+func TestInactiveSweepFailureStreakResetsAndRowFaultsNeverAbort(t *testing.T) {
+	full := errors.New("disk full")
+	rowFault := errors.New("constraint failed")
+	store := &fakeInactiveStore{
+		ids: []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q"},
+		deleteErrs: map[string]error{
+			"a": rowFault, "b": rowFault, "c": rowFault, "d": rowFault, "e": rowFault, "f": rowFault,
+			"g": full, "h": full, "i": full, "j": full, // k is erased
+			"l": full, "m": full, "n": db.ErrNotFound,
+			"o": full, "p": full,
+		},
+	}
+	result, err := newFakeInactiveSweep(store, 90*24*time.Hour, time.Now()).Run(context.Background(), 0)
+	if errors.Is(err, ErrInactiveSweepAborted) || !errors.Is(err, full) || !errors.Is(err, rowFault) {
+		t.Fatalf("run error = %v, want both faults and no abort", err)
+	}
+	if !slices.Equal(store.deleted, []string{"k", "q"}) || len(result.SkippedAccountIDs) != 14 {
+		t.Fatalf("deleted %v (result %+v), want k and q", store.deleted, result)
+	}
+}
+
+// cancelingInactiveStore cancels the run from inside a delete: with an error
+// (the delete was cut short) or after it succeeded.
+type cancelingInactiveStore struct {
+	fakeInactiveStore
+	cancel context.CancelFunc
+}
+
+func (c *cancelingInactiveStore) DeleteInactiveSelfHostedAccount(ctx context.Context, accountID string, cutoff time.Time) error {
+	c.cancel()
+	return c.fakeInactiveStore.DeleteInactiveSelfHostedAccount(ctx, accountID, cutoff)
+}
+
+func TestInactiveSweepStopsWhenCanceledDuringADelete(t *testing.T) {
+	for name, tc := range map[string]struct {
+		deleteErrs map[string]error
+		deleted    int
+	}{
+		"the delete is cut short": {deleteErrs: map[string]error{"a": context.Canceled}},
+		"the delete had finished": {deleted: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			store := &cancelingInactiveStore{
+				fakeInactiveStore: fakeInactiveStore{ids: []string{"a", "b"}, deleteErrs: tc.deleteErrs},
+				cancel:            cancel,
+			}
+			service := &InactiveAccountSweepService{store: store, now: time.Now, retention: 90 * 24 * time.Hour}
+			result, err := service.Run(ctx, 0)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("run error = %v, want context.Canceled", err)
+			}
+			if result.Examined != 1 || result.Deleted != tc.deleted || len(result.SkippedAccountIDs) != 0 {
+				t.Fatalf("result = %+v, want one account examined, %d deleted, none named as skipped", result, tc.deleted)
+			}
+		})
 	}
 }
 
