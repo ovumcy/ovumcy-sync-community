@@ -3,11 +3,11 @@ package services
 import (
 	"context"
 	"errors"
-	"log"
 	"strings"
 	"time"
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/db"
+	"github.com/ovumcy/ovumcy-sync-community/internal/logging"
 	"github.com/ovumcy/ovumcy-sync-community/internal/models"
 	"github.com/ovumcy/ovumcy-sync-community/internal/opaque"
 	"github.com/ovumcy/ovumcy-sync-community/internal/security"
@@ -536,7 +536,7 @@ func (s *AuthService) Authenticate(ctx context.Context, sessionToken string) (mo
 			return models.Account{}, ErrUnauthorized
 		}
 		// codecov:ignore:end
-		log.Printf("session touch failed: %T", innermostError(err))
+		logging.Errorf("session touch failed: %T", innermostError(err))
 	}
 
 	account, err := s.store.FindAccountByID(ctx, session.AccountID)

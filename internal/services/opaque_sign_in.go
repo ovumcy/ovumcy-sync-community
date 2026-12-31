@@ -3,11 +3,11 @@ package services
 import (
 	"context"
 	"errors"
-	"log"
 	"strings"
 	"time"
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/db"
+	"github.com/ovumcy/ovumcy-sync-community/internal/logging"
 	"github.com/ovumcy/ovumcy-sync-community/internal/models"
 	"github.com/ovumcy/ovumcy-sync-community/internal/opaque"
 	"github.com/ovumcy/ovumcy-sync-community/internal/security"
@@ -160,7 +160,7 @@ func (s *AuthService) OpenProof(ctx context.Context, purpose opaque.Purpose, tex
 	return s.opaque.OpenProof(purpose, text, func(ticketID []byte, expires time.Time) error {
 		err := s.store.UseOpaqueTicket(ctx, ticketID, expires)
 		if err != nil && !errors.Is(err, db.ErrTicketUsed) {
-			log.Printf("a password proof was refused because its ticket could not be marked as used: %T", innermostError(err))
+			logging.Errorf("a password proof was refused because its ticket could not be marked as used: %T", innermostError(err))
 			return ErrProofExpired
 		}
 		return err

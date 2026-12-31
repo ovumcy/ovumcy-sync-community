@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -44,6 +45,10 @@ type Store struct {
 		check func(context.Context) error
 		// ttl replaces readinessCacheTTL in tests when non-zero.
 		ttl time.Duration
+		// loggedReason is the not-ready reason logged last, at loggedAt; empty
+		// while ready.
+		loggedReason string
+		loggedAt     time.Time
 	}
 }
 
@@ -92,6 +97,11 @@ const readinessCacheTTL = time.Second
 // the caller that started it: a caller giving up must not void the answer
 // the others wait for. A check that runs out of time is a not-ready answer.
 const readinessCheckTimeout = 5 * time.Second
+
+// readinessLogInterval is how often one unchanged not-ready reason is logged
+// again: /readyz is public and unlimited, so a line per answer would let anyone
+// fill the log.
+const readinessLogInterval = 5 * time.Minute
 
 func Open(path string) (*Store, error) {
 	if err := refuseForcedPragmaOverride(path); err != nil {
@@ -381,22 +391,50 @@ func (s *Store) runReadinessCheck(ctx context.Context, check func(context.Contex
 	err := func() (err error) {
 		defer func() {
 			if recovered := recover(); recovered != nil {
-				err = fmt.Errorf("readiness check panicked: %v", recovered)
+				// The type only: the reason is logged, and a panic value can
+				// carry anything.
+				err = fmt.Errorf("readiness check panicked: %T", recovered)
 			}
 		}()
 		return check(ctx)
 	}()
 
+	report := func() {}
 	s.ready.mu.Lock()
 	if s.ready.epoch == epoch {
 		s.ready.checkedAt = time.Now()
 		s.ready.err = err
+		report = s.readinessReport(err)
 	}
 	if s.ready.inflight == done {
 		s.ready.inflight = nil
 	}
 	s.ready.mu.Unlock()
+	report()
 	close(done)
+}
+
+// readinessReport decides what one answer adds to the log and returns the call
+// that writes it, to be made without the lock. The caller holds s.ready.mu.
+//
+// It sits here and not in the /readyz handler because a caller may give up
+// before the check has its answer. No request value reaches the check, so its
+// error text (the schema gate's or the driver's) carries none.
+func (s *Store) readinessReport(err error) func() {
+	if err == nil {
+		if s.ready.loggedReason == "" {
+			return func() {}
+		}
+		s.ready.loggedReason = ""
+		return func() { slog.Info("ready again") }
+	}
+	reason := err.Error()
+	now := time.Now()
+	if reason == s.ready.loggedReason && now.Sub(s.ready.loggedAt) < readinessLogInterval {
+		return func() {}
+	}
+	s.ready.loggedReason, s.ready.loggedAt = reason, now
+	return func() { slog.Error("not ready", "reason", reason) }
 }
 
 func (s *Store) forgetReadiness() {

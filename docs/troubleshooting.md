@@ -52,7 +52,8 @@ default port `8080`) with a 5 s timeout.
 the file is unreadable or unwritable, the schema is ahead of this binary, or migrations are
 pending.
 
-**Fix.** Read the logs. Then, as applicable: fix `/data` permissions (next section), run
+**Fix.** Read the logs: the entry `not ready` has the cause in `reason`, and is repeated every 5
+minutes while it lasts. Then, as applicable: fix `/data` permissions (next section), run
 `migrate` for pending migrations, or deploy the build that applied the schema (see
 "schema is ahead" below). If you changed `BIND_ADDR` to another address or port, the check follows it.
 

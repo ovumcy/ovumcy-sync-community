@@ -1,12 +1,19 @@
 # Logging
 
 The server logs to stderr as JSON, one object per line, through `log/slog`; the process default
-logger is set at startup, so the standard library `log` calls in `cmd/ovumcy-sync-community/main.go`,
-`internal/db/repositories.go` and `internal/services/auth_service.go` are written in the same shape
-(the text is the `msg` field). Each entry's `time` is RFC 3339 in UTC with an explicit zone (`Z`), and a
+logger is set at startup, so the standard library `log` calls are written in the same shape (the text
+is the `msg` field). Each entry's `time` is RFC 3339 in UTC with an explicit zone (`Z`), and a
 JSON encoder escapes line breaks, so no value can split an entry. There are no request or access
 logs; the security events below are the only per-request entries. Related:
 [threat-model.md](threat-model.md), [data-handling.md](data-handling.md).
+
+## Levels
+
+| Level | Meaning |
+| --- | --- |
+| `ERROR` | Something failed: a start or command that ended with an error, `not ready`, a sweep that failed, a database close or checkpoint that failed, a changed certificate that cannot be loaded, a 500, a panic. Alert on it |
+| `WARN` | It works, but look at it: a weak or missing key, an exposed secret file, an account a sweep skipped, a sweep stopped at its cap, requests not drained at shutdown, a blocked checkpoint; also refused requests and what `net/http` reports about a connection (a failed TLS handshake), which any client can cause |
+| `INFO` | Notices and successes |
 
 ## Security events
 
@@ -94,6 +101,7 @@ or route event with `error_class` `panic:<type>`.
 | Missing sign-in keys | A `WARNING` on every start with the number of accounts and held password resets whose key set the database no longer holds; never an account or a key set | `sign_in_keys.go` |
 | Database close failure | The close error | `main.go` |
 | Fatal startup error | The configuration or startup error | `main.go` |
+| Not ready | `not ready` with the `reason` why `/readyz` answers 503: the text of the schema check or of the database driver, or the type of a panic. Written when the reason appears or changes, then every 5 minutes at most while it is probed; `ready again` after it | `Store.CheckReady`, `internal/db/sqlite.go` |
 | Lapsed-account sweep | Counts examined and deleted; one `account_id=<id>` line per deleted account; the sweep error, if any; a notice when the in-process sweep is disabled | `main.go` |
 | Inactive-account sweep | Counts examined and deleted; one `account_id=<id>` line per deleted account; one WARN entry with `account_id` per account it could not erase and skipped until the next run; the sweep error, if any; a notice when it restarted every account's count or is off | `main.go` |
 | Expired-rows sweep | Counts of deleted sessions, password reset tokens, TOTP challenges, managed revoke tombstones and used sign-in tickets; the sweep error, if any; a notice when disabled | `main.go` |
@@ -152,7 +160,8 @@ are never included.
 - rate-limit keys (they embed addresses and logins): a 429 logs the limiter's class only;
 - error text on a 500: only the error's Go type.
 
-Errors from services are logged only in the sweep paths; they wrap store and driver errors, which
+Error text is logged only for sweeps, the readiness check, the database close and a failed start or
+command. No request reaches these paths; the errors wrap store and driver errors, which
 carry SQL or driver text but not request fields. Treat that as a property to re-check when adding a
 log call, not as a guarantee about third-party error text.
 

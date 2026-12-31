@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log"
 	"net/netip"
 	"net/url"
 	"os"
@@ -17,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ovumcy/ovumcy-sync-community/internal/logging"
 )
 
 // MinManagedBridgeTokenBytes is the shortest MANAGED_BRIDGE_TOKEN accepted;
@@ -292,7 +293,7 @@ func (r *certReloader) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 				// Once per changed file set, so a broken renewal is seen
 				// before the served certificate expires.
 				r.failedStamp = stamp
-				log.Printf("tls: the changed TLS_CERT_FILE / TLS_KEY_FILE pair cannot be loaded; still serving the previous certificate")
+				logging.Errorf("tls: the changed TLS_CERT_FILE / TLS_KEY_FILE pair cannot be loaded; still serving the previous certificate")
 			}
 		}
 	}
