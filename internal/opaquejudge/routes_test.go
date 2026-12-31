@@ -49,6 +49,8 @@ type routes struct {
 	logged  *bytes.Buffer
 	// addresses counts the client addresses given out by from.
 	addresses int
+	fieldKey  []byte
+	options   routeOptions
 }
 
 type routeOptions struct {
@@ -81,29 +83,35 @@ func newRoutes(t *testing.T, options routeOptions) *routes {
 		_, err = services.ReplaceSignInKeys(ctx, store, fieldKey, nil, true, false)
 		must(t, err)
 	}
-	keys, err := services.OpenSignInKeys(ctx, store, fieldKey, nil)
-	must(t, err)
-	server, err := services.NewSignInServer(keys)
-	must(t, err)
+	r := &routes{t: t, store: store, raw: raw, logged: &bytes.Buffer{}, fieldKey: fieldKey, options: options}
+	r.serve()
+	return r
+}
 
-	auth := services.NewAuthService(store, 24*time.Hour)
-	auth.AttachOpaque(server)
-	syncService := services.NewSyncService(store, services.SyncOptions{MaxDevices: 5, MaxBlobBytes: 1 << 20})
-	var totp *services.TOTPService
-	if !options.withoutTOTP {
-		totp = services.NewTOTPService(store, auth, fieldKey, "test")
-		auth.AttachTOTPChallengeIssuer(totp)
-		syncService.AttachTOTPCodeVerifier(totp)
+// serve starts the server on the database as it is; a second call is a restart.
+func (r *routes) serve() {
+	r.t.Helper()
+	keys, err := services.OpenSignInKeys(context.Background(), r.store, r.fieldKey, nil)
+	must(r.t, err)
+	r.server, err = services.NewSignInServer(keys)
+	must(r.t, err)
+
+	r.auth = services.NewAuthService(r.store, 24*time.Hour)
+	r.auth.AttachOpaque(r.server)
+	r.sync = services.NewSyncService(r.store, services.SyncOptions{MaxDevices: 5, MaxBlobBytes: 1 << 20})
+	r.totp = nil
+	if !r.options.withoutTOTP {
+		r.totp = services.NewTOTPService(r.store, r.auth, r.fieldKey, "test")
+		r.auth.AttachTOTPChallengeIssuer(r.totp)
+		r.sync.AttachTOTPCodeVerifier(r.totp)
 	}
-	logged := &bytes.Buffer{}
-	handler := api.NewServer(auth, syncService,
-		services.NewManagedBridgeService(store, auth), totp, api.ServerOptions{
-			AuthRateLimitCount: max(options.limit, 1), AuthRateLimitWindow: time.Hour, MaxBlobBytes: 1 << 20,
+	r.handler = api.NewServer(r.auth, r.sync,
+		services.NewManagedBridgeService(r.store, r.auth), r.totp, api.ServerOptions{
+			AuthRateLimitCount: max(r.options.limit, 1), AuthRateLimitWindow: time.Hour, MaxBlobBytes: 1 << 20,
 			SyncRateLimitCount: 100, SyncRateLimitWindow: time.Hour,
-			RegistrationDisabled: options.registrationOff, AllowedOrigins: []string{options.allowedOrigin}, AllowedHosts: options.allowedHosts,
-			Logger: slog.New(slog.NewTextHandler(logged, nil)),
+			RegistrationDisabled: r.options.registrationOff, AllowedOrigins: []string{r.options.allowedOrigin}, AllowedHosts: r.options.allowedHosts,
+			Logger: slog.New(slog.NewTextHandler(r.logged, nil)),
 		})
-	return &routes{t: t, handler: handler, store: store, raw: raw, auth: auth, sync: syncService, totp: totp, server: server, logged: logged}
 }
 
 func (r *routes) exec(query string, args ...any) {
