@@ -474,7 +474,7 @@ func TestReplacingKeysDropsOnlyTheLostOnes(t *testing.T) {
 func TestNoKeySetIsAddedAfterTheLastPlace(t *testing.T) {
 	store := openTestStore(t)
 	openKeys(t, store, signInFieldKey(1))
-	writeKeyRows(t, store, storedKeyRows(t, store)[0], newKeyRow(t, math.MaxInt64, signInFieldKey(9)))
+	writeKeyRows(t, store, storedKeyRows(t, store)[0], newKeyRow(t, math.MaxInt64, signInFieldKey(1)))
 	before := storedKeyRows(t, store)
 	if _, err := ReplaceSignInKeys(context.Background(), store, signInFieldKey(1), nil, true, true); !errors.Is(err, ErrSignInKeysDamaged) {
 		t.Fatalf("got %v, want %v", err, ErrSignInKeysDamaged)
@@ -482,6 +482,25 @@ func TestNoKeySetIsAddedAfterTheLastPlace(t *testing.T) {
 	if !reflect.DeepEqual(storedKeyRows(t, store), before) {
 		t.Fatal("a refused command changed the keys")
 	}
+}
+
+// A set at the last place that does not open is deleted with the other lost
+// ones. If it blocked the command, nothing could make the server start again.
+func TestALostSetAtTheLastPlaceDoesNotBlockNewKeys(t *testing.T) {
+	store := openTestStore(t)
+	openKeys(t, store, signInFieldKey(1))
+	own := storedKeyRows(t, store)[0]
+	writeKeyRows(t, store, own, newKeyRow(t, math.MaxInt64, signInFieldKey(9)))
+	refusesToOpen(t, store, ErrSignInKeysLocked, signInFieldKey(1))
+
+	found, err := ReplaceSignInKeys(context.Background(), store, signInFieldKey(1), nil, true, true)
+	if err != nil || found != (SignInKeysReplacement{Opened: 1, Lost: 1}) {
+		t.Fatalf("got %+v, %v", found, err)
+	}
+	if rows := storedKeyRows(t, store); len(rows) != 2 || rows[0] != own || rows[1].Seq != 2 {
+		t.Fatalf("got %d sets, or the open one changed, or the new one is not the second", len(rows))
+	}
+	openKeys(t, store, signInFieldKey(1))
 }
 
 // Whoever can write to the database once must not get a key set of their own

@@ -128,7 +128,8 @@ type SignInKeysReplacement struct {
 // so is an encrypted set without a field key in any case: that is a forgotten
 // variable, and the new set would be stored readable. Kept sets stay at their
 // places, and the new one comes after every set there was, so that no place is
-// given twice. Without confirmed it only counts.
+// given twice. After a kept set at the last possible place there is none, which
+// is ErrSignInKeysDamaged. Without confirmed it only counts.
 func ReplaceSignInKeys(ctx context.Context, store *db.Store, fieldKey []byte, previousFieldKeys [][]byte, confirmed, deleteLost bool) (SignInKeysReplacement, error) {
 	var found SignInKeysReplacement
 	err := store.RewriteOpaqueServerKeys(ctx, func(stored []models.OpaqueServerKeys) ([]models.OpaqueServerKeys, error) {
@@ -136,9 +137,15 @@ func ReplaceSignInKeys(ctx context.Context, store *db.Store, fieldKey []byte, pr
 		encrypted := slices.ContainsFunc(stored, isSealed)
 		newest := int64(0)
 		for _, row := range stored {
-			newest = max(newest, row.Seq)
-			if _, current, err := openSignInKeySet(row, fieldKey, previousFieldKeys); err == nil && row.Sealed == encrypted {
+			_, current, err := openSignInKeySet(row, fieldKey, previousFieldKeys)
+			opens := err == nil && row.Sealed == encrypted
+			if opens {
 				kept = append(kept, current)
+			}
+			// A lost set at the last place must not block the command that
+			// deletes it: nothing else makes the server start again.
+			if opens || row.Seq < math.MaxInt64 {
+				newest = max(newest, row.Seq)
 			}
 		}
 		found = SignInKeysReplacement{Opened: len(kept), Lost: len(stored) - len(kept)}
