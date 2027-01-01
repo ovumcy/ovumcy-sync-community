@@ -127,14 +127,16 @@ func TestForgotPasswordClearsLoginIdentifierLockoutOncePerWindow(t *testing.T) {
 	}
 
 	// The one time comes back with the window of the credential limits, which is
-	// a minute here. The bcrypt compare of a code takes longer than a
-	// millisecond, so with that window each code is in one of its own.
+	// a minute here. A window of a millisecond shows the end of one.
 	refused, ok := server.loginEmptiedLimiter.Reserve(victim.AccountID)
 	if left := server.loginEmptiedLimiter.RetryAfter(refused); ok || left <= 0 || left > time.Minute {
 		t.Fatalf("the one time is not used up for the rest of the minute: %v, %v left", ok, left)
 	}
 	server.loginEmptiedLimiter = security.NewRateLimiter(1, time.Millisecond)
 	for range 2 {
+		for server.loginEmptiedLimiter.Full(victim.AccountID) {
+			time.Sleep(time.Millisecond)
+		}
 		forgot(lockoutVictimLogin, victim.RecoveryCode, http.StatusOK)
 		lockOut()
 	}
