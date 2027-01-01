@@ -46,10 +46,10 @@ func (s *Store) RewriteOpaqueServerKeys(
 	if _, err := tx.ExecContext(ctx, `DELETE FROM opaque_server_keys`); err != nil {
 		return fmt.Errorf("delete opaque server keys: %w", err)
 	}
-	for i, row := range next {
+	for _, row := range next {
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO opaque_server_keys (seq, key_id, sealed, keys) VALUES (?, ?, ?, ?)`,
-			i+1, row.KeyID, row.Sealed, row.Keys); err != nil {
+			row.Seq, row.KeyID, row.Sealed, row.Keys); err != nil {
 			return fmt.Errorf("insert opaque server keys: %w", err)
 		}
 	}
@@ -62,7 +62,7 @@ func (s *Store) RewriteOpaqueServerKeys(
 }
 
 func listOpaqueServerKeys(ctx context.Context, tx *sql.Tx) ([]models.OpaqueServerKeys, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT key_id, sealed, keys FROM opaque_server_keys ORDER BY seq`)
+	rows, err := tx.QueryContext(ctx, `SELECT seq, key_id, sealed, keys FROM opaque_server_keys ORDER BY seq`)
 	if err != nil {
 		return nil, fmt.Errorf("list opaque server keys: %w", err)
 	}
@@ -71,7 +71,7 @@ func listOpaqueServerKeys(ctx context.Context, tx *sql.Tx) ([]models.OpaqueServe
 	var stored []models.OpaqueServerKeys
 	for rows.Next() {
 		var row models.OpaqueServerKeys
-		if err := rows.Scan(&row.KeyID, &row.Sealed, &row.Keys); err != nil {
+		if err := rows.Scan(&row.Seq, &row.KeyID, &row.Sealed, &row.Keys); err != nil {
 			return nil, fmt.Errorf("scan opaque server keys: %w", err) // codecov:ignore -- the CHECK and NOT NULL constraints keep every stored value scannable; needs a fake driver.
 		}
 		stored = append(stored, row)
@@ -94,6 +94,24 @@ func (s *Store) HasOpaqueRecords(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("look for opaque records: %w", err)
 	}
 	return found, nil
+}
+
+// CountOpaqueRecordsWithoutKeys counts the accounts and held resets whose
+// registration record names a key set that is not stored: nobody can sign in
+// with such a record.
+func (s *Store) CountOpaqueRecordsWithoutKeys(ctx context.Context) (int, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM (
+			SELECT substr(password_hash, 9) AS named FROM accounts WHERE substr(password_hash, 1, 8) = 'opaque1$'
+			UNION ALL
+			SELECT substr(new_password_hash, 9) FROM pending_password_resets WHERE substr(new_password_hash, 1, 8) = 'opaque1$')
+		WHERE substr(named, 1, instr(named, '$') - 1) NOT IN (SELECT key_id FROM opaque_server_keys)`,
+	).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("count opaque records without keys: %w", err)
+	}
+	return count, nil
 }
 
 // usedTicketTime is what a used ticket's row says of its expiry: a full hour,

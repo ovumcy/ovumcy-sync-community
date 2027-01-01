@@ -39,8 +39,8 @@ func putServerKeys(t *testing.T, store *Store, next ...models.OpaqueServerKeys) 
 func TestServerKeysAreRewrittenAsAWholeAndInOrder(t *testing.T) {
 	store := openTestStore(t)
 	// The ids are out of alphabetical order, so only seq can sort them.
-	first := models.OpaqueServerKeys{KeyID: "zz", Keys: "plain"}
-	second := models.OpaqueServerKeys{KeyID: "aa", Sealed: true, Keys: "sealed"}
+	first := models.OpaqueServerKeys{Seq: 1, KeyID: "zz", Keys: "plain"}
+	second := models.OpaqueServerKeys{Seq: 3, KeyID: "aa", Sealed: true, Keys: "sealed"}
 	if err := putServerKeys(t, store, first, second); err != nil {
 		t.Fatalf("store: %v", err)
 	}
@@ -57,8 +57,11 @@ func TestServerKeysAreRewrittenAsAWholeAndInOrder(t *testing.T) {
 		t.Fatalf("got %v, want the callback's own error", err)
 	}
 	// The second insert fails on the key id: the delete before it must not stay.
-	if err := putServerKeys(t, store, second, second); err == nil {
+	if err := putServerKeys(t, store, second, models.OpaqueServerKeys{Seq: 4, KeyID: "aa", Keys: "third"}); err == nil {
 		t.Fatal("two sets with one key id were stored")
+	}
+	if err := putServerKeys(t, store, second, models.OpaqueServerKeys{Seq: 3, KeyID: "bb", Keys: "third"}); err == nil {
+		t.Fatal("two sets at one place were stored")
 	}
 	if got := storedServerKeys(t, store); !slices.Equal(got, []models.OpaqueServerKeys{first, second}) {
 		t.Fatalf("a refused rewrite left %+v", got)
@@ -76,7 +79,7 @@ func TestServerKeysAreRewrittenAsAWholeAndInOrder(t *testing.T) {
 // or another process is reading would be replaced for nothing.
 func TestAnUnchangedKeyListWritesNothing(t *testing.T) {
 	store, dbPath := newFileBackedTestStore(t)
-	if err := putServerKeys(t, store, models.OpaqueServerKeys{KeyID: "aa", Keys: "plain"}); err != nil {
+	if err := putServerKeys(t, store, models.OpaqueServerKeys{Seq: 1, KeyID: "aa", Keys: "plain"}); err != nil {
 		t.Fatalf("store: %v", err)
 	}
 	failDeletesOn(t, dbPath, "opaque_server_keys")
@@ -97,6 +100,54 @@ func TestServerKeyFailuresSurface(t *testing.T) {
 	_ = store.Close()
 	if err := putServerKeys(t, store); err == nil || !strings.Contains(err.Error(), "begin opaque server keys") {
 		t.Fatalf("got %v, want the failed begin", err)
+	}
+}
+
+func TestRecordsWhoseKeySetIsGoneAreCounted(t *testing.T) {
+	const stored, gone = "opaque1$aa$1$AAAA", "opaque1$aaa$1$AAAA"
+	for name, tc := range map[string]struct {
+		account, held string
+		want          int
+	}{
+		"bcrypt only":              {"$2a$12$aaa$", "$2a$12$aaa$", 0},
+		"both under a stored set":  {stored, stored, 0},
+		"an account's set is gone": {gone, stored, 1},
+		"a held reset's is gone":   {stored, gone, 1},
+		"both are gone":            {gone, gone, 2},
+		"a record that names none": {"opaque1$", stored, 1},
+		"a record cut off in it":   {"opaque1$aa", stored, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := openTestStore(t)
+			ctx := context.Background()
+			now := time.Now().UTC()
+			if err := putServerKeys(t, store, models.OpaqueServerKeys{Seq: 1, KeyID: "aa", Keys: "one"}); err != nil {
+				t.Fatal(err)
+			}
+			account := seedHoldCandidate(t, store, "account-counted", "reset-token", now)
+			if err := store.HoldPasswordReset(ctx, "reset-token", now, account.ID, "new-hash", "new-recovery", now.Add(48*time.Hour)); err != nil {
+				t.Fatalf("hold: %v", err)
+			}
+			for statement, value := range map[string]string{
+				`UPDATE accounts SET password_hash = ?`:                    tc.account,
+				`UPDATE pending_password_resets SET new_password_hash = ?`: tc.held,
+			} {
+				if result, err := store.db.ExecContext(ctx, statement, value); err != nil {
+					t.Fatal(err)
+				} else if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+					t.Fatalf("%s: %d rows, %v; want 1", statement, changed, err)
+				}
+			}
+			if got, err := store.CountOpaqueRecordsWithoutKeys(ctx); err != nil || got != tc.want {
+				t.Fatalf("got %d, %v; want %d", got, err, tc.want)
+			}
+		})
+	}
+
+	store := openTestStore(t)
+	_ = store.Close()
+	if _, err := store.CountOpaqueRecordsWithoutKeys(context.Background()); err == nil || !strings.Contains(err.Error(), "count opaque records without keys") {
+		t.Fatalf("got %v, want the failed read", err)
 	}
 }
 
@@ -179,7 +230,7 @@ func TestACredentialNeedsItsStoredKeySet(t *testing.T) {
 	if err := change(); !errors.Is(err, ErrKeySetGone) {
 		t.Errorf("password change without the key set: got %v, want ErrKeySetGone", err)
 	}
-	if err := putServerKeys(t, store, models.OpaqueServerKeys{KeyID: "0011223344556677", Keys: "keys"}); err != nil {
+	if err := putServerKeys(t, store, models.OpaqueServerKeys{Seq: 1, KeyID: "0011223344556677", Keys: "keys"}); err != nil {
 		t.Fatalf("store a key set: %v", err)
 	}
 	if err := check(record); err != nil {

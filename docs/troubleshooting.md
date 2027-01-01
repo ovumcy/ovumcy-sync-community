@@ -95,8 +95,10 @@ changed nothing.
 **Fix.** Set the value the server used before. After a planned change of the key, list the old value in
 `FIELD_ENCRYPTION_KEY_PREVIOUS` and start once; the start encrypts the keys under the new one.
 
-If you are sure that the value is the right one, the stored keys may be damaged: restore the database
-from a backup.
+If you are sure that the value is the right one, the stored keys may be damaged, or somebody changed
+their order in the database: restore the database from a backup, and find out who can write to the file.
+An image built from `main` in December 2026, which was no release, stored the keys in another form that
+later images do not open. On such a test server make new keys as below.
 
 Only if the value is lost: stop the server, set a new key (`openssl rand -hex 32`) and make new sign-in
 keys. Without `-confirm` the command changes nothing and counts the key sets that open and those that
@@ -125,7 +127,8 @@ needs the recovery code that was shown at that reset; the earlier one no longer 
 beside an encrypted one, which the server never writes: the database file is damaged or somebody
 changed it. If it was not you, find out who can write to the file.
 
-**Fix.** Restore the database from a backup. If there is none, make new keys as described above.
+**Fix.** Restore the database from a backup. If there is none, make new keys as described above. When
+that command says that a key set is stored at the last possible place, only a backup helps.
 
 ## Startup fails: `sign_in_keys_missing`
 
@@ -143,6 +146,17 @@ docker compose run --rm ovumcy-sync-community replace-sign-in-keys -confirm
 
 Every account that signs in with OPAQUE then has to reset its password with the recovery code; its synced
 data stays. For a reset that is held at that time, see `sign_in_keys_locked` above.
+
+## Every start warns: "accounts or held password resets need a set of the server's sign-in keys"
+
+**Cause.** The database no longer holds the key set that these accounts sign in with. After
+`replace-sign-in-keys -delete-lost` that is expected, and the number falls as people reset their
+password. If you did not run that command, the file was changed by somebody else or put together from
+parts.
+
+**Fix.** After the command: tell the people concerned to reset their password with the recovery code.
+Otherwise restore the database from a backup and find out who can write to the file. The server does not
+notice a removed key set that no account needs.
 
 ## An account with 2FA fails to log in after a key change
 

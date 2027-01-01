@@ -8,7 +8,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
+	"strconv"
 
 	"github.com/ovumcy/ovumcy-sync-community/internal/db"
 	"github.com/ovumcy/ovumcy-sync-community/internal/models"
@@ -90,7 +92,7 @@ func OpenSignInKeys(ctx context.Context, store *db.Store, fieldKey []byte, previ
 			if records {
 				return nil, ErrSignInKeysMissing
 			}
-			set, row, err := newSignInKeySet(fieldKey)
+			set, row, err := newSignInKeySet(1, fieldKey)
 			if err != nil {
 				return nil, err // codecov:ignore -- only a failing crypto primitive gets here (see newSignInKeySet).
 			}
@@ -124,14 +126,17 @@ type SignInKeysReplacement struct {
 // deleteLost only: the accounts with a record under them have to reset their
 // password with the recovery code. Otherwise they are ErrSignInKeysLocked, and
 // so is an encrypted set without a field key in any case: that is a forgotten
-// variable, and the new set would be stored readable. Without confirmed it only
-// counts.
+// variable, and the new set would be stored readable. Kept sets stay at their
+// places, and the new one comes after every set there was, so that no place is
+// given twice. Without confirmed it only counts.
 func ReplaceSignInKeys(ctx context.Context, store *db.Store, fieldKey []byte, previousFieldKeys [][]byte, confirmed, deleteLost bool) (SignInKeysReplacement, error) {
 	var found SignInKeysReplacement
 	err := store.RewriteOpaqueServerKeys(ctx, func(stored []models.OpaqueServerKeys) ([]models.OpaqueServerKeys, error) {
 		var kept []models.OpaqueServerKeys
 		encrypted := slices.ContainsFunc(stored, isSealed)
+		newest := int64(0)
 		for _, row := range stored {
+			newest = max(newest, row.Seq)
 			if _, current, err := openSignInKeySet(row, fieldKey, previousFieldKeys); err == nil && row.Sealed == encrypted {
 				kept = append(kept, current)
 			}
@@ -143,7 +148,10 @@ func ReplaceSignInKeys(ctx context.Context, store *db.Store, fieldKey []byte, pr
 		if (found.Lost > 0 && !deleteLost) || (encrypted && len(fieldKey) == 0) {
 			return nil, ErrSignInKeysLocked
 		}
-		_, row, err := newSignInKeySet(fieldKey)
+		if newest == math.MaxInt64 {
+			return nil, fmt.Errorf("a key set is stored at the last possible place, which the server never does: %w", ErrSignInKeysDamaged)
+		}
+		_, row, err := newSignInKeySet(newest+1, fieldKey)
 		if err != nil {
 			return nil, err // codecov:ignore -- only a failing crypto primitive gets here (see newSignInKeySet).
 		}
@@ -152,12 +160,17 @@ func ReplaceSignInKeys(ctx context.Context, store *db.Store, fieldKey []byte, pr
 	return found, err
 }
 
-func signInKeySetAAD(keyID string) []byte {
-	return []byte("ovumcy/v2/opaque-server-key/" + keyID)
+// signInKeySetAAD binds a set to its place in the order too: whoever can write
+// to the database and holds a leaked older set cannot make it the newest one,
+// under which new records are made, by giving its row another seq. A set that is
+// stored readable has no such bond.
+func signInKeySetAAD(seq int64, keyID string) []byte {
+	return []byte("ovumcy/v2/opaque-server-key/" + strconv.FormatInt(seq, 10) + "/" + keyID)
 }
 
-// newSignInKeySet draws a key set and returns it with the row that stores it.
-func newSignInKeySet(fieldKey []byte) (SignInKeySet, models.OpaqueServerKeys, error) {
+// newSignInKeySet draws a key set and returns it with the row that stores it at
+// seq.
+func newSignInKeySet(seq int64, fieldKey []byte) (SignInKeySet, models.OpaqueServerKeys, error) {
 	server, err := ecdh.P256().GenerateKey(rand.Reader)
 	if err != nil {
 		return SignInKeySet{}, models.OpaqueServerKeys{}, fmt.Errorf("make sign-in keys: %w", err) // codecov:ignore -- crypto/rand.Reader does not fail (the program ends first).
@@ -185,22 +198,22 @@ func newSignInKeySet(fieldKey []byte) (SignInKeySet, models.OpaqueServerKeys, er
 	record = append(record, make([]byte, signInEnvelopeBytes)...)
 
 	set := SignInKeySet{ID: hex.EncodeToString(keyID), OPRFSeed: seed, PrivateKey: server.Bytes(), UnknownNameRecord: record}
-	row, err := storeSignInKeySet(set, fieldKey)
+	row, err := storeSignInKeySet(set, seq, fieldKey)
 	return set, row, err
 }
 
-// storeSignInKeySet is the row that stores set: encrypted under fieldKey, or
-// readable when there is none.
-func storeSignInKeySet(set SignInKeySet, fieldKey []byte) (models.OpaqueServerKeys, error) {
+// storeSignInKeySet is the row that stores set at seq: encrypted under fieldKey,
+// or readable when there is none.
+func storeSignInKeySet(set SignInKeySet, seq int64, fieldKey []byte) (models.OpaqueServerKeys, error) {
 	raw := make([]byte, 0, signInKeySetBytes)
 	raw = append(raw, set.OPRFSeed...)
 	raw = append(raw, set.PrivateKey...)
 	raw = append(raw, set.UnknownNameRecord...)
-	row := models.OpaqueServerKeys{KeyID: set.ID, Keys: base64.StdEncoding.EncodeToString(raw)}
+	row := models.OpaqueServerKeys{Seq: seq, KeyID: set.ID, Keys: base64.StdEncoding.EncodeToString(raw)}
 	if len(fieldKey) == 0 {
 		return row, nil
 	}
-	sealed, err := security.EncryptField(row.Keys, fieldKey, signInKeySetAAD(set.ID))
+	sealed, err := security.EncryptField(row.Keys, fieldKey, signInKeySetAAD(seq, set.ID))
 	if err != nil {
 		return models.OpaqueServerKeys{}, fmt.Errorf("encrypt sign-in keys: %w", err) // codecov:ignore -- EncryptField cannot fail with a key and an AAD (see its own annotations).
 	}
@@ -214,10 +227,11 @@ func openSignInKeySet(row models.OpaqueServerKeys, fieldKey []byte, previousFiel
 	readable, underCurrent := row.Keys, len(fieldKey) == 0
 	if row.Sealed {
 		var err error
-		readable, err = security.DecryptField(row.Keys, fieldKey, signInKeySetAAD(row.KeyID))
+		aad := signInKeySetAAD(row.Seq, row.KeyID)
+		readable, err = security.DecryptField(row.Keys, fieldKey, aad)
 		underCurrent = err == nil
 		for i := 0; err != nil && i < len(previousFieldKeys); i++ {
-			readable, err = security.DecryptField(row.Keys, previousFieldKeys[i], signInKeySetAAD(row.KeyID))
+			readable, err = security.DecryptField(row.Keys, previousFieldKeys[i], aad)
 		}
 		if err != nil {
 			return SignInKeySet{}, models.OpaqueServerKeys{}, ErrSignInKeysLocked
@@ -237,7 +251,7 @@ func openSignInKeySet(row models.OpaqueServerKeys, fieldKey []byte, previousFiel
 		return SignInKeySet{}, models.OpaqueServerKeys{}, ErrSignInKeysDamaged
 	}
 	if !underCurrent {
-		row, err = storeSignInKeySet(set, fieldKey)
+		row, err = storeSignInKeySet(set, row.Seq, fieldKey)
 	}
 	return set, row, err
 }
