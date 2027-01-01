@@ -71,9 +71,11 @@ func opaqueStartAnswer(start opaque.ProofStart) opaqueStartResponse {
 // handleOpaqueRegister answers a request for the record of a new account, or for
 // the new record of a reset. The answer tests one guess at the password of the
 // name, so it counts in the name's sign-in budget, taken or not and with a reset
-// token too, until the record is stored; past that budget a live reset token has
-// one of its own. It never says whether the name is taken. A server that is
-// closed to new accounts still resets.
+// token too. A registration gives the attempt back: the name was free, so there
+// was no password to guess. A reset does not: it shows that somebody has the
+// recovery code, not that the guess was right. Past the name's budget the resets
+// of an account have one of their own. The answer never says whether the name is
+// taken. A server that is closed to new accounts still resets.
 func (s *Server) handleOpaqueRegister(writer http.ResponseWriter, request *http.Request) {
 	if !s.allowAuthRequest(writer, request) {
 		return
@@ -128,7 +130,9 @@ func (s *Server) handleOpaqueRegister(writer http.ResponseWriter, request *http.
 		internalError(writer, err)
 		return
 	} // codecov:ignore:end
-	s.startCharges.keep(start.Ticket, startCharge{name: func() { s.authLimiter.Refund(slot) }})
+	if resetAccountID == "" {
+		s.startCharges.keep(start.Ticket, startCharge{name: func() { s.authLimiter.Refund(slot) }})
+	}
 	writeJSON(writer, http.StatusOK, opaqueRegisterResponse{
 		RegistrationResponse: start.RegistrationResponse, KSFProfile: start.Profile, Ticket: start.Ticket,
 	})
@@ -136,9 +140,8 @@ func (s *Server) handleOpaqueRegister(writer http.ResponseWriter, request *http.
 
 // resetRecordKey names the bucket that pays for a request with a live reset
 // token once the name's is spent. Anyone who knows the login can spend the
-// name's, and must not keep the owner from the reset with it. An account has one
-// live token, and the bucket is emptied when a token is issued or used, so it is
-// the token's own and there are never more of them than accounts.
+// name's, and must not keep the owner from the reset with it. It is the
+// account's, not the token's: a new token goes on with what the last one left.
 func resetRecordKey(accountID string) string {
 	return "reset_record:" + accountID
 }
@@ -234,7 +237,7 @@ func (s *Server) handleOpaqueStart(writer http.ResponseWriter, request *http.Req
 func (s *Server) handleOpaqueStartWithSession(writer http.ResponseWriter, request *http.Request, account models.Account) {
 	// Per session, so that a stolen one cannot keep the owner from starting the
 	// cancel of a held reset. What limits the guesses is the step-up budget.
-	sessionKey := account.ID + ":" + stepUpFromRequest(request, "").SessionTokenHash
+	sessionKey := sessionBudgetKey(request, account.ID)
 	if !allowUnderLimiter(s.syncLimiter, writer, "opaque_start:"+sessionKey) {
 		return
 	}
@@ -341,7 +344,10 @@ func (s *Server) readStepUp(
 		}
 		return stepUpFromRequest(request, *password), true
 	}
-	opened, ok := s.takeProof(writer, request, purpose, writeStepUpProofError)
+	// Per session: the address is shared with people who have no part in this
+	// account, and the account with a session that may be stolen. Neither must
+	// keep the owner from the cancel of a held reset.
+	opened, ok := s.takeProof(writer, request, sessionBudgetKey(request, account.ID), purpose, writeStepUpProofError)
 	if !ok {
 		return services.StepUp{}, false
 	}
@@ -372,13 +378,14 @@ func (s *Server) openProof(request *http.Request, purpose opaque.Purpose) (*opaq
 	return s.auth.OpenProof(request.Context(), purpose, values[0])
 }
 
-// takeProof is openProof under a budget of the client address, which is charged
-// before the proof costs any work and given back when it opens: a used one must
-// not reach the database without a limit. The bucket is not the one of the
-// starts, so that spent starts do not refuse a good proof. On false the answer
-// is written, an error of the proof by refuse.
-func (s *Server) takeProof(writer http.ResponseWriter, request *http.Request, purpose opaque.Purpose, refuse func(http.ResponseWriter, error)) (*opaque.OpenedProof, bool) {
-	slot, ok := reserveUnderLimiter(s.authLimiter, writer, "proof:"+s.clientIPForRateLimit(request))
+// takeProof is openProof under a budget of payer, the client address of a
+// sign-in or the session of an action. It is charged before the proof costs any
+// work and given back when it opens: a used one must not reach the database
+// without a limit. The bucket is not the one of the starts, so that spent starts
+// do not refuse a good proof. On false the answer is written, an error of the
+// proof by refuse.
+func (s *Server) takeProof(writer http.ResponseWriter, request *http.Request, payer string, purpose opaque.Purpose, refuse func(http.ResponseWriter, error)) (*opaque.OpenedProof, bool) {
+	slot, ok := reserveUnderLimiter(s.authLimiter, writer, "proof:"+payer)
 	if !ok {
 		return nil, false
 	}
@@ -418,7 +425,7 @@ func readProvenBody(writer http.ResponseWriter, request *http.Request, proof *op
 // handleLoginWithProof is POST /auth/login with a proof in the place of the
 // password.
 func (s *Server) handleLoginWithProof(writer http.ResponseWriter, request *http.Request) {
-	proof, ok := s.takeProof(writer, request, opaque.SignIn, writeLoginProofError)
+	proof, ok := s.takeProof(writer, request, s.clientIPForRateLimit(request), opaque.SignIn, writeLoginProofError)
 	if !ok {
 		return
 	}

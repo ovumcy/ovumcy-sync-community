@@ -344,76 +344,87 @@ func TestAStrangerKeepsNobodyFromAReset(t *testing.T) {
 	}
 }
 
-// Past the budget of the name a live token has one of the same size, whatever
-// the address, and a dead one has none.
-func TestALiveResetTokenHasABudgetOfItsOwn(t *testing.T) {
+// askForReset sends a guess as the request for the record of a reset.
+func (r *routes) askForReset(token string, from func(*http.Request)) *httptest.ResponseRecorder {
+	r.t.Helper()
+	request, err := newClient(r.t, "").RegistrationInit([]byte("a guess"))
+	must(r.t, err)
+	return r.send("/auth/opaque/register", encode(r.t, map[string]string{"reset_token": token, "registration_request": b64(request.Serialize())}), from)
+}
+
+// Past the budget of the name the resets of an account have one of the same
+// size, whatever the address and the token. A dead token does not get to it.
+func TestTheResetsOfAnAccountHaveABudgetOfTheirOwn(t *testing.T) {
 	r := newRoutes(t, routeOptions{limit: 2})
 	created, err := r.auth.Register(t.Context(), bcryptOwner, ownerPassword)
 	must(t, err)
-	request, err := newClient(t, "").RegistrationInit([]byte("a guess"))
-	must(t, err)
-	ask := func(token string, from func(*http.Request)) *httptest.ResponseRecorder {
-		return r.send("/auth/opaque/register", encode(t, map[string]string{"reset_token": token, "registration_request": b64(request.Serialize())}), from)
-	}
-	spent := func(token string) {
-		t.Helper()
-		for range 2 {
-			wants(t, ask(token, r.from()), http.StatusOK, "")
-		}
-		answer := ask(token, r.from())
-		wants(t, answer, http.StatusTooManyRequests, "rate_limited")
-		if answer.Header().Get("Retry-After") == "" {
-			t.Fatal("no Retry-After")
-		}
-	}
 
 	first := r.resetToken(bcryptOwner, created.RecoveryCode)
 	r.spend(bcryptOwner)
 	for range 3 {
-		wants(t, ask("made up", r.from()), http.StatusUnauthorized, "invalid_reset_token")
+		wants(t, r.askForReset("made up", r.from()), http.StatusUnauthorized, "invalid_reset_token")
 	}
-	spent(first)
-
-	// A new token replaces the first one, its budget included.
-	second := r.resetToken(bcryptOwner, created.RecoveryCode)
-	r.spend(bcryptOwner)
-	wants(t, ask(first, r.from()), http.StatusUnauthorized, "invalid_reset_token")
 	// One address has its own limit, which the token does not get around.
 	home := r.from()
-	wants(t, ask("made up", home), http.StatusUnauthorized, "invalid_reset_token")
-	wants(t, ask("made up", home), http.StatusUnauthorized, "invalid_reset_token")
-	wants(t, ask(second, home), http.StatusTooManyRequests, "rate_limited")
-	spent(second)
+	wants(t, r.askForReset("made up", home), http.StatusUnauthorized, "invalid_reset_token")
+	wants(t, r.askForReset("made up", home), http.StatusUnauthorized, "invalid_reset_token")
+	wants(t, r.askForReset(first, home), http.StatusTooManyRequests, "rate_limited")
+
+	wants(t, r.askForReset(first, r.from()), http.StatusOK, "")
+	wants(t, r.askForReset(first, r.from()), http.StatusOK, "")
+	answer := r.askForReset(first, r.from())
+	wants(t, answer, http.StatusTooManyRequests, "rate_limited")
+	if answer.Header().Get("Retry-After") == "" {
+		t.Fatal("no Retry-After")
+	}
+
+	// A new token replaces the first one and goes on with its budget.
+	second := r.resetToken(bcryptOwner, created.RecoveryCode)
+	r.spend(bcryptOwner)
+	wants(t, r.askForReset(first, r.from()), http.StatusUnauthorized, "invalid_reset_token")
+	wants(t, r.askForReset(second, r.from()), http.StatusTooManyRequests, "rate_limited")
 
 	r.exec(`UPDATE password_reset_tokens SET expires_at = '2020-01-01T00:00:00Z'`)
-	wants(t, ask(second, r.from()), http.StatusUnauthorized, "invalid_reset_token")
+	wants(t, r.askForReset(second, r.from()), http.StatusUnauthorized, "invalid_reset_token")
 }
 
 // The answer to a request for a record tests a guess at the present password,
-// with a reset token too.
-func TestARequestForTheRecordOfAResetCountsUntilItIsStored(t *testing.T) {
-	r := newRoutes(t, routeOptions{limit: 3})
-	created, err := r.auth.Register(t.Context(), bcryptOwner, ownerPassword)
-	must(t, err)
-	token := r.resetToken(bcryptOwner, created.RecoveryCode)
-	r.resetBody(token, "a guess")
-	r.resetBody(token, "a guess")
-	last := r.resetBody(token, newPassword)
+// with a reset token too. A reset shows that somebody has the recovery code, not
+// that the guess was right, so it gives no attempt back to either budget.
+func TestNoResetGivesAGuessBack(t *testing.T) {
+	for _, state := range []string{"completed", "pending"} {
+		t.Run(state, func(t *testing.T) {
+			r := newRoutes(t, routeOptions{limit: 3})
+			m := r.member(owner)
+			if state == "pending" {
+				m.enrollTOTP()
+			}
+			guessTwiceAndReset := func(token string) {
+				t.Helper()
+				wants(t, r.askForReset(token, r.from()), http.StatusOK, "")
+				wants(t, r.askForReset(token, r.from()), http.StatusOK, "")
+				answer := r.post("/auth/reset-password", r.resetBody(token, newPassword))
+				wants(t, answer, http.StatusOK, "")
+				got := decode(t, answer)
+				if got["reset_state"] != state {
+					t.Fatalf("got %v", got)
+				}
+				if state == "completed" {
+					m.recoveryCode = got["recovery_code"].(string)
+				}
+			}
 
-	elsewhere := func(request *http.Request) { request.RemoteAddr = "198.51.100.1:1" }
-	_, ke1 := ke1Of(t, "a guess")
-	start := encode(t, map[string]string{"login": bcryptOwner, "purpose": "sign-in", "ke1": ke1, "server_name": serverName})
-	wants(t, r.send("/auth/opaque/start", start, elsewhere), http.StatusTooManyRequests, "rate_limited")
+			guessTwiceAndReset(r.resetToken(owner, m.recoveryCode))
+			wants(t, r.guess(owner, ""), http.StatusTooManyRequests, "rate_limited")
 
-	// A refused reset gives nothing back, the stored record gives back one.
-	broken := maps.Clone(last)
-	broken["registration_record"] = "AAAA"
-	wants(t, r.post("/auth/reset-password", broken), http.StatusBadRequest, "invalid_registration_input")
-	wants(t, r.send("/auth/opaque/start", start, elsewhere), http.StatusTooManyRequests, "rate_limited")
-	wants(t, r.post("/auth/reset-password", last), http.StatusOK, "")
-	wants(t, r.send("/auth/opaque/start", start, elsewhere), http.StatusOK, "")
-	// From an address of its own, so that only the name's budget can refuse it.
-	wants(t, r.send("/auth/opaque/start", start, func(request *http.Request) { request.RemoteAddr = "198.51.100.2:1" }), http.StatusTooManyRequests, "rate_limited")
+			token := r.resetToken(owner, m.recoveryCode)
+			r.spend(owner)
+			guessTwiceAndReset(token)
+			token = r.resetToken(owner, m.recoveryCode)
+			r.spend(owner)
+			wants(t, r.askForReset(token, r.from()), http.StatusTooManyRequests, "rate_limited")
+		})
+	}
 }
 
 // afterResetCode is afterCode for the code of a reset.

@@ -774,6 +774,71 @@ func TestAStolenSessionDoesNotBlockTheCancel(t *testing.T) {
 	}
 }
 
+// A person shares an address with others, at home or in a mobile network. Proofs
+// of theirs that do not open, with a session or without, refuse nobody the
+// cancel, and neither do those of another session of the same account.
+func TestTheBadProofsOfOthersDoNotBlockTheCancel(t *testing.T) {
+	r := newRoutes(t, routeOptions{limit: 4})
+	m, neighbour := r.member(owner), r.member("neighbour@example.com")
+	m.enrollTOTP()
+	m.holdReset()
+	other := *m
+	other.session = "another-session"
+	m.exec(`INSERT INTO sessions (id, account_id, token_hash, created_at, last_seen_at, expires_at) SELECT 'other', account_id, ?, created_at, last_seen_at, expires_at FROM sessions WHERE account_id = ? LIMIT 1`,
+		security.HashToken(other.session), m.id)
+
+	cancel := actions["cancel-reset"]
+	spend := func(send func() *httptest.ResponseRecorder) {
+		t.Helper()
+		for range 4 {
+			wants(t, send(), http.StatusBadRequest, "invalid_proof")
+		}
+		wants(t, send(), http.StatusTooManyRequests, "rate_limited")
+	}
+	spend(func() *httptest.ResponseRecorder {
+		return r.send("/auth/login", encode(t, map[string]string{"login": owner}), proofOf("x"))
+	})
+	spend(func() *httptest.ResponseRecorder {
+		return neighbour.call(cancel.method, cancel.path, []byte(`{}`), proofOf("x"))
+	})
+	spend(func() *httptest.ResponseRecorder {
+		return other.call(cancel.method, cancel.path, []byte(`{}`), proofOf("x"))
+	})
+
+	wants(t, m.act(cancel), http.StatusOK, "")
+	if m.count(`SELECT COUNT(*) FROM pending_password_resets`) != 0 {
+		t.Fatal("the reset is not cancelled")
+	}
+}
+
+// All actions of a session share one budget, whatever its addresses. A proof
+// that opens costs nothing of it.
+func TestProofsThatDoNotOpenHaveABudgetPerSession(t *testing.T) {
+	r := newRoutes(t, routeOptions{limit: 3})
+	m := r.member(owner)
+	other := m.again()
+	store := actions["recovery-key"]
+	for range 4 {
+		wants(t, m.act(store), http.StatusOK, "")
+	}
+
+	body := encode(t, m.body(store, nil))
+	unused := m.begun(store.purpose).header(t, "", body)
+	for _, name := range []string{"recovery-code", "totp-enroll", "rekey"} {
+		a, from := actions[name], r.from()
+		wants(t, m.call(a.method, a.path, encode(t, m.body(a, nil)), func(request *http.Request) {
+			proofOf("x")(request)
+			from(request)
+		}), http.StatusBadRequest, "invalid_proof")
+	}
+	marked := r.count(`SELECT COUNT(*) FROM opaque_used_tickets`)
+	wants(t, m.call(store.method, store.path, body, proofOf(unused)), http.StatusTooManyRequests, "rate_limited")
+	if r.count(`SELECT COUNT(*) FROM opaque_used_tickets`) != marked {
+		t.Fatal("a proof was opened past the budget")
+	}
+	wants(t, other.act(store), http.StatusOK, "")
+}
+
 // What costs no attempt is still limited, for each session alone.
 func TestASessionHasABudgetOfStarts(t *testing.T) {
 	r := newRoutes(t, routeOptions{limit: 100})
