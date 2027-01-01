@@ -798,7 +798,6 @@ func (s *Server) handleForgotPassword(writer http.ResponseWriter, request *http.
 	// proves it is the owner: the login lockout an attacker built up against
 	// this identifier no longer stands between them and the reset login.
 	s.clearLoginIdentifier(payload.Login)
-	s.authLimiter.Reset(resetRecordKey(result.AccountID))
 	noteAuditAccount(writer, result.AccountID)
 
 	writeJSON(writer, http.StatusOK, result)
@@ -842,10 +841,6 @@ func (s *Server) handleResetPassword(writer http.ResponseWriter, request *http.R
 		}
 		return
 	}
-	if withRecord {
-		s.startCharges.take(payload.Ticket).name()
-	}
-	s.authLimiter.Reset(resetRecordKey(result.AccountID))
 	noteAuditAccount(writer, result.AccountID)
 	if result.ResetState == services.PasswordResetStatePending {
 		noteAuditOutcome(writer, "reset_pending")
@@ -901,7 +896,7 @@ func (s *Server) handleCancelPendingPasswordReset(
 	// spends only its own budget and cannot keep the owner's cancel at 429
 	// until the hold applies. A wrong password still draws on the account's
 	// shared step-up bucket, without that bucket gating the cancel.
-	sessionKey := account.ID + ":" + stepUpFromRequest(request, "").SessionTokenHash
+	sessionKey := sessionBudgetKey(request, account.ID)
 	if !allowUnderLimiter(s.authLimiter, writer, request.URL.Path+":"+sessionKey) {
 		return
 	}
@@ -1262,6 +1257,12 @@ func stepUpFromRequest(request *http.Request, currentPassword string) services.S
 		SessionTokenHash: security.HashToken(bearerTokenFromRequest(request)),
 		CurrentPassword:  currentPassword,
 	}
+}
+
+// sessionBudgetKey names one session of an account in the key of a bucket, so
+// that no other session, a stolen one included, spends it.
+func sessionBudgetKey(request *http.Request, accountID string) string {
+	return accountID + ":" + stepUpFromRequest(request, "").SessionTokenHash
 }
 
 // stepUpFailureKey names the one bucket every current-password check of an
