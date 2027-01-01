@@ -425,6 +425,37 @@ func TestNoResetGivesAGuessBack(t *testing.T) {
 	}
 }
 
+// A reset to a plain password asks for no record, so it draws on neither budget.
+// With a code of the second factor it is complete at once and ends a held one,
+// for an account with a record too.
+func TestAResetToAPlainPasswordWithACodeNeedsNoBudget(t *testing.T) {
+	r := newRoutes(t, routeOptions{limit: 3})
+	m := r.member(owner)
+	m.enrollTOTP()
+	m.holdReset()
+
+	token := r.resetToken(owner, m.recoveryCode)
+	for range 3 {
+		wants(t, r.askForReset(token, r.from()), http.StatusOK, "")
+	}
+	r.spend(owner)
+	token = r.resetToken(owner, m.recoveryCode)
+	wants(t, r.askForReset(token, r.from()), http.StatusTooManyRequests, "rate_limited")
+	wants(t, r.guess(owner, ""), http.StatusTooManyRequests, "rate_limited")
+
+	answer := r.send("/auth/reset-password", encode(t, map[string]string{"reset_token": token, "new_password": newPassword, "code": m.code()}), r.from())
+	wants(t, answer, http.StatusOK, "")
+	if got := decode(t, answer); got["reset_state"] != "completed" {
+		t.Fatalf("got %v", got)
+	}
+	if r.count(`SELECT COUNT(*) FROM pending_password_resets`) != 0 {
+		t.Error("a reset is still held")
+	}
+	if r.count(`SELECT COUNT(*) FROM accounts WHERE totp_enabled = 1 AND password_hash LIKE '$2%'`) != 1 {
+		t.Error("the account has no bcrypt hash, or no second factor")
+	}
+}
+
 // afterResetCode is afterCode for the code of a reset.
 type afterResetCode struct {
 	*services.TOTPService
