@@ -85,7 +85,7 @@ func OpenSignInKeys(ctx context.Context, store *db.Store, fieldKey []byte, previ
 	err = store.RewriteOpaqueServerKeys(ctx, func(stored []models.OpaqueServerKeys) ([]models.OpaqueServerKeys, error) {
 		if i := slices.IndexFunc(stored, isReadable); i >= 0 {
 			if slices.ContainsFunc(stored, isSealed) {
-				return nil, fmt.Errorf("sign-in key set %s is readable beside an encrypted one: %w", stored[i].KeyID, ErrSignInKeysDamaged)
+				return nil, fmt.Errorf("sign-in key set %q is readable beside an encrypted one: %w", stored[i].KeyID, ErrSignInKeysDamaged)
 			}
 			keys.WereReadable = keys.Encrypted
 		}
@@ -108,7 +108,7 @@ func OpenSignInKeys(ctx context.Context, store *db.Store, fieldKey []byte, previ
 			}
 			set, current, err := openSignInKeySet(row, fieldKey, previousFieldKeys)
 			if err != nil {
-				return nil, fmt.Errorf("sign-in key set %s: %w", row.KeyID, err)
+				return nil, fmt.Errorf("sign-in key set %q: %w", row.KeyID, err)
 			}
 			stored[i] = current
 			keys.Sets = append(keys.Sets, set)
