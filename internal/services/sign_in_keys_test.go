@@ -568,3 +568,26 @@ func TestAReadableKeySetBesideAnEncryptedOneIsRefused(t *testing.T) {
 		t.Fatalf("got %d sets, or the slipped one among them", len(after.Sets))
 	}
 }
+
+// The error that stops the start goes into the log with the stored id of the key
+// set, and stays one line whatever the id holds.
+func TestTheErrorOfAKeySetIsOneLine(t *testing.T) {
+	store := openTestStore(t)
+	openKeys(t, store, nil)
+	readable := storedKeyRows(t, store)[0]
+	writeKeyRows(t, store)
+	openKeys(t, store, signInFieldKey(1))
+	sealed := storedKeyRows(t, store)[0]
+	sealed.KeyID, readable.KeyID, readable.Seq = "one\nline", "another\nline", 2
+
+	for quoted, rows := range map[string][]models.OpaqueServerKeys{
+		`"one\nline"`:     {sealed},
+		`"another\nline"`: {sealed, readable},
+	} {
+		writeKeyRows(t, store, rows...)
+		_, err := OpenSignInKeys(context.Background(), store, signInFieldKey(1), nil)
+		if err == nil || strings.Contains(err.Error(), "\n") || !strings.Contains(err.Error(), quoted) {
+			t.Errorf("want %s in one line, got %v", quoted, err)
+		}
+	}
+}
