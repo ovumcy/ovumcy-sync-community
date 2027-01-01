@@ -70,12 +70,14 @@ func opaqueStartAnswer(start opaque.ProofStart) opaqueStartResponse {
 
 // handleOpaqueRegister answers a request for the record of a new account, or for
 // the new record of a reset. The answer tests one guess at the password of the
-// name, so it counts in the name's sign-in budget, taken or not and with a reset
-// token too. A registration gives the attempt back: the name was free, so there
-// was no password to guess. A reset does not: it shows that somebody has the
-// recovery code, not that the guess was right. Past the name's budget the resets
-// of an account have one of their own. The answer never says whether the name is
-// taken. A server that is closed to new accounts still resets.
+// name, so it counts: in the name's sign-in budget, taken or not, and with a
+// reset token in the one that the resets of the account have. Past that a reset
+// counts in the name's, not before: the name's limit must not tell a stranger
+// that somebody resets the password. A registration gives the attempt back: the
+// name was free, so there was no password to guess. A reset does not: it shows
+// that somebody has the recovery code, not that the guess was right. The answer
+// never says whether the name is taken. A server that is closed to new accounts
+// still resets.
 func (s *Server) handleOpaqueRegister(writer http.ResponseWriter, request *http.Request) {
 	if !s.allowAuthRequest(writer, request) {
 		return
@@ -84,7 +86,7 @@ func (s *Server) handleOpaqueRegister(writer http.ResponseWriter, request *http.
 	if !decodeJSON(writer, request, &payload, 4<<10) {
 		return
 	}
-	name, resetAccountID := payload.Login, ""
+	charge := func() (security.Reservation, bool) { return s.reserveLoginIdentifier(payload.Login) }
 	begin := func() (opaque.RecordStart, error) {
 		return s.auth.StartRegistration(payload.Login, payload.RegistrationRequest)
 	}
@@ -107,15 +109,17 @@ func (s *Server) handleOpaqueRegister(writer http.ResponseWriter, request *http.
 		}
 		noteAuditAccount(writer, account.ID)
 		noteAuditOperation(writer, string(opaque.Reset))
-		name, resetAccountID = account.Login, account.ID
+		charge = func() (security.Reservation, bool) {
+			if slot, ok := s.authLimiter.Reserve(resetRecordKey(account.ID)); ok {
+				return slot, true
+			}
+			return s.reserveLoginIdentifier(account.Login)
+		}
 		begin = func() (opaque.RecordStart, error) {
 			return s.auth.StartResetRecord(account, payload.ResetToken, payload.RegistrationRequest)
 		}
 	}
-	slot, ok := s.reserveLoginIdentifier(name)
-	if !ok && resetAccountID != "" {
-		slot, ok = s.authLimiter.Reserve(resetRecordKey(resetAccountID))
-	}
+	slot, ok := charge()
 	if !ok {
 		noteAuditLimiter(writer, s.authLimiter)
 		writeRateLimited(s.authLimiter, writer, slot)
@@ -130,7 +134,7 @@ func (s *Server) handleOpaqueRegister(writer http.ResponseWriter, request *http.
 		internalError(writer, err)
 		return
 	} // codecov:ignore:end
-	if resetAccountID == "" {
+	if payload.ResetToken == "" {
 		s.startCharges.keep(start.Ticket, startCharge{name: func() { s.authLimiter.Refund(slot) }})
 	}
 	writeJSON(writer, http.StatusOK, opaqueRegisterResponse{
@@ -138,10 +142,10 @@ func (s *Server) handleOpaqueRegister(writer http.ResponseWriter, request *http.
 	})
 }
 
-// resetRecordKey names the bucket that pays for a request with a live reset
-// token once the name's is spent. Anyone who knows the login can spend the
-// name's, and must not keep the owner from the reset with it. It is the
-// account's, not the token's: a new token goes on with what the last one left.
+// resetRecordKey names the bucket that pays first for a request with a live
+// reset token. Anyone who knows the login can spend the name's, and must not
+// keep the owner from the reset with it. It is the account's, not the token's: a
+// new token goes on with what the last one left.
 func resetRecordKey(accountID string) string {
 	return "reset_record:" + accountID
 }

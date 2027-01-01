@@ -46,6 +46,9 @@ type Server struct {
 	// registerFailLimiter counts, per client address over registerFailureWindow,
 	// the registrations refused because the login was taken.
 	registerFailLimiter *security.RateLimiter
+	// loginEmptiedLimiter lets a right recovery code empty the bucket of the
+	// account's login once per window of authLimiter. Its key is the account id.
+	loginEmptiedLimiter *security.RateLimiter
 	startCharges        startCharges
 	allowedOrigins      map[string]struct{}
 	allowedHosts        map[string]struct{}
@@ -139,6 +142,7 @@ func NewServer(
 		sessionReadLimiter:  security.NewRateLimiter(sessionReadRateLimitCount(syncCount), syncWindow),
 		sessionIssueLimiter: security.NewRateLimiter(sessionIssueRateLimitCount(options.AuthRateLimitCount), options.AuthRateLimitWindow),
 		registerFailLimiter: security.NewRateLimiter(registerFailureRateLimitCount(options.AuthRateLimitCount), registerFailureWindow),
+		loginEmptiedLimiter: security.NewRateLimiter(1, options.AuthRateLimitWindow),
 		allowedOrigins:      originSet,
 		allowedHosts:        parseAllowedHosts(options.AllowedHosts),
 		serverNames:         parseServerNames(options.AllowedHosts),
@@ -796,8 +800,11 @@ func (s *Server) handleForgotPassword(writer http.ResponseWriter, request *http.
 	}
 	// The recovery code is the account's catch-all credential, so whoever
 	// proves it is the owner: the login lockout an attacker built up against
-	// this identifier no longer stands between them and the reset login.
-	s.clearLoginIdentifier(payload.Login)
+	// this identifier no longer stands between them and the reset login. Once
+	// per window: past that the login's budget holds for them as well.
+	if s.loginEmptiedLimiter.Allow(result.AccountID) {
+		s.clearLoginIdentifier(payload.Login)
+	}
 	noteAuditAccount(writer, result.AccountID)
 
 	writeJSON(writer, http.StatusOK, result)
