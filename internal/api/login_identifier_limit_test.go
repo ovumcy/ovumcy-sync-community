@@ -3,7 +3,11 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
+	"time"
+
+	"github.com/ovumcy/ovumcy-sync-community/internal/security"
 )
 
 const lockoutVictimLogin = "victim@example.com"
@@ -69,6 +73,71 @@ func TestForgotPasswordClearsLoginIdentifierLockout(t *testing.T) {
 	})
 
 	loginAs(t, handler, 4, "correct horse battery staple", http.StatusOK)
+}
+
+// A right recovery code empties the login's bucket once per window and account,
+// and an accepted one answers the same whether it did or not.
+func TestForgotPasswordClearsLoginIdentifierLockoutOncePerWindow(t *testing.T) {
+	handler := newTestServerWithOptions(t, serverTestOptions{authRateLimitCount: 2})
+	server := handler.(*Server)
+	victim := registerLockoutVictim(t, handler)
+	source := 0
+	login := func(password string, expectedStatus int) {
+		t.Helper()
+		source++
+		loginAs(t, handler, source, password, expectedStatus)
+	}
+	lockOut := func() {
+		t.Helper()
+		login("wrong password", http.StatusUnauthorized)
+		login("wrong password", http.StatusUnauthorized)
+		login("correct horse battery staple", http.StatusTooManyRequests)
+	}
+	forgot := func(name, code string, expectedStatus int) (answered []string) {
+		t.Helper()
+		source++
+		response := performJSONRequestWithOptions(t, requestOptions{
+			handler:        handler,
+			method:         http.MethodPost,
+			path:           "/auth/forgot-password",
+			body:           map[string]string{"login": name, "recovery_code": code},
+			remoteAddr:     fmt.Sprintf("203.0.113.%d:4000", source),
+			expectedStatus: expectedStatus,
+		})
+		var payload map[string]any
+		decodeResponse(t, response.Body.Bytes(), &payload)
+		for field := range payload {
+			answered = append(answered, field)
+		}
+		for header := range response.Header() {
+			answered = append(answered, header)
+		}
+		slices.Sort(answered)
+		return answered
+	}
+
+	lockOut()
+	forgot(lockoutVictimLogin, "not-the-recovery-code", http.StatusUnauthorized)
+	first := forgot(lockoutVictimLogin, victim.RecoveryCode, http.StatusOK)
+	lockOut()
+	second := forgot(" VICTIM@example.com ", victim.RecoveryCode, http.StatusOK)
+	login("correct horse battery staple", http.StatusTooManyRequests)
+	if !slices.Equal(first, second) {
+		t.Errorf("the answers differ: %v and %v", first, second)
+	}
+
+	// The one time comes back with the window of the credential limits, which is
+	// a minute here. The bcrypt compare of a code takes longer than a
+	// millisecond, so with that window each code is in one of its own.
+	refused, ok := server.loginEmptiedLimiter.Reserve(victim.AccountID)
+	if left := server.loginEmptiedLimiter.RetryAfter(refused); ok || left <= 0 || left > time.Minute {
+		t.Fatalf("the one time is not used up for the rest of the minute: %v, %v left", ok, left)
+	}
+	server.loginEmptiedLimiter = security.NewRateLimiter(1, time.Millisecond)
+	for range 2 {
+		forgot(lockoutVictimLogin, victim.RecoveryCode, http.StatusOK)
+		lockOut()
+	}
 }
 
 func TestFailedForgotPasswordKeepsLoginIdentifierLockout(t *testing.T) {

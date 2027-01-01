@@ -40,7 +40,7 @@ authenticated account id; **login** is the lowercased, trimmed login from the re
 | `GET /metrics` | bearer `METRICS_BEARER_TOKEN` (required when `METRICS_ENABLED`); 404 unless `METRICS_ENABLED` | none (deliberate) | unlimited | none |
 | `POST /auth/register` | none | auth, IP | 5/15min | 4 KiB |
 | `POST /auth/login` | none | auth, IP, and a second auth bucket on login; a login that issues a session refunds both | 5/15min each; both must pass | 4 KiB |
-| `POST /auth/opaque/register` | none, and 403 when registration is closed; or a reset token in the body | auth, IP, and the login's bucket of `POST /auth/login`, given back when the new account is stored. With a reset token the bucket is that of its account, and once it is spent one for the resets of the account, `reset_record:<account>`; the reset gives neither back | 5/15min each; both must pass | 4 KiB |
+| `POST /auth/opaque/register` | none, and 403 when registration is closed; or a reset token in the body | auth, IP, and the login's bucket of `POST /auth/login`, given back when the new account is stored. With a reset token the bucket is one for the resets of its account, `reset_record:<account>`, and once it is spent the login's; the reset gives neither back | 5/15min each; both must pass | 4 KiB |
 | `POST /auth/opaque/start` | none; 403 for a `server_name` outside `ALLOWED_HOSTS`, charged to the IP only | the two buckets of `POST /auth/login`, for a login without an account too; a sign-in with a valid proof gives both back, one that stops at a TOTP challenge gives back only the IP's. Past the login's budget it answers only a device attached to the account | as `POST /auth/login` | 4 KiB |
 | `POST /auth/opaque/start` with a session | session; 403 for a `server_name` outside `ALLOWED_HOSTS` and for a managed account, 409 for an account without a registration record, 404 for a `cancel-reset` while no reset is held, all four before the step-up bucket | sync, session (`opaque_start:<account>:<session>`), and one slot of the step-up bucket `stepup:<account>`, two for `change-password`; a valid proof gives them back. `cancel-reset` is gated by a step-up bucket of the session alone and only counted in the account's | 10/min; 5/15min | 4 KiB |
 | `POST /auth/login` with `Ovumcy-Proof` | a password proof in the header | auth, IP, in a bucket of its own (`proof:<ip>`) that is charged before the proof is opened and given back when it opens; the start has charged the buckets of `POST /auth/login` | 5/15min | 4 KiB; header 512 bytes |
@@ -105,7 +105,8 @@ Notes on the table:
   429. The TOTP challenge leg needs no change: a challenge exists only after a right password, so
   someone without the password cannot spend its budgets. `stepup:<account>` is unchanged for the same
   reason: only a session holder can spend it. A successful `POST /auth/forgot-password` (the recovery
-  code proven) still clears the login's bucket. An empty login consumes no slot.
+  code proven) clears the login's bucket once per window and account; past that it opens the reset
+  and leaves the bucket as it is, with the same answer. An empty login consumes no slot.
 - Registration: taken-login refusals (`400 registration_failed`) are counted per client address in a
   24-hour window (`register_failure:<ip>`, 4 × `AUTH_RATE_LIMIT_COUNT`, 20 at the default); past it
   every registration from that address answers 429 until the window ends. Successful and malformed

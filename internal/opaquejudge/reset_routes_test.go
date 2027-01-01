@@ -352,8 +352,9 @@ func (r *routes) askForReset(token string, from func(*http.Request)) *httptest.R
 	return r.send("/auth/opaque/register", encode(r.t, map[string]string{"reset_token": token, "registration_request": b64(request.Serialize())}), from)
 }
 
-// Past the budget of the name the resets of an account have one of the same
-// size, whatever the address and the token. A dead token does not get to it.
+// The resets of an account have a budget of the size of the name's, whatever the
+// address and the token. A spent budget of the name does not touch it, and a
+// dead token does not get to it.
 func TestTheResetsOfAnAccountHaveABudgetOfTheirOwn(t *testing.T) {
 	r := newRoutes(t, routeOptions{limit: 2})
 	created, err := r.auth.Register(t.Context(), bcryptOwner, ownerPassword)
@@ -414,14 +415,11 @@ func TestNoResetGivesAGuessBack(t *testing.T) {
 				}
 			}
 
+			// The first reset spends the budget of the resets, the second the name's.
+			guessTwiceAndReset(r.resetToken(owner, m.recoveryCode))
 			guessTwiceAndReset(r.resetToken(owner, m.recoveryCode))
 			wants(t, r.guess(owner, ""), http.StatusTooManyRequests, "rate_limited")
-
 			token := r.resetToken(owner, m.recoveryCode)
-			r.spend(owner)
-			guessTwiceAndReset(token)
-			token = r.resetToken(owner, m.recoveryCode)
-			r.spend(owner)
 			wants(t, r.askForReset(token, r.from()), http.StatusTooManyRequests, "rate_limited")
 		})
 	}
