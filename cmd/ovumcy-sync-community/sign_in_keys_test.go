@@ -164,6 +164,45 @@ func TestRecordsWithoutKeysStopServe(t *testing.T) {
 	startSignInKeys(t, dbPath, nil)
 }
 
+// A record whose key set is gone stops nothing, but every start says how many
+// people are shut out until they reset their password.
+func TestAStartWarnsOfRecordsWhoseKeysAreGone(t *testing.T) {
+	const warning = "WARNING: 1 accounts or held password resets need a set of the server's sign-in keys"
+	dbPath := migratedForServe(t)
+	fieldKey := fieldKeyWithDistinctBytes(32)
+	startSignInKeys(t, dbPath, fieldKey)
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer func() { _ = raw.Close() }()
+	if _, err := raw.Exec(`INSERT INTO accounts (id, login, password_hash, mode, created_at)
+		SELECT 'a', 'a@example.com', 'opaque1$' || key_id || '$1$', 'self_hosted', '2026-12-30T00:00:00Z' FROM opaque_server_keys`); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+
+	logs := captureLog(t)
+	startSignInKeys(t, dbPath, fieldKey)
+	if logs.Len() != 0 {
+		t.Fatalf("a record whose key set is stored: log %q", logs.String())
+	}
+	if _, err := raw.Exec(`UPDATE accounts SET password_hash = 'opaque1$00112233445566aa$1$'`); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	for _, start := range []string{"first", "second"} {
+		logs.Reset()
+		startSignInKeys(t, dbPath, fieldKey)
+		if !strings.Contains(logs.String(), warning) {
+			t.Fatalf("the %s start: log %q, want %q in it", start, logs.String(), warning)
+		}
+		for _, private := range []string{"a@example.com", "opaque1$", "00112233445566aa"} {
+			if strings.Contains(logs.String(), private) {
+				t.Fatalf("the %s start: the log holds %q", start, private)
+			}
+		}
+	}
+}
+
 // A database that is broken in ever more places: the start and the command say
 // what failed, and the command reports nothing it did not do.
 func TestSignInKeysInABrokenDatabaseSurface(t *testing.T) {

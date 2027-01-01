@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -180,6 +181,45 @@ func TestARowOfAnotherKeySetDoesNotOpen(t *testing.T) {
 	refusesToOpen(t, store, ErrSignInKeysLocked, signInFieldKey(1))
 }
 
+// An encrypted set opens at its own place only: an older one cannot be moved
+// behind the newest, under which new records are made. Sets that were readable
+// get their place bound when they are encrypted.
+func TestAKeySetAtAnotherPlaceStopsTheStart(t *testing.T) {
+	for name, first := range map[string][]byte{"encrypted from the first start": signInFieldKey(1), "readable at first": nil} {
+		t.Run(name, func(t *testing.T) {
+			store := openTestStore(t)
+			openKeys(t, store, first)
+			if _, err := ReplaceSignInKeys(context.Background(), store, first, nil, true, false); err != nil {
+				t.Fatal(err)
+			}
+			own := openKeys(t, store, signInFieldKey(1))
+			rows := storedKeyRows(t, store)
+			if len(rows) != 2 || rows[0].Seq != 1 || rows[1].Seq != 2 {
+				t.Fatalf("the sets are not at the places 1 and 2: %d sets", len(rows))
+			}
+			at := func(row models.OpaqueServerKeys, seq int64) models.OpaqueServerKeys {
+				row.Seq = seq
+				return row
+			}
+			for name, moved := range map[string][]models.OpaqueServerKeys{
+				"places exchanged":         {at(rows[1], 1), at(rows[0], 2)},
+				"the older one at the end": {rows[1], at(rows[0], 3)},
+				"the older one alone":      {at(rows[0], 2)},
+			} {
+				t.Run(name, func(t *testing.T) {
+					writeKeyRows(t, store, moved...)
+					refusesToOpen(t, store, ErrSignInKeysLocked, signInFieldKey(1))
+					refusesToOpen(t, store, ErrSignInKeysLocked, signInFieldKey(2), signInFieldKey(1))
+				})
+			}
+			writeKeyRows(t, store, rows...)
+			if again := openKeys(t, store, signInFieldKey(1)); !reflect.DeepEqual(again.Sets, own.Sets) {
+				t.Fatal("the sets at their own places are other keys")
+			}
+		})
+	}
+}
+
 func TestADamagedKeySetStopsTheStart(t *testing.T) {
 	store := openTestStore(t)
 	good := openKeys(t, store, nil).Sets[0]
@@ -198,15 +238,15 @@ func TestADamagedKeySetStopsTheStart(t *testing.T) {
 		"private key too big": base64.StdEncoding.EncodeToString(append(append(bytes.Clone(raw[:32]), bytes.Repeat([]byte{0xff}, 32)...), raw[64:]...)),
 	} {
 		t.Run(name, func(t *testing.T) {
-			writeKeyRows(t, store, models.OpaqueServerKeys{KeyID: good.ID, Keys: readable})
+			writeKeyRows(t, store, models.OpaqueServerKeys{Seq: 1, KeyID: good.ID, Keys: readable})
 			refusesToOpen(t, store, ErrSignInKeysDamaged, nil)
 			refusesToOpen(t, store, ErrSignInKeysDamaged, signInFieldKey(1))
 
-			sealed, err := security.EncryptField(readable, signInFieldKey(1), signInKeySetAAD(good.ID))
+			sealed, err := security.EncryptField(readable, signInFieldKey(1), signInKeySetAAD(1, good.ID))
 			if err != nil {
 				t.Fatal(err)
 			}
-			writeKeyRows(t, store, models.OpaqueServerKeys{KeyID: good.ID, Sealed: true, Keys: sealed})
+			writeKeyRows(t, store, models.OpaqueServerKeys{Seq: 1, KeyID: good.ID, Sealed: true, Keys: sealed})
 			refusesToOpen(t, store, ErrSignInKeysDamaged, signInFieldKey(1))
 		})
 	}
@@ -216,12 +256,36 @@ func TestADamagedKeySetStopsTheStart(t *testing.T) {
 // the one that does is not encrypted anew halfway.
 func TestOneLostKeySetStopsTheStart(t *testing.T) {
 	store := openTestStore(t)
-	openKeys(t, store, signInFieldKey(1))
-	lost := storedKeyRows(t, store)[0]
-	writeKeyRows(t, store)
-	openKeys(t, store, signInFieldKey(2))
-	writeKeyRows(t, store, storedKeyRows(t, store)[0], lost)
+	writeKeyRows(t, store, newKeyRow(t, 1, signInFieldKey(2)), newKeyRow(t, 2, signInFieldKey(1)))
 	refusesToOpen(t, store, ErrSignInKeysLocked, signInFieldKey(3), signInFieldKey(2))
+}
+
+func newKeyRow(t *testing.T, seq int64, fieldKey []byte) models.OpaqueServerKeys {
+	t.Helper()
+	_, row, err := newSignInKeySet(seq, fieldKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+// A known limit: each set is bound to its id and its place, and nothing says how
+// many there are. Without the newest one the one before it is the newest. The
+// start warns when a record needs a set that is gone
+// (TestAStartWarnsOfRecordsWhoseKeysAreGone).
+func TestAMissingSetAloneDoesNotStopTheStart(t *testing.T) {
+	store := openTestStore(t)
+	openKeys(t, store, signInFieldKey(1))
+	if _, err := ReplaceSignInKeys(context.Background(), store, signInFieldKey(1), nil, true, false); err != nil {
+		t.Fatal(err)
+	}
+	rows, both := storedKeyRows(t, store), openKeys(t, store, signInFieldKey(1))
+	for i := range rows {
+		writeKeyRows(t, store, rows[i])
+		if left := openKeys(t, store, signInFieldKey(1)); !reflect.DeepEqual(left.Sets, both.Sets[i:i+1]) {
+			t.Fatalf("set %d does not open alone", i)
+		}
+	}
 }
 
 // Records without any key set are no first start: the keys were lost, and new
@@ -242,7 +306,7 @@ func TestRecordsWithoutKeysStopTheStart(t *testing.T) {
 			e := enrollForReset(t)
 			store := e.auth.store
 			// A record is stored only beside its key set.
-			writeKeyRows(t, store, models.OpaqueServerKeys{KeyID: "00112233445566aa", Keys: "lost later"})
+			writeKeyRows(t, store, models.OpaqueServerKeys{Seq: 1, KeyID: "00112233445566aa", Keys: "lost later"})
 			storeRecord(t, e)
 			writeKeyRows(t, store)
 			refusesToOpen(t, store, ErrSignInKeysMissing, signInFieldKey(1))
@@ -357,7 +421,13 @@ func TestReplacingKeysDropsOnlyTheLostOnes(t *testing.T) {
 		}
 	}
 
-	found, err := ReplaceSignInKeys(ctx, store, signInFieldKey(2), nil, true, true)
+	// A report encrypts nothing anew, also when a previous key opens the set.
+	found, err := ReplaceSignInKeys(ctx, store, signInFieldKey(2), [][]byte{signInFieldKey(1)}, false, true)
+	if err != nil || found != (SignInKeysReplacement{Opened: 1}) || !reflect.DeepEqual(storedKeyRows(t, store), before) {
+		t.Fatalf("unconfirmed, under a previous key: %+v, %v, or the keys changed", found, err)
+	}
+
+	found, err = ReplaceSignInKeys(ctx, store, signInFieldKey(2), nil, true, true)
 	if err != nil || found != (SignInKeysReplacement{Lost: 1}) {
 		t.Fatalf("confirmed: %+v, %v", found, err)
 	}
@@ -375,6 +445,43 @@ func TestReplacingKeysDropsOnlyTheLostOnes(t *testing.T) {
 	if len(both.Sets) != 2 || !reflect.DeepEqual(both.Sets[0], second.Sets[0]) {
 		t.Fatalf("got %d sets, or the older one is not first", len(both.Sets))
 	}
+
+	// Lost and open sets together: the open ones stay as they are and in order,
+	// the lost ones around them go. The new set comes after every set there was,
+	// the lost ones too, so that no place is given twice.
+	rows := storedKeyRows(t, store)
+	if len(rows) != 2 || rows[0].Seq != 2 || rows[1].Seq != 3 {
+		t.Fatalf("the kept set and the new one are not at the places 2 and 3: %d sets", len(rows))
+	}
+	writeKeyRows(t, store, before[0], rows[0], rows[1], newKeyRow(t, 4, signInFieldKey(9)))
+	if _, err = ReplaceSignInKeys(ctx, store, signInFieldKey(3), nil, true, false); !errors.Is(err, ErrSignInKeysLocked) {
+		t.Fatalf("a lost set among open ones, the loss not accepted: %v", err)
+	}
+	found, err = ReplaceSignInKeys(ctx, store, signInFieldKey(3), nil, true, true)
+	if err != nil || found != (SignInKeysReplacement{Opened: 2, Lost: 2}) {
+		t.Fatalf("lost sets among open ones: %+v, %v", found, err)
+	}
+	if left := storedKeyRows(t, store); len(left) != 3 || !reflect.DeepEqual(left[:2], rows) || left[2].Seq != 5 {
+		t.Fatalf("got %d sets, or the open ones changed, or the new one is not the fifth", len(left))
+	}
+	if keys := openKeys(t, store, signInFieldKey(3)); !reflect.DeepEqual(keys.Sets[:2], both.Sets) || keys.Sets[2].ID == lost.ID {
+		t.Fatal("the open sets are not the same keys in the same order, or the lost one came back")
+	}
+}
+
+// After the last place there is none, and a new set at any other would not be
+// the newest: the command must not report it as made.
+func TestNoKeySetIsAddedAfterTheLastPlace(t *testing.T) {
+	store := openTestStore(t)
+	openKeys(t, store, signInFieldKey(1))
+	writeKeyRows(t, store, storedKeyRows(t, store)[0], newKeyRow(t, math.MaxInt64, signInFieldKey(9)))
+	before := storedKeyRows(t, store)
+	if _, err := ReplaceSignInKeys(context.Background(), store, signInFieldKey(1), nil, true, true); !errors.Is(err, ErrSignInKeysDamaged) {
+		t.Fatalf("got %v, want %v", err, ErrSignInKeysDamaged)
+	}
+	if !reflect.DeepEqual(storedKeyRows(t, store), before) {
+		t.Fatal("a refused command changed the keys")
+	}
 }
 
 // Whoever can write to the database once must not get a key set of their own
@@ -383,6 +490,7 @@ func TestAReadableKeySetBesideAnEncryptedOneIsRefused(t *testing.T) {
 	store := openTestStore(t)
 	openKeys(t, store, nil)
 	slipped := storedKeyRows(t, store)[0]
+	slipped.Seq = 2
 	writeKeyRows(t, store)
 	own := openKeys(t, store, signInFieldKey(1))
 	if own.WereReadable {

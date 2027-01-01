@@ -40,6 +40,14 @@ func openSignInKeys(ctx context.Context, store *db.Store, cfg config.Config) (*o
 	if keys.WereReadable {
 		log.Print("the server's sign-in keys were stored unencrypted and are encrypted under FIELD_ENCRYPTION_KEY now; destroy older copies of the database")
 	}
+	orphans, err := store.CountOpaqueRecordsWithoutKeys(ctx)
+	if err != nil {
+		return nil, err // codecov:ignore -- OpenSignInKeys has just read and written the same tables; needs a failure between the two.
+	}
+	// No stop: `replace-sign-in-keys -delete-lost` leaves such records on purpose.
+	if orphans > 0 {
+		log.Printf("WARNING: %d accounts or held password resets need a set of the server's sign-in keys that the database no longer holds, and these people can sign in only after a reset with the recovery code; if you did not delete it with `replace-sign-in-keys -delete-lost`, somebody else changed the database: restore it from a backup (docs/troubleshooting.md)", orphans)
+	}
 	return server, nil
 }
 
