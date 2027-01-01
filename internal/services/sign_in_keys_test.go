@@ -484,23 +484,63 @@ func TestNoKeySetIsAddedAfterTheLastPlace(t *testing.T) {
 	}
 }
 
-// A set at the last place that does not open is deleted with the other lost
-// ones. If it blocked the command, nothing could make the server start again.
-func TestALostSetAtTheLastPlaceDoesNotBlockNewKeys(t *testing.T) {
-	store := openTestStore(t)
-	openKeys(t, store, signInFieldKey(1))
-	own := storedKeyRows(t, store)[0]
-	writeKeyRows(t, store, own, newKeyRow(t, math.MaxInt64, signInFieldKey(9)))
-	refusesToOpen(t, store, ErrSignInKeysLocked, signInFieldKey(1))
+// A set that does not open, at a place the server never gives, is deleted with
+// the other lost ones. If it counted, the command would refuse, or put the new
+// set where no later one has a place.
+func TestALostSetAtAnImpossiblePlaceDoesNotBlockNewKeys(t *testing.T) {
+	for name, place := range map[string]int64{"the last": math.MaxInt64, "the one before it": math.MaxInt64 - 1} {
+		t.Run(name, func(t *testing.T) {
+			store := openTestStore(t)
+			openKeys(t, store, signInFieldKey(1))
+			own := storedKeyRows(t, store)[0]
+			writeKeyRows(t, store, own, newKeyRow(t, place, signInFieldKey(9)))
+			refusesToOpen(t, store, ErrSignInKeysLocked, signInFieldKey(1))
 
-	found, err := ReplaceSignInKeys(context.Background(), store, signInFieldKey(1), nil, true, true)
-	if err != nil || found != (SignInKeysReplacement{Opened: 1, Lost: 1}) {
-		t.Fatalf("got %+v, %v", found, err)
+			found, err := ReplaceSignInKeys(context.Background(), store, signInFieldKey(1), nil, true, true)
+			if err != nil || found != (SignInKeysReplacement{Opened: 1, Lost: 1}) {
+				t.Fatalf("got %+v, %v", found, err)
+			}
+			if rows := storedKeyRows(t, store); len(rows) != 2 || rows[0] != own || rows[1].Seq != 2 {
+				t.Fatalf("got %d sets, or the open one changed, or the new one is not the second", len(rows))
+			}
+			openKeys(t, store, signInFieldKey(1))
+		})
 	}
-	if rows := storedKeyRows(t, store); len(rows) != 2 || rows[0] != own || rows[1].Seq != 2 {
-		t.Fatalf("got %d sets, or the open one changed, or the new one is not the second", len(rows))
+}
+
+// The start goes by the numbers of the places, not by the order in which a
+// changed table returns its rows.
+func TestSetsOutOfTheOrderOfTheirPlacesStopTheStart(t *testing.T) {
+	for name, tc := range map[string]struct {
+		fieldKey []byte
+		place    string
+	}{
+		"the older one last":      {signInFieldKey(1), `iif(seq = 1, '1', seq)`},
+		"two at one place, plain": {nil, `1`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store, dbPath := openFileBackedTestStore(t)
+			openKeys(t, store, tc.fieldKey)
+			if _, err := ReplaceSignInKeys(context.Background(), store, tc.fieldKey, nil, true, false); err != nil {
+				t.Fatal(err)
+			}
+			own := openKeys(t, store, tc.fieldKey)
+			execRawSQL(t, dbPath, `CREATE TABLE changed AS SELECT `+tc.place+` AS seq, key_id, sealed, keys FROM opaque_server_keys`)
+			execRawSQL(t, dbPath, `DROP TABLE opaque_server_keys`)
+			execRawSQL(t, dbPath, `ALTER TABLE changed RENAME TO opaque_server_keys`)
+			refusesToOpen(t, store, ErrSignInKeysDamaged, tc.fieldKey)
+			if tc.fieldKey == nil {
+				return
+			}
+
+			if _, err := ReplaceSignInKeys(context.Background(), store, tc.fieldKey, nil, true, false); err != nil {
+				t.Fatalf("new keys on purpose: %v", err)
+			}
+			if again := openKeys(t, store, tc.fieldKey); len(again.Sets) != 3 || !reflect.DeepEqual(again.Sets[:2], own.Sets) {
+				t.Fatalf("got %d sets, or the kept ones are not in their order", len(again.Sets))
+			}
+		})
 	}
-	openKeys(t, store, signInFieldKey(1))
 }
 
 // Whoever can write to the database once must not get a key set of their own

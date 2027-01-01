@@ -69,9 +69,10 @@ func isReadable(row models.OpaqueServerKeys) bool { return !row.Sealed }
 // field key are encrypted under the current one in the same transaction. A set
 // that cannot be opened is an error and nothing is written: new keys in its
 // place would shut out every account with a password. So are registration
-// records without any key set, and a readable set beside an encrypted one: the
-// server never stores the two together, and whoever slipped it in would know
-// the keys of every new record.
+// records without any key set, sets read in another order than that of their
+// places, and a readable set beside an encrypted one: the server never stores
+// the two together, and whoever slipped it in would know the keys of every new
+// record.
 func OpenSignInKeys(ctx context.Context, store *db.Store, fieldKey []byte, previousFieldKeys [][]byte) (SignInKeys, error) {
 	// Read before the keys: a record is written only while its key set is
 	// stored, so of two servers that start at once none takes the records of the
@@ -100,6 +101,11 @@ func OpenSignInKeys(ctx context.Context, store *db.Store, fieldKey []byte, previ
 			return []models.OpaqueServerKeys{row}, nil
 		}
 		for i, row := range stored {
+			// The last set makes new records, so its place is checked here and
+			// not left to the order in which the rows come.
+			if i > 0 && row.Seq <= stored[i-1].Seq {
+				return nil, fmt.Errorf("the sign-in key sets are not in the order of their places: %w", ErrSignInKeysDamaged)
+			}
 			set, current, err := openSignInKeySet(row, fieldKey, previousFieldKeys)
 			if err != nil {
 				return nil, fmt.Errorf("sign-in key set %s: %w", row.KeyID, err)
@@ -115,6 +121,11 @@ func OpenSignInKeys(ctx context.Context, store *db.Store, fieldKey []byte, previ
 	return keys, nil
 }
 
+// lastCountedPlace is beyond every place the server gives, one per replacement.
+// A lost set after it was put there by somebody else, and counting it would
+// leave no place for the new set or for the one after that.
+const lastCountedPlace = 1 << 32
+
 // SignInKeysReplacement counts the key sets ReplaceSignInKeys found.
 type SignInKeysReplacement struct {
 	Opened, Lost int
@@ -127,9 +138,9 @@ type SignInKeysReplacement struct {
 // password with the recovery code. Otherwise they are ErrSignInKeysLocked, and
 // so is an encrypted set without a field key in any case: that is a forgotten
 // variable, and the new set would be stored readable. Kept sets stay at their
-// places, and the new one comes after every set there was, so that no place is
-// given twice. After a kept set at the last possible place there is none, which
-// is ErrSignInKeysDamaged. Without confirmed it only counts.
+// places, and the new one comes after every set the server made, so that no
+// place is given twice. After a kept set at the last possible place there is
+// none, which is ErrSignInKeysDamaged. Without confirmed it only counts.
 func ReplaceSignInKeys(ctx context.Context, store *db.Store, fieldKey []byte, previousFieldKeys [][]byte, confirmed, deleteLost bool) (SignInKeysReplacement, error) {
 	var found SignInKeysReplacement
 	err := store.RewriteOpaqueServerKeys(ctx, func(stored []models.OpaqueServerKeys) ([]models.OpaqueServerKeys, error) {
@@ -142,9 +153,7 @@ func ReplaceSignInKeys(ctx context.Context, store *db.Store, fieldKey []byte, pr
 			if opens {
 				kept = append(kept, current)
 			}
-			// A lost set at the last place must not block the command that
-			// deletes it: nothing else makes the server start again.
-			if opens || row.Seq < math.MaxInt64 {
+			if opens || row.Seq <= lastCountedPlace {
 				newest = max(newest, row.Seq)
 			}
 		}

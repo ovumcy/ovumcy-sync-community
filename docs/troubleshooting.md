@@ -123,9 +123,10 @@ needs the recovery code that was shown at that reset; the earlier one no longer 
 
 ## Startup fails: `sign_in_keys_damaged`
 
-**Cause.** A stored set of sign-in keys was read, but it is not a valid one, or an unencrypted set stands
-beside an encrypted one, which the server never writes: the database file is damaged or somebody
-changed it. If it was not you, find out who can write to the file.
+**Cause.** A stored set of sign-in keys was read, but it is not a valid one, an unencrypted set stands
+beside an encrypted one, or the sets are not in the order of their places. The server never writes the
+last two: the database file is damaged or somebody changed it. If it was not you, find out who can write
+to the file.
 
 **Fix.** Restore the database from a backup. If there is none, make new keys as described above. When
 that command says that a key set is stored at the last possible place, only a backup helps.
