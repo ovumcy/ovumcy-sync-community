@@ -913,8 +913,12 @@ paths:
         Requires the current password and, on a TOTP-enrolled account, a
         current TOTP `code` (a reset with the new recovery code clears TOTP,
         so the password alone must not rotate it). The code attempt counts
-        toward the step-up TOTP budget. Pending password-reset tokens are
-        deleted; existing sessions are left untouched.
+        toward the step-up TOTP budget. The same write deletes every session
+        of the account, the caller's included, plus its pending reset tokens
+        and TOTP challenges: once the answer is sent, the bearer that made the
+        request answers `401 unauthorized`. Show the new code first, then ask
+        for a sign-in. The password and TOTP stay as they are. A refused
+        request ends no session.
       security:
         - sessionBearerAuth: []
       parameters:
@@ -927,7 +931,7 @@ paths:
               $ref: "#/components/schemas/RegenerateRecoveryCodeRequest"
       responses:
         "200":
-          description: New plaintext recovery code.
+          description: New plaintext recovery code. Every session of the account has ended.
           content:
             application/json:
               schema:
@@ -935,7 +939,7 @@ paths:
         "400":
           $ref: "#/components/responses/InvalidStepUpBody"
         "401":
-          description: Missing/invalid session, wrong current password, or a missing/wrong/replayed TOTP code on an enrolled account.
+          description: Missing/invalid session (also when another regeneration ended it while this request was in flight), wrong current password, or a missing/wrong/replayed TOTP code on an enrolled account.
           content:
             application/json:
               schema:

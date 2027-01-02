@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ovumcy/ovumcy-sync-community/internal/db"
 	"github.com/ovumcy/ovumcy-sync-community/internal/models"
 	"github.com/ovumcy/ovumcy-sync-community/internal/security"
 )
@@ -25,16 +26,21 @@ func (a afterCode) VerifyAccountCode(ctx context.Context, account models.Account
 	return nil
 }
 
-// A regeneration that loses to another one says so while the caller's session
-// is live, and answers unauthorized only when it is not.
+// A regeneration that loses to a write which keeps the caller's session says
+// so. One that loses to another regeneration has no session any more and
+// answers unauthorized.
 func TestRegenerateRecoveryCodeNamesALostRace(t *testing.T) {
 	for _, testCase := range []struct {
-		name           string
-		sessionRevoked bool
-		want           error
+		name string
+		land func(ctx context.Context, store *db.Store, account models.Account, session, winner string) error
+		want error
 	}{
-		{"live session", false, ErrRecoveryCodeChanged},
-		{"revoked session", true, ErrUnauthorized},
+		{"password change by the same session", func(ctx context.Context, store *db.Store, account models.Account, session, winner string) error {
+			return store.ChangeAccountPassword(ctx, account.ID, account.PasswordHash, account.RecoveryCodeHash, account.PasswordHash, winner, session)
+		}, ErrRecoveryCodeChanged},
+		{"another regeneration", func(ctx context.Context, store *db.Store, account models.Account, session, winner string) error {
+			return store.UpdateAccountRecoveryCodeHash(ctx, account.ID, session, account.RecoveryCodeHash, account.PasswordHash, winner)
+		}, ErrUnauthorized},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			auth, totp, now := fixedTOTPClock(t)
@@ -49,13 +55,8 @@ func TestRegenerateRecoveryCodeNamesALostRace(t *testing.T) {
 				if err != nil {
 					t.Fatalf("find account: %v", err)
 				}
-				if err := auth.store.UpdateAccountRecoveryCodeHash(ctx, accountID, session, account.RecoveryCodeHash, account.PasswordHash, winner); err != nil {
-					t.Fatalf("the other regeneration: %v", err)
-				}
-				if testCase.sessionRevoked {
-					if _, err := auth.store.DeleteSessionByTokenHash(ctx, session); err != nil {
-						t.Fatalf("revoke the session: %v", err)
-					}
+				if err := testCase.land(ctx, auth.store, account, session, winner); err != nil {
+					t.Fatalf("the winning write: %v", err)
 				}
 			}}
 

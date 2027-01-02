@@ -300,6 +300,13 @@ if [[ -z "${regenerated_recovery_code}" ]] || [[ "${regenerated_recovery_code}" 
   exit 1
 fi
 
+post_regenerate_status="$(curl -s -o /dev/null -w '%{http_code}' "${BASE_URL}/sync/capabilities" \
+  -H "Authorization: Bearer ${post_reset_session_token}")"
+if [[ "${post_regenerate_status}" != "401" ]]; then
+  echo "expected regenerate to revoke all sessions, got ${post_regenerate_status}" >&2
+  exit 1
+fi
+
 prev_recovery_status="$(curl -s -o /dev/null -w '%{http_code}' -X POST "${BASE_URL}/auth/forgot-password" \
   -H 'Content-Type: application/json' \
   -d "{\"login\":\"${LOGIN}\",\"recovery_code\":\"${rotated_recovery_code}\"}")"

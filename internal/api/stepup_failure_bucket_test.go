@@ -74,7 +74,7 @@ func TestStepUpBucketKeepsOnlyWrongPasswords(t *testing.T) {
 	// the bucket as they found it.
 	performJSONRequest(t, handler, right["disable"].method, right["disable"].path, right["disable"].body,
 		token, http.StatusConflict)
-	performJSONRequest(t, handler, right["regen"].method, right["regen"].path, right["regen"].body,
+	performJSONRequest(t, handler, right["enroll"].method, right["enroll"].path, right["enroll"].body,
 		token, http.StatusOK)
 
 	performJSONRequest(t, handler, wrong["change"].method, wrong["change"].path, wrong["change"].body,

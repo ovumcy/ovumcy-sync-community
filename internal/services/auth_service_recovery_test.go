@@ -338,8 +338,7 @@ func TestRegenerateRecoveryCodeRotatesCode(t *testing.T) {
 }
 
 // TestRegenerateRecoveryCodeInvalidatesPendingResetToken: a reset token
-// issued against the old code must die with the rotation, while sessions
-// survive it.
+// issued against the old code must die with the rotation.
 func TestRegenerateRecoveryCodeInvalidatesPendingResetToken(t *testing.T) {
 	store := openTestStore(t)
 	service := NewAuthService(store, 24*time.Hour)
@@ -360,9 +359,6 @@ func TestRegenerateRecoveryCodeInvalidatesPendingResetToken(t *testing.T) {
 
 	if _, err := service.ResetPassword(ctx, forgot.ResetToken, "attacker chosen password"); err != ErrInvalidResetToken {
 		t.Fatalf("expected the pre-rotation reset token to be invalid, got %v", err)
-	}
-	if _, err := service.Authenticate(ctx, registerResult.SessionToken); err != nil {
-		t.Fatalf("expected the session to survive regeneration, got %v", err)
 	}
 }
 

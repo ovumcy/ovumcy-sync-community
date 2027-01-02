@@ -178,6 +178,8 @@ Notes on the table:
 | --- | --- | --- |
 | Change password (needs password, plus a current code on an enrolled account) | all except the caller's current session; the recovery code rotates (returned once in the response), pending reset tokens and TOTP challenges are deleted, and a pending enrollment secret is discarded, in one transaction | `AuthService.ChangePassword`, `Store.ChangeAccountPassword` |
 | Reset password (recovery code flow) | all; pending TOTP challenges and reset tokens are deleted too, and the password and recovery code rotate | `AuthService.ResetPassword` |
+| Recovery-code regeneration (needs password, plus a current code on an enrolled account) | all, the caller's included; pending TOTP challenges and reset tokens are deleted too, in the transaction that rotates the code | `AuthService.RegenerateRecoveryCode`, `Store.UpdateAccountRecoveryCodeHash` |
+| Cancel of a held reset (same step-up) | all, the caller's included; the recovery code rotates, and pending TOTP challenges and reset tokens are deleted too | `AuthService.CancelPendingPasswordReset` |
 | TOTP enrollment verified | all except the caller's current session; the recovery code rotates (returned once in the response) and pending reset tokens are deleted, in the transaction that enables TOTP | `TOTPService.CompleteEnrollment`, `Store.EnableTOTPAndRotateRecoveryCode` |
 | TOTP disabled (needs password and current code) | all | `TOTPService.Disable` |
 | Entitlement lapse signal (`active=false`) | all | `ManagedBridgeService.SetAccountLapseSignal` |
@@ -185,9 +187,10 @@ Notes on the table:
 | Sign-in past `MAX_SESSIONS_PER_ACCOUNT` (password login, TOTP challenge, managed-bridge session) | the account's sessions beyond the cap, expired or idle ones first, then the oldest by creation (not by last use), never the one just minted, in the minting transaction | `Store.mintCappedSession` |
 | Account delete | everything for the account (cascade) | `AuthService.DeleteAccount` |
 
-Recovery-code regeneration and TOTP enroll-start leave sessions untouched; the revocation for enrollment
-happens at verify. Regeneration does delete pending reset tokens, so a token issued against the old code
-cannot outlive the rotation.
+TOTP enroll-start leaves sessions untouched; the revocation for enrollment happens at verify.
+Recovery-code regeneration spares no session because it answers a leaked code, and a session obtained
+with that code cannot be told apart from the caller's. Its response still carries the new code; the
+client then signs in again.
 
 ### Idle sessions
 

@@ -35,6 +35,11 @@ func TestCompleteEnrollmentRotatesRecoveryCodeIssuedBeforeEnrollment(t *testing.
 	if _, err := authService.RegenerateRecoveryCode(ctx, registered.AccountID, StepUp{SessionTokenHash: security.HashToken(registered.SessionToken), CurrentPassword: password}, ""); err != nil {
 		t.Fatalf("regenerate: %v", err)
 	}
+	// The regeneration ended the session of the registration.
+	registered, err = authService.Login(ctx, login, password)
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
 	preEnrollRecovery, err := authService.ChangePassword(ctx, registered.AccountID, security.HashToken(registered.SessionToken), password, newPassword, "")
 	if err != nil {
 		t.Fatalf("change password: %v", err)

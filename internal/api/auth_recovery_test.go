@@ -301,6 +301,48 @@ func TestRegenerateRecoveryCodeEndpointSucceeds(t *testing.T) {
 	)
 }
 
+func TestRegenerateRecoveryCodeEndpointSignsOutEveryDevice(t *testing.T) {
+	handler := newTestServer(t)
+	registered := registerOwner(t, handler)
+	signIn := func() string {
+		t.Helper()
+		var login registerPayload
+		decodeResponse(t, performJSONRequest(t, handler, http.MethodPost, "/auth/login", map[string]string{
+			"login":    "owner@example.com",
+			"password": "correct horse battery staple",
+		}, "", http.StatusOK).Body.Bytes(), &login)
+		return login.SessionToken
+	}
+	secondDevice := signIn()
+	var other registerPayload
+	decodeResponse(t, performJSONRequest(t, handler, http.MethodPost, "/auth/register", map[string]string{
+		"login":    "other@example.com",
+		"password": "correct horse battery staple",
+	}, "", http.StatusCreated).Body.Bytes(), &other)
+
+	regenerate := func(session, password string, status int) {
+		t.Helper()
+		performJSONRequest(t, handler, http.MethodPost, "/auth/recovery-code/regenerate",
+			map[string]string{"current_password": password}, session, status)
+	}
+	capabilities := func(session string, status int) {
+		t.Helper()
+		performJSONRequest(t, handler, http.MethodGet, "/sync/capabilities", nil, session, status)
+	}
+
+	regenerate(registered.SessionToken, "wrong password", http.StatusUnauthorized)
+	capabilities(registered.SessionToken, http.StatusOK)
+	capabilities(secondDevice, http.StatusOK)
+
+	regenerate(registered.SessionToken, "correct horse battery staple", http.StatusOK)
+	capabilities(registered.SessionToken, http.StatusUnauthorized)
+	capabilities(secondDevice, http.StatusUnauthorized)
+	capabilities(other.SessionToken, http.StatusOK)
+
+	// The password still signs in.
+	capabilities(signIn(), http.StatusOK)
+}
+
 func TestRegenerateRecoveryCodeEndpointRejectsWrongPassword(t *testing.T) {
 	handler := newTestServer(t)
 	registered := registerOwner(t, handler)

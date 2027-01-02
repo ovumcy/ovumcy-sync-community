@@ -224,7 +224,12 @@ func TestSpentSignInBudgetLeavesInSessionStepUpsReachable(t *testing.T) {
 		t.Fatalf("regenerate with a spent sign-in budget: %v", err)
 	}
 	next := start.Add(security.TOTPStepSeconds * time.Second)
-	if err := totp.Disable(owner, accountID, StepUp{SessionTokenHash: sessionHash, CurrentPassword: totpWindowTestPassword, TOTPCode: codeAt(next)}); err != nil {
+	// The regeneration ended the first session.
+	second, err := auth.createSession(owner, accountID, next)
+	if err != nil {
+		t.Fatalf("create a second session: %v", err)
+	}
+	if err := totp.Disable(owner, accountID, StepUp{SessionTokenHash: security.HashToken(second.SessionToken), CurrentPassword: totpWindowTestPassword, TOTPCode: codeAt(next)}); err != nil {
 		t.Fatalf("disable with a spent sign-in budget: %v", err)
 	}
 }
