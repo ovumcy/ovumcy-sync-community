@@ -85,6 +85,12 @@ func logSweepError(ctx context.Context, sweep string, err error) {
 	logging.Errorf("%s: %v", sweep, err)
 }
 
+func closeDatabase(store io.Closer) {
+	if err := store.Close(); err != nil {
+		logging.Errorf("close database: %v", err)
+	}
+}
+
 func shutdownSignal() <-chan os.Signal {
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
@@ -132,11 +138,7 @@ func runMigrate(cfg config.Config) error {
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
-	defer func() {
-		if closeErr := store.Close(); closeErr != nil {
-			logging.Errorf("close database: %v", closeErr)
-		}
-	}()
+	defer closeDatabase(store)
 
 	// No deadline: an index build over a large table may run for minutes, and
 	// a cut-short migration only rolls back to be redone. Each lock wait is
@@ -200,11 +202,7 @@ func runServe(cfg config.Config) error {
 	if err != nil {
 		return fmt.Errorf("open database: %w", err)
 	}
-	defer func() {
-		if closeErr := store.Close(); closeErr != nil {
-			logging.Errorf("close database: %v", closeErr)
-		}
-	}()
+	defer closeDatabase(store)
 
 	readyCtx, readyCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer readyCancel()
