@@ -95,17 +95,26 @@ last release to the new build and back.
    docker compose stop ovumcy-sync-community
    ```
 
-3. Back up the database. A clean stop leaves everything in the one file; if the last log lines say
-   `wal checkpoint blocked`, it did not: see [backup-restore.md](backup-restore.md). Note the name
-   that the last command prints:
+3. Back up the database. A clean stop leaves everything in the one file, so the copy is complete.
+   After a stop that was cut short, or while another program holds the file open, the newest writes
+   can still be in the `-wal` file beside it; the commands then make no copy and say so. Note the
+   name they print:
 
-   <!-- steps: upgrade -->
+   <!-- steps: upgrade backup -->
    ```bash
    backup=./backup/before-upgrade-$(date +%Y%m%d-%H%M%S).sqlite
    sudo mkdir -p ./backup
-   sudo cp ./data/ovumcy-sync-community.sqlite "$backup"
-   echo "$backup"
+   if sudo test -s ./data/ovumcy-sync-community.sqlite-wal; then
+     echo "NO BACKUP MADE: writes are still in the -wal file"
+     false
+   else
+     sudo cp ./data/ovumcy-sync-community.sqlite "$backup" && echo "$backup"
+   fi
    ```
+
+   If no backup was made, do not go on. Close any other program that has the database open, start the
+   old server once more with `docker compose start ovumcy-sync-community`, and repeat from step 2.
+   Other ways to copy the database are in [backup-restore.md](backup-restore.md).
 
 4. Run migrations once against the volume:
 
@@ -177,8 +186,8 @@ everything written since is lost.
 
    <!-- steps: rollback -->
    ```bash
-   sudo cp ./backup/before-upgrade-<time>.sqlite ./data/ovumcy-sync-community.sqlite
-   sudo rm -f ./data/ovumcy-sync-community.sqlite-wal ./data/ovumcy-sync-community.sqlite-shm
+   sudo cp ./backup/before-upgrade-<time>.sqlite ./data/ovumcy-sync-community.sqlite &&
+     sudo rm -f ./data/ovumcy-sync-community.sqlite-wal ./data/ovumcy-sync-community.sqlite-shm
    ```
 
 3. Run `migrate` with the old image. It changes nothing on the right backup, and refuses with
@@ -190,8 +199,22 @@ everything written since is lost.
    docker compose run --rm ovumcy-sync-community migrate
    ```
 
-4. End the sessions and drop the waiting password resets that the backup brought back, with the
-   commands under "Rollback limits".
+4. End the sessions that the backup brought back and drop its password resets: a session signed out or
+   revoked since the backup would work again. This needs the `sqlite3` command-line tool on the host;
+   `sudo` because `./data` belongs to the container's user (uid 65532) with mode 0700:
+
+   <!-- steps: rollback -->
+   ```bash
+   sudo sqlite3 ./data/ovumcy-sync-community.sqlite "DELETE FROM sessions; DELETE FROM password_reset_tokens;"
+   ```
+
+   Then drop the resets that are held for a delay. A build without them has no such table; the
+   command then reports `no such table`, and there is nothing to drop:
+
+   ```bash
+   sudo sqlite3 ./data/ovumcy-sync-community.sqlite "DELETE FROM pending_password_resets;"
+   ```
+
 5. Start the server, then check it as in step 6 of the upgrade; `IMAGE` must show the old digest:
 
    <!-- steps: rollback -->
@@ -447,17 +470,8 @@ in; `migrate` and the other commands end nothing.
   owner has cancelled, which would then complete at a later sign-in and remove 2FA. `serve` ends the
   sessions of managed accounts by itself (see above), but only from the first release after v0.4.7, and
   never those of self-hosted accounts. So after `migrate` and before you start the server on the
-  restored file, end every session and drop every waiting reset:
-
-  ```sh
-  sudo sqlite3 ./data/ovumcy-sync-community.sqlite "DELETE FROM sessions; DELETE FROM password_reset_tokens;"
-  sudo sqlite3 ./data/ovumcy-sync-community.sqlite "DELETE FROM pending_password_resets;"
-  ```
-
-  `sudo` because `./data` belongs to the container's user (uid 65532) with mode 0700.
-
-  A build without held resets has no such table, so the second command then reports
-  `no such table` and there is nothing to drop. Tell account owners to repeat any password,
+  restored file, end every session and drop every waiting reset with the commands in step 4 of
+  "Rollback procedure" above. Tell account owners to repeat any password,
   recovery-code or 2FA change they made after the backup, first of all one made because a
   credential had leaked.
 
