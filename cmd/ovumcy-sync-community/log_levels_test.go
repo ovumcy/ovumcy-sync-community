@@ -127,6 +127,23 @@ func TestASweepCutShortByTheShutdownIsNoError(t *testing.T) {
 	}
 }
 
+type closerFunc func() error
+
+func (c closerFunc) Close() error { return c() }
+
+func TestCloseDatabaseLogsAFailureAtErrorLevel(t *testing.T) {
+	sink := captureProcessLog(t)
+	closeDatabase(closerFunc(func() error { return nil }))
+	if logged := sink.String(); logged != "" {
+		t.Fatalf("a clean close logged %q", logged)
+	}
+	closeDatabase(closerFunc(func() error { return errors.New("disk I/O error") }))
+	entries := parseLogEntries(t, sink.String())
+	if len(entries) != 1 || entries[0] != (logEntry{Level: "ERROR", Msg: "close database: disk I/O error"}) {
+		t.Fatalf("log = %+v, want one ERROR with the cause", entries)
+	}
+}
+
 func TestServerErrorLogWritesWarnings(t *testing.T) {
 	sink := captureProcessLog(t)
 	newHTTPServer(config.Config{}, nil).ErrorLog.Printf("http: TLS handshake error from 198.51.100.7:52114: EOF")
