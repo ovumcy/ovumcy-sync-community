@@ -132,6 +132,11 @@ reflects the old code, `patchcov` reports your newest lines as covered, and CI
 same diff. This has bitten contributors more than once — always regenerate the
 profile fresh before trusting a local "gate OK".
 
+The gate judges commits. It refuses to answer (exit 2) while a Go file is not
+committed, when the commits since `BASE_REF` change no file, and when the profile
+does not list a changed file that holds statements. A change with no Go line to
+measure, documents only for one, passes with "nothing to cover".
+
 The one-liner that reproduces CI's coverage condition end to end:
 
 ```bash

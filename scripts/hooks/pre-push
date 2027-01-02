@@ -82,10 +82,12 @@ fi
 
 cat >&2 <<'EOF'
 
-pre-push: BLOCKED — patch-coverage gate failed (see the uncovered lines
-patchcov printed above). CI would reject this push for the same reason.
+pre-push: BLOCKED — the tests or the patch-coverage gate did not pass; the
+reason is printed above.
 
-Fix by either:
+If the gate could not judge (Go files not committed, no commit since the base),
+do what it says and push again. For uncovered lines, which CI would reject too,
+fix by either:
   - adding a test that exercises the uncovered line(s), or
   - for a genuinely unreachable line, annotating it with a trailing
     // codecov:ignore (or a // codecov:ignore:start ... :end block) stating
