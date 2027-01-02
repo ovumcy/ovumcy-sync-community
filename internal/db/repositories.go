@@ -635,7 +635,7 @@ func (s *Store) CheckpointAfterErase(ctx context.Context) {
 	var busy, walPages, checkpointedPages int
 	err := s.db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE);`).Scan(&busy, &walPages, &checkpointedPages)
 	if err != nil {
-		logging.Errorf("wal checkpoint after erase failed: %T", err)
+		logging.Failuref(ctx, "wal checkpoint after erase failed: %T", err)
 	} else if busy != 0 {
 		logging.Warnf("wal checkpoint after erase blocked by a concurrent connection")
 	}

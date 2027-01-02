@@ -116,17 +116,6 @@ func TestSweepLoopsLogFailuresAtErrorLevel(t *testing.T) {
 	}
 }
 
-func TestASweepCutShortByTheShutdownIsNoError(t *testing.T) {
-	sink := captureProcessLog(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	logSweepError(ctx, "expired-rows sweep", context.Canceled)
-	entries := parseLogEntries(t, sink.String())
-	if len(entries) != 1 || entries[0].Level != "WARN" {
-		t.Fatalf("log = %+v, want one WARN", entries)
-	}
-}
-
 type closerFunc func() error
 
 func (c closerFunc) Close() error { return c() }

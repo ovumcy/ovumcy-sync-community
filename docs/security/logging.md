@@ -12,7 +12,7 @@ logs; the security events below are the only per-request entries. Related:
 | Level | Meaning |
 | --- | --- |
 | `ERROR` | Something failed: a start or command that ended with an error, `not ready`, a sweep that failed, a database close or checkpoint that failed, a changed certificate that cannot be loaded, a 500, a panic. Alert on it |
-| `WARN` | It works, but look at it: a weak or missing key, accounts whose sign-in keys the database no longer holds, an exposed secret file, an account a sweep skipped, a sweep stopped at its cap, requests not drained at shutdown, a blocked checkpoint; also refused requests and what `net/http` reports about a connection (a failed TLS handshake), which any client can cause |
+| `WARN` | It works, but look at it: a weak or missing key, accounts whose sign-in keys the database no longer holds, an exposed secret file, an account a sweep skipped, a sweep stopped at its cap, requests not drained at shutdown, a blocked checkpoint, a sweep or a write cut short by the shutdown or by a client that hung up; also refused requests and what `net/http` reports about a connection (a failed TLS handshake), which any client can cause |
 | `INFO` | Notices and successes |
 
 ## Security events

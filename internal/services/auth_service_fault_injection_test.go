@@ -9,13 +9,17 @@ package services
 // dropped table, and raw-row corruption via a second connection).
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"log"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ovumcy/ovumcy-sync-community/internal/logging"
 	"github.com/ovumcy/ovumcy-sync-community/internal/security"
 )
 
@@ -118,6 +122,38 @@ func TestAuthenticateSurfacesFindSessionStoreError(t *testing.T) {
 	_, err := service.Authenticate(context.Background(), "any-session-token")
 	if err == nil || errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("expected a store-failure error, not ErrUnauthorized, got %v", err)
+	}
+}
+
+// The clock is read between the session lookup and the touch, so a clock that
+// cancels the request is a client that hangs up right there.
+func TestAClientThatHangsUpIsNoErrorInTheLog(t *testing.T) {
+	store := openTestStore(t)
+	service := NewAuthService(store, 24*time.Hour)
+	result, err := service.Register(context.Background(), "owner@example.com", "correct horse battery staple")
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	var sink bytes.Buffer
+	// SetDefault points the log package at the new logger too.
+	previous, previousWriter, previousFlags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(logging.NewJSONLogger(&sink))
+	t.Cleanup(func() {
+		slog.SetDefault(previous)
+		log.SetOutput(previousWriter)
+		log.SetFlags(previousFlags)
+	})
+	ctx, hangUp := context.WithCancel(context.Background())
+	service.now = func() time.Time {
+		hangUp()
+		return time.Now()
+	}
+	if _, err := service.Authenticate(ctx, result.SessionToken); !errors.Is(err, context.Canceled) {
+		t.Fatalf("authenticate = %v, want the cancelled request", err)
+	}
+	if logged := sink.String(); !strings.Contains(logged, `"level":"WARN","msg":"session touch failed: `) || strings.Contains(logged, "ERROR") {
+		t.Fatalf("log = %q, want the cut-short touch at WARN", logged)
 	}
 }
 

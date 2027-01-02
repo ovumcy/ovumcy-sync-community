@@ -75,16 +75,6 @@ func main() {
 	}
 }
 
-// logSweepError logs a failed sweep pass. A pass that the shutdown cut short is
-// not a failure an alert should fire on.
-func logSweepError(ctx context.Context, sweep string, err error) {
-	if ctx.Err() != nil {
-		logging.Warnf("%s: %v", sweep, err)
-		return
-	}
-	logging.Errorf("%s: %v", sweep, err)
-}
-
 func closeDatabase(store io.Closer) {
 	if err := store.Close(); err != nil {
 		logging.Errorf("close database: %v", err)
@@ -436,7 +426,7 @@ func runLapsedAccountSweepLoop(
 				)
 			}
 			if err != nil {
-				logSweepError(ctx, "lapsed-account sweep", err)
+				logging.Failuref(ctx, "lapsed-account sweep: %v", err)
 			}
 			next.Reset(interval)
 		}
@@ -528,7 +518,7 @@ func runInactiveAccountSweepLoop(ctx context.Context, sweeper inactiveAccountSwe
 				slog.Warn("inactive-account sweep could not erase an account; skipped until the next run", "account_id", accountID)
 			}
 			if err != nil {
-				logSweepError(ctx, "inactive-account sweep", err)
+				logging.Failuref(ctx, "inactive-account sweep: %v", err)
 			}
 			next.Reset(interval)
 		}
@@ -591,7 +581,7 @@ func runExpiredRowsSweepLoop(
 				)
 			}
 			if err != nil {
-				logSweepError(ctx, "expired-rows sweep", err)
+				logging.Failuref(ctx, "expired-rows sweep: %v", err)
 			}
 			next.Reset(interval)
 		}
