@@ -6,18 +6,32 @@
 // the git diff of the current branch against a base ref, then fails when any
 // added or modified Go line that is coverable (appears in the profile) has a
 // zero execution count. Test files and the scripts/ tooling tree are excluded.
-// Lines that do not appear in the profile at all are treated as non-coverable
-// and ignored, matching codecov's "coverable lines" semantics.
+// Lines that do not appear in the profile of their file are treated as
+// non-coverable and ignored, matching codecov's "coverable lines" semantics. A
+// file with statements that the profile does not list at all was never measured,
+// and the gate refuses to answer for it.
+//
+// It also refuses when there is no commit to judge and when Go files are not
+// committed: the lines come from the commits, the profile from the working
+// tree. A change that holds no such line, documents only for one, passes and
+// the gate says that it had nothing to cover.
 //
 // Usage (env): COVERAGE_FILE (default coverage.out), BASE_REF (default
-// origin/main). Exit 0 when clean, 1 when uncovered modified lines exist.
+// origin/main). Exit 0 when clean, 1 when uncovered modified lines exist, 2
+// when the gate cannot judge.
 package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
+	"go/ast"
+	"go/build"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -38,6 +52,11 @@ func main() {
 	coverageFile := envOr("COVERAGE_FILE", "coverage.out")
 	baseRef := envOr("BASE_REF", "origin/main")
 
+	changedFiles, err := committedChange(baseRef)
+	if err != nil {
+		fatalf("patch coverage gate could not judge: %v", err)
+	}
+
 	modulePath, err := readModulePath("go.mod")
 	if err != nil {
 		fatalf("read module path: %v", err)
@@ -55,20 +74,35 @@ func main() {
 	}
 	changed := parseDiffAddedLines(diffOut)
 
-	var uncovered []string
+	var uncovered, unmeasured []string
+	coverable := 0
 	for file, lines := range changed {
 		blocks, ok := coverage[file]
 		if !ok {
-			continue // file absent from the profile -> non-coverable (no-test pkg, tooling)
+			fileUnmeasured, err := unmeasuredLines(file, lines)
+			if err != nil {
+				fatalf("read %s, which the coverage profile does not list: %v", file, err)
+			}
+			unmeasured = append(unmeasured, fileUnmeasured...)
+			continue
 		}
 		ignored := markedLines(file)
 		for _, line := range lines {
-			if lineState(blocks, line) == stateUncovered && !lineIgnored(blocks, line, ignored) {
+			state := lineState(blocks, line)
+			if state != stateNonCoverable {
+				coverable++
+			}
+			if state == stateUncovered && !lineIgnored(blocks, line, ignored) {
 				uncovered = append(uncovered, fmt.Sprintf("%s:%d", file, line))
 			}
 		}
 	}
 
+	if len(unmeasured) > 0 {
+		sort.Strings(unmeasured)
+		fatalf("patch coverage gate could not judge %d modified line(s): the coverage profile %s does not list their files, so it was not taken over this tree:\n  %s",
+			len(unmeasured), coverageFile, strings.Join(unmeasured, "\n  "))
+	}
 	if len(uncovered) > 0 {
 		sort.Strings(uncovered)
 		fmt.Fprintf(os.Stderr, "patch coverage gate FAILED: %d modified coverable line(s) not covered by tests:\n", len(uncovered))
@@ -80,7 +114,84 @@ func main() {
 		fmt.Fprintln(os.Stderr, "// codecov:ignore:start ... // codecov:ignore:end) stating why.")
 		os.Exit(1)
 	}
-	fmt.Println("patch coverage gate OK: every modified coverable line is covered by tests.")
+	fmt.Println(passReport(changedFiles, coverable, baseRef))
+}
+
+// committedChange returns how many files the commits since baseRef change. It
+// is an error when they change none, because a base that resolves to the branch
+// itself looks the same, and when a Go file is not committed, because then the
+// line numbers of the commits and of the profile are not those of one tree.
+func committedChange(baseRef string) (int, error) {
+	status, err := gitPaths("status", "--porcelain", "--no-renames", "--untracked-files=all", "-z", "--", "*.go")
+	if err != nil {
+		return 0, err
+	}
+	if len(status) > 0 {
+		return 0, fmt.Errorf("%d Go file(s) are not committed, so the profile and the commits are two different trees; commit them and take the profile again:\n  %s",
+			len(status), strings.Join(status, "\n  "))
+	}
+	files, err := gitPaths("diff", "--name-only", "-z", baseRef+"...HEAD", "--")
+	if err != nil {
+		return 0, err
+	}
+	if len(files) == 0 {
+		return 0, fmt.Errorf("the commits since %s change no file; commit the change, or name the branch it will merge into in BASE_REF", baseRef)
+	}
+	return len(files), nil
+}
+
+// passReport says what the pass rests on: a change without a line to cover was
+// not measured, and does not read as a covered one.
+func passReport(changedFiles, coverable int, baseRef string) string {
+	if coverable == 0 {
+		return fmt.Sprintf("patch coverage gate: nothing to cover. None of the %d file(s) changed since %s adds or modifies a Go line this gate measures (documents, tests, tooling and declarations have none).", changedFiles, baseRef)
+	}
+	return fmt.Sprintf("patch coverage gate OK: %d modified coverable line(s), each covered by tests or marked codecov:ignore.", coverable)
+}
+
+// unmeasuredLines returns the "file:line" entries of the changed lines that sit
+// in a function body of a file the profile does not list. CI takes the profile
+// over every package under cmd/ and internal/, so a file with statements is
+// listed even when no test reaches it; one that is missing was not measured at
+// all. A file this platform does not build, and one that holds no statement, are
+// rightly absent and give nothing, as do lines marked codecov:ignore.
+func unmeasuredLines(file string, lines []int) ([]string, error) {
+	built, err := build.Default.MatchFile(filepath.Dir(file), filepath.Base(file))
+	if err != nil {
+		return nil, err
+	}
+	if !built {
+		return nil, nil
+	}
+	fileSet := token.NewFileSet()
+	parsed, err := parser.ParseFile(fileSet, file, nil, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	inBody := map[int]bool{}
+	ast.Inspect(parsed, func(node ast.Node) bool {
+		var body *ast.BlockStmt
+		switch function := node.(type) {
+		case *ast.FuncDecl:
+			body = function.Body
+		case *ast.FuncLit:
+			body = function.Body
+		}
+		if body != nil && len(body.List) > 0 {
+			for line := fileSet.Position(body.Lbrace).Line; line <= fileSet.Position(body.Rbrace).Line; line++ {
+				inBody[line] = true
+			}
+		}
+		return true
+	})
+	marked := markedLines(file)
+	var unmeasured []string
+	for _, line := range lines {
+		if inBody[line] && !marked[line] {
+			unmeasured = append(unmeasured, fmt.Sprintf("%s:%d", file, line))
+		}
+	}
+	return unmeasured, nil
 }
 
 // parseCoverageProfile maps each repo-relative .go file to its coverage blocks.
@@ -279,6 +390,19 @@ func gitDiff(baseRef string) (string, error) {
 		return "", err
 	}
 	return string(out), nil
+}
+
+// gitPaths runs a git command that separates its entries with NUL.
+func gitPaths(args ...string) ([]string, error) {
+	out, err := exec.Command("git", args...).Output() // #nosec G204 -- coverage-gate dev tool: fixed "git" binary run without a shell; the callers pass literal arguments, and the operator-set BASE_REF only as the start of a "<base>...HEAD" revision
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return nil, fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(string(exit.Stderr)))
+		}
+		return nil, fmt.Errorf("git %s: %w", args[0], err)
+	}
+	return strings.FieldsFunc(string(out), func(r rune) bool { return r == 0 }), nil
 }
 
 func envOr(key, fallback string) string {
