@@ -4,6 +4,7 @@
 package logging
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -35,6 +36,17 @@ func Errorf(format string, args ...any) {
 // Warnf logs at WARN what works but needs the operator's attention.
 func Warnf(format string, args ...any) {
 	slog.Warn(fmt.Sprintf(format, args...))
+}
+
+// Failuref logs what failed while it ran under ctx: at ERROR, or at WARN when
+// ctx was cancelled. Then a shutdown or a client that hung up cut the work
+// short, and an alert must not fire on what any client can cause.
+func Failuref(ctx context.Context, format string, args ...any) {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		Warnf(format, args...)
+		return
+	}
+	Errorf(format, args...)
 }
 
 // ErrorClass names an error by the dynamic type of the innermost error in its
