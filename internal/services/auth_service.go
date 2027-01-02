@@ -924,8 +924,9 @@ func (s *AuthService) resetPassword(
 // must re-confirm their current password; this guards against accidental or
 // hijacked rotations that would silently lock the legitimate owner out of the
 // recovery surface. Pending reset tokens are deleted: one issued against the
-// old code would otherwise outlive the rotation for its whole TTL. Sessions
-// are left untouched.
+// old code would otherwise outlive the rotation for its whole TTL. Every
+// session ends too, the caller's included: the returned code is the last
+// answer that session gets.
 //
 // A TOTP-enrolled account must also present a current code: a reset with the
 // new recovery code clears TOTP, so without it the first factor alone could

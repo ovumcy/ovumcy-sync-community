@@ -570,9 +570,13 @@ func TestEveryStartWithASessionCountsUntilItsProofIsGood(t *testing.T) {
 	r := newRoutes(t, routeOptions{limit: 4})
 	m := r.member(owner)
 	// More good ones than the budget holds; each route has a limit of its own.
+	// A new recovery code ends the session.
 	for range 3 {
 		wants(t, m.act(actions["totp-enroll"]), http.StatusOK, "")
 		wants(t, m.act(actions["recovery-code"]), http.StatusOK, "")
+		again := r.signIn(owner)
+		wants(t, again, http.StatusOK, "")
+		m.session = decode(t, again)["session_token"].(string)
 	}
 	for _, purpose := range []string{"recovery-code", "delete-account", "change-password"} {
 		_, answer := m.begin(purpose, "a guess")

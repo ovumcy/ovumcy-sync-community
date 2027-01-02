@@ -434,9 +434,11 @@ func (s *Store) resetAccountCredentials(
 }
 
 // UpdateAccountRecoveryCodeHash rotates the recovery code hash and deletes the
-// account's pending reset tokens in one transaction: a token issued against
-// the old code must not outlive the rotation, and a failed cleanup must not
-// leave the hash rotated with the new code never handed out.
+// account's TOTP challenges, sessions and pending reset tokens in one
+// transaction: what was obtained with the old code must not outlive the
+// rotation, and a failed cleanup must not leave the hash rotated with the new
+// code never handed out. No session is spared, the caller's included: one
+// obtained with a leaked code cannot be told from the owner's.
 //
 // The write applies only while the stored recovery and password hashes are
 // still the ones the caller read and verified against: a regeneration that
@@ -497,12 +499,14 @@ func (s *Store) UpdateAccountRecoveryCodeHash(
 		return ErrConflict
 	}
 
-	if _, err := tx.ExecContext(
-		ctx,
+	for _, cleanup := range []string{
+		`DELETE FROM totp_challenges WHERE account_id = ?`,
+		`DELETE FROM sessions WHERE account_id = ?`,
 		`DELETE FROM password_reset_tokens WHERE account_id = ?`,
-		accountID,
-	); err != nil {
-		return fmt.Errorf("delete reset tokens on recovery code rotation: %w", err)
+	} {
+		if _, err := tx.ExecContext(ctx, cleanup, accountID); err != nil {
+			return fmt.Errorf("clean up on recovery code rotation: %w", err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
