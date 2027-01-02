@@ -2,7 +2,8 @@
 # Runs the upgrade and rollback commands of docs/upgrading.md as written there:
 # from the last release to IMAGE and back. Every code block that follows a
 # `<!-- steps: upgrade -->` or `<!-- steps: rollback -->` line is executed, in
-# order. The settings the guide keeps in the environment file are exported here.
+# order; the one marked `upgrade backup` also runs alone, after a kill. The
+# settings the guide keeps in the environment file are exported here.
 set -euo pipefail
 
 IMAGE="${IMAGE:?IMAGE is required}"
@@ -41,10 +42,11 @@ fail() {
   exit 1
 }
 
+# $1 is a regular expression for the words of the marker.
 steps() {
   awk -v marker="<!-- steps: $1 -->" '
     { sub(/\r$/, "") }
-    index($0, marker) { wanted = 1; next }
+    $0 ~ marker { wanted = 1; next }
     /^ *```/ {
       if (inside) { inside = 0; next }
       if (wanted) { inside = 1; wanted = 0; match($0, /^ */); indent = RLENGTH; next }
@@ -55,7 +57,7 @@ steps() {
 
 run_steps() {
   local commands
-  commands="$(steps "$1")"
+  commands="$(steps "$1( backup)?")"
   [[ "${commands}" == *"docker compose pull"* && "${commands}" == *"docker compose up -d"* ]] ||
     fail "docs/upgrading.md has no complete '$1' steps"
   commands="${commands//<time>/${backup_time:-}}"
@@ -63,6 +65,21 @@ run_steps() {
   echo "${commands}"
   echo "---"
   bash -euo pipefail -c "${commands}"
+}
+
+# A killed server leaves its last writes in the -wal file, and the backup step
+# must not copy the database file without them.
+expect_no_backup_after_a_kill() {
+  local commands
+  commands="$(steps "upgrade backup")"
+  [[ "${commands}" == *"sudo cp "* ]] || fail "docs/upgrading.md has no backup step"
+  docker compose kill "${SERVICE}"
+  sudo test -s ./data/ovumcy-sync-community.sqlite-wal || fail "the killed server left no -wal file to test with"
+  if bash -euo pipefail -c "${commands}"; then
+    fail "the backup step copied a database whose last writes are in the -wal file"
+  fi
+  [[ -z "$(sudo find ./backup -type f)" ]] || fail "the refused backup step left a file"
+  docker compose start "${SERVICE}"
 }
 
 use_image() {
@@ -87,6 +104,17 @@ post() {
   curl -s -o /dev/null -w '%{http_code}' -X POST "${BASE_URL}$1" \
     -H 'Content-Type: application/json' \
     -d "{\"login\":\"$2\",\"password\":\"correct horse battery staple\"}"
+}
+
+# Prints the session token.
+sign_in() {
+  curl -fsS -X POST "${BASE_URL}/auth/login" \
+    -H 'Content-Type: application/json' \
+    -d "{\"login\":\"$1\",\"password\":\"correct horse battery staple\"}" | jq -er .session_token
+}
+
+with_session() {
+  curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $1" "${BASE_URL}/sync/capabilities"
 }
 
 expect_status() {
@@ -117,10 +145,14 @@ docker compose run --rm "${SERVICE}" migrate
 docker compose up -d
 expect_running "${RELEASE}"
 expect_status "register on the release" 201 "$(post /auth/register before@example.com)"
+session="$(sign_in before@example.com)"
+expect_no_backup_after_a_kill
+expect_running "${RELEASE}"
 
 use_image "${new_image}"
 run_steps upgrade
 expect_running "${new_image}"
+expect_status "a session from before the upgrade" 200 "$(with_session "${session}")"
 expect_status "sign in after the upgrade" 200 "$(post /auth/login before@example.com)"
 expect_status "register after the upgrade" 201 "$(post /auth/register after@example.com)"
 
@@ -132,6 +164,7 @@ backup_time="${backup_time%.sqlite}"
 use_image "${RELEASE}"
 run_steps rollback
 expect_running "${RELEASE}"
+expect_status "a session the backup brought back" 401 "$(with_session "${session}")"
 expect_status "sign in after the rollback" 200 "$(post /auth/login before@example.com)"
 expect_status "sign in to an account newer than the backup" 401 "$(post /auth/login after@example.com)"
 

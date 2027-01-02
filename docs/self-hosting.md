@@ -236,7 +236,8 @@ So a rollback is a *pair*: the older image **and** the database backup taken bef
 
 1. Stop the service.
 2. Restore the pre-upgrade database backup (see [backup-restore.md](backup-restore.md)).
-3. Name the older image in `SYNC_IMAGE` and pull it (or check out the older tag and build it), then start it against that restored database. `docker compose up -d` without this starts the newer build again.
+3. End the sessions and password resets that the backup brought back: a session revoked since then would work again (step 4 of the [rollback procedure](upgrading.md#rollback-procedure)).
+4. Name the older image in `SYNC_IMAGE` and pull it (or check out the older tag and build it), then start it against that restored database. `docker compose up -d` without this starts the newer build again.
 
 Any data written after the upgrade is not in that backup. If losing it is unacceptable, the way forward is to fix the problem on the newer build rather than to roll back — restoring the older schema necessarily discards writes that only the newer schema can hold.
 
