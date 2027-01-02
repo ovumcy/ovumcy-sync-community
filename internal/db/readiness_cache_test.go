@@ -240,7 +240,9 @@ func TestCheckReadyLogsAReasonOnceUntilItChangesOrTimePasses(t *testing.T) {
 	store, _ := newFileBackedTestStore(t)
 	var answer error
 	store.ready.mu.Lock()
-	store.ready.ttl = time.Nanosecond
+	// An answer must outlive its caller's look at it, or CheckReady asks again
+	// without end; forgetReadiness below is what makes each call a fresh check.
+	store.ready.ttl = time.Hour
 	store.ready.check = func(context.Context) error { return answer }
 	store.ready.mu.Unlock()
 

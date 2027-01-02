@@ -19,7 +19,7 @@ import (
 // refusal shuts nobody out.
 func checkFieldKeyStrength(ctx context.Context, store *db.Store, cfg config.Config) error {
 	if slices.ContainsFunc(cfg.FieldEncryptionKeyPrevious, config.WeakFieldKey) {
-		logging.Warnf("WARNING:FIELD_ENCRYPTION_KEY_PREVIOUS holds a weak key; remove it once every 2FA owner has verified a code since the rotation")
+		logging.Warnf("WARNING: FIELD_ENCRYPTION_KEY_PREVIOUS holds a weak key; remove it once every 2FA owner has verified a code since the rotation")
 	}
 	if len(cfg.FieldEncryptionKey) == 0 || !config.WeakFieldKey(cfg.FieldEncryptionKey) {
 		return nil
@@ -31,6 +31,6 @@ func checkFieldKeyStrength(ctx context.Context, store *db.Store, cfg config.Conf
 	if count == 0 {
 		return errors.New("FIELD_ENCRYPTION_KEY is too weak (too few distinct byte values): set one generated with `openssl rand -hex 32`, and if this server has started with the weak one before, put that first in FIELD_ENCRYPTION_KEY_PREVIOUS for the next start")
 	}
-	logging.Warnf("WARNING:FIELD_ENCRYPTION_KEY is too weak (too few distinct byte values), and 2FA secrets and the server's sign-in keys are stored under it; rotate it: set FIELD_ENCRYPTION_KEY to the output of `openssl rand -hex 32`, put the old value first in FIELD_ENCRYPTION_KEY_PREVIOUS, and restart")
+	logging.Warnf("WARNING: FIELD_ENCRYPTION_KEY is too weak (too few distinct byte values), and 2FA secrets and the server's sign-in keys are stored under it; rotate it: set FIELD_ENCRYPTION_KEY to the output of `openssl rand -hex 32`, put the old value first in FIELD_ENCRYPTION_KEY_PREVIOUS, and restart")
 	return nil
 }

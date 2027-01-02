@@ -167,7 +167,7 @@ func TestRecordsWithoutKeysStopServe(t *testing.T) {
 // A record whose key set is gone stops nothing, but every start says how many
 // people are shut out until they reset their password.
 func TestAStartWarnsOfRecordsWhoseKeysAreGone(t *testing.T) {
-	const warning = "WARNING: 1 accounts or held password resets need a set of the server's sign-in keys"
+	const warning = "WARN WARNING: 1 accounts or held password resets need a set of the server's sign-in keys"
 	dbPath := migratedForServe(t)
 	fieldKey := fieldKeyWithDistinctBytes(32)
 	startSignInKeys(t, dbPath, fieldKey)
